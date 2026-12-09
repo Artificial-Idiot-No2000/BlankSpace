@@ -264,9 +264,38 @@ class PaintableChunk(
         return result
     }
 
-    /** Copies the RGBA color byte array directly into the GPU upload [ByteBuffer]. */
+    /**
+     * Copies per-vertex RGBA colors into the GPU upload [ByteBuffer].
+     * Unpainted vertices receive subtle directional plaster shading based on surface normal so
+     * curved surfaces (cylinders, rounded furniture, pillars) retain crisp 3D depth instead of
+     * blending flatly into white walls.
+     */
     fun writeColorBytes(buffer: ByteBuffer) {
-        buffer.put(colorBytes)
+        val normals = data.normals
+        for (v in 0 until vertexCount) {
+            val cBase = v * 4
+            if (owners[v] == PaintOwner.UNPAINTED && v * 3 + 2 < normals.size) {
+                val nBase = v * 3
+                val nx = normals[nBase]
+                val ny = normals[nBase + 1]
+                val nz = normals[nBase + 2]
+                // Gentle architectural studio key light (0.35, 0.85, 0.40) -> brightness [0.85..1.00]
+                val ndotl = (nx * 0.35f + ny * 0.85f + nz * 0.40f).coerceIn(-1f, 1f)
+                val shade = 0.925f + ndotl * 0.075f
+                val r = (shade * 252f).toInt().coerceIn(210, 255).toByte()
+                val g = (shade * 254f).toInt().coerceIn(214, 255).toByte()
+                val b = (shade * 255f).toInt().coerceIn(220, 255).toByte()
+                buffer.put(r)
+                buffer.put(g)
+                buffer.put(b)
+                buffer.put(255.toByte())
+            } else {
+                buffer.put(colorBytes[cBase])
+                buffer.put(colorBytes[cBase + 1])
+                buffer.put(colorBytes[cBase + 2])
+                buffer.put(colorBytes[cBase + 3])
+            }
+        }
     }
 
     fun clearDirty() {

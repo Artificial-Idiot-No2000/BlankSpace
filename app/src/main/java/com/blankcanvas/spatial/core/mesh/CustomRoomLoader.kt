@@ -322,6 +322,35 @@ class SubdividedMeshBuilder(private val defaultCategory: SemanticCategory) {
             contourEdges.add(baseIndex + heightSegments * stride + s)
             contourEdges.add(baseIndex + heightSegments * stride + s + 1)
         }
+
+        // Intermediate horizontal rings on tall cylinders (e.g. floor lamp stem) so slender
+        // obstacles remain clearly visible from every angle and height.
+        if (height > 0.40f && heightSegments >= 2) {
+            val ringStep = max(1, heightSegments / max(2, (height / 0.32f).toInt()))
+            var h = ringStep
+            while (h < heightSegments) {
+                val rowBase = baseIndex + h * stride
+                for (s in 0 until radialSegments) {
+                    contourEdges.add(rowBase + s)
+                    contourEdges.add(rowBase + s + 1)
+                }
+                h += ringStep
+            }
+        }
+
+        // Vertical meridian ribs around the cylinder circumference so poles/stems/shades
+        // always have crisp silhouette outlines against the pure-white room.
+        val ribCount = if (radialSegments >= 12) 6 else 4
+        val emittedRibs = HashSet<Int>(ribCount)
+        for (k in 0 until ribCount) {
+            val seg = (k * radialSegments / ribCount).coerceIn(0, radialSegments - 1)
+            if (emittedRibs.add(seg)) {
+                for (h in 0 until heightSegments) {
+                    contourEdges.add(baseIndex + h * stride + seg)
+                    contourEdges.add(baseIndex + (h + 1) * stride + seg)
+                }
+            }
+        }
     }
 
     /**

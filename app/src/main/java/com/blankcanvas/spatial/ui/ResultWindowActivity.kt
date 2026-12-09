@@ -62,6 +62,9 @@ fun ResultWindowContent(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxSize()
+            .clip(RoundedCornerShape(24.dp))
+            .background(CloudCrystalTokens.WindowBackdrop)
+            .border(1.5.dp, CloudCrystalTokens.WindowBorder, RoundedCornerShape(24.dp))
             .verticalScroll(rememberScrollState())
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -76,7 +79,7 @@ fun ResultWindowContent(modifier: Modifier = Modifier) {
                 text = "BlankCanvas · 结算与画廊",
                 fontSize = 22.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = Color.Vibrant.withVibrant(Vibrant.Darkest),
+                color = CloudCrystalTokens.TextPrimary,
             )
             GlassSegmentPill(
                 label = "关闭窗口",
@@ -114,7 +117,7 @@ fun ResultWindowContent(modifier: Modifier = Modifier) {
                     Text(
                         text = "切换到「白界争锋」并完成一局 90 秒占地对决后，这里将展示 S/A/B/C 评级、真实几何涂色面积和分语义战报。",
                         fontSize = 14.sp,
-                        color = Color.Vibrant.withVibrant(Vibrant.Dark),
+                        color = CloudCrystalTokens.TextSecondary,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Button(
@@ -165,17 +168,17 @@ fun ResultWindowContent(modifier: Modifier = Modifier) {
                                 text = "${result.rank.badge} 级评价 · ${result.rank.descZh}",
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = Color.Vibrant.withVibrant(Vibrant.Darkest),
+                                color = CloudCrystalTokens.TextPrimary,
                             )
                             Text(
                                 text = result.winner.subtitleZh,
                                 fontSize = 13.sp,
-                                color = Color.Vibrant.withVibrant(Vibrant.Dark),
+                                color = CloudCrystalTokens.TextSecondary,
                             )
                             Text(
                                 text = "全房间总覆盖率：${"%.1f".format(result.totalCoveragePercent)}%（${"%.1f".format(result.totalAreaSqm)} m²）",
                                 fontSize = 12.sp,
-                                color = Color.Vibrant.withVibrant(Vibrant.Dark),
+                                color = CloudCrystalTokens.TextSecondary,
                             )
                         }
                     }
@@ -224,12 +227,12 @@ fun ResultWindowContent(modifier: Modifier = Modifier) {
                                 text = stat.group.displayNameZh,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.Vibrant.withVibrant(Vibrant.Darkest),
+                                color = CloudCrystalTokens.TextPrimary,
                             )
                             Text(
                                 text = "玩家 ${"%.1f".format(stat.playerPercent)}% (${"%.2f".format(stat.playerAreaSqm)}m²)  vs  AI ${"%.1f".format(stat.aiPercent)}%",
                                 fontSize = 12.sp,
-                                color = Color.Vibrant.withVibrant(Vibrant.Dark),
+                                color = CloudCrystalTokens.TextSecondary,
                             )
                         }
                     }
@@ -294,7 +297,7 @@ fun ResultWindowContent(modifier: Modifier = Modifier) {
                     Text(
                         text = "暂无已保存的空间作品。在自由涂鸦或对战结束后点击上方按钮即可保存整间房间的涂色状态。",
                         fontSize = 13.sp,
-                        color = Color.Vibrant.withVibrant(Vibrant.Dark),
+                        color = CloudCrystalTokens.TextSecondary,
                     )
                 } else {
                     val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())

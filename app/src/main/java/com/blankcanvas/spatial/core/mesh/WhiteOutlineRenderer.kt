@@ -51,6 +51,9 @@ class WhiteOutlineRenderer {
         val fillMesh: MeshResource,
         val outlineEntity: ModelEntity,
         val outlineMesh: MeshResource,
+        val silhouetteEntity: ModelEntity?,
+        val silhouetteMesh: MeshResource?,
+        var hasCollision: Boolean,
     )
 
     private val renderedChunks = LinkedHashMap<String, RenderedChunk>()
@@ -58,22 +61,48 @@ class WhiteOutlineRenderer {
 
     private var sharedFillMaterial: UnlitMaterial? = null
     private var sharedOutlineMaterial: UnlitMaterial? = null
+    private var sharedSilhouetteMaterial: UnlitMaterial? = null
 
-    private fun getOrCreateFillMaterial(): UnlitMaterial =
-        sharedFillMaterial ?: UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+    private fun getOrCreateFillMaterial(): UnlitMaterial {
+        val existing = sharedFillMaterial
+        if (existing != null) return existing
+        return UnlitMaterial.create(BlendingMode.OPAQUE).apply {
             setBaseColor(Color4.WHITE)
             setPolygonFillMode(PolygonFillMode.FILL)
             setCullingMode(MaterialCullingMode.NONE)
             setApplyToneMapping(false)
+            toGlobal()
         }.also { sharedFillMaterial = it }
+    }
 
-    private fun getOrCreateOutlineMaterial(): UnlitMaterial =
-        sharedOutlineMaterial ?: UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.14f, 0.16f, 0.21f, 1.0f))
+    private fun getOrCreateOutlineMaterial(): UnlitMaterial {
+        val existing = sharedOutlineMaterial
+        if (existing != null) return existing
+        return UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.06f, 0.08f, 0.12f, 1.0f))
             setPolygonFillMode(PolygonFillMode.LINE)
             setCullingMode(MaterialCullingMode.NONE)
             setApplyToneMapping(false)
+            toGlobal()
         }.also { sharedOutlineMaterial = it }
+    }
+
+    /**
+     * Front-face culled inverted-hull silhouette material: invisible on front-facing surfaces,
+     * automatically revealing a crisp view-dependent dark ink silhouette around every curved
+     * surface (cylinders, spheres, rounded furniture, pillows) from all 360° viewing angles.
+     */
+    private fun getOrCreateSilhouetteMaterial(): UnlitMaterial {
+        val existing = sharedSilhouetteMaterial
+        if (existing != null) return existing
+        return UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.05f, 0.07f, 0.11f, 1.0f))
+            setPolygonFillMode(PolygonFillMode.FILL)
+            setCullingMode(MaterialCullingMode.FRONT)
+            setApplyToneMapping(false)
+            toGlobal()
+        }.also { sharedSilhouetteMaterial = it }
+    }
 
     /** Resolves which [PaintableChunk] owns a tapped/hit [Entity]. */
     fun resolveChunkId(entity: Entity?): String? {
@@ -81,8 +110,12 @@ class WhiteOutlineRenderer {
         return entityIdToChunkId[entity.id]
     }
 
-    /** Creates or replaces the dual-layer white-outline entities for [chunk]. */
-    fun upsertChunk(chunk: PaintableChunk) {
+    /**
+     * Creates or replaces the white-outline + silhouette entities for [chunk].
+     * When [enableCollision] is false (during active SLAM scanning), skips building the expensive
+     * static mesh collision shape to keep frame rate silky smooth until [attachMissingCollisions].
+     */
+    fun upsertChunk(chunk: PaintableChunk, enableCollision: Boolean = true) {
         removeChunk(chunk.id)
         if (chunk.vertexCount == 0 || chunk.triangleCount == 0) return
 
@@ -97,24 +130,32 @@ class WhiteOutlineRenderer {
             val fillEntity = ModelEntity(fillMesh, fillMat).apply {
                 setName("Fill_${chunk.id}")
                 components.set(InteractableComponent())
-                components.set(
-                    CollisionComponent(
-                        collisionShape = listOf(ShapeResource.createStaticMesh(fillMesh)),
-                        physicsMaterial = PhysicsMaterialResource(),
-                        collisionFilter = CollisionFilter(
-                            group = CollisionGroup(COLLISION_GROUP_CANVAS),
-                            mask = CollisionGroup(COLLISION_GROUP_CANVAS or COLLISION_GROUP_RAY),
-                        ),
-                    ),
-                )
+                if (enableCollision) {
+                    components.set(buildCanvasCollisionComponent(fillMesh))
+                }
             }
 
             val outlineEntity = ModelEntity(outlineMesh, outlineMat).apply {
                 setName("Outline_${chunk.id}")
             }
 
+            // Inverted-hull silhouette shell for curved-surface safety outlines (skip flat floor/ceiling)
+            val addSilhouette = chunk.primaryCategory != SemanticCategory.FLOOR &&
+                chunk.primaryCategory != SemanticCategory.CEILING
+            val silhouetteMesh = if (addSilhouette) buildSilhouetteShellMesh(chunk) else null
+            val silhouetteEntity = if (silhouetteMesh != null) {
+                ModelEntity(silhouetteMesh, getOrCreateSilhouetteMaterial()).apply {
+                    setName("Silhouette_${chunk.id}")
+                }
+            } else {
+                null
+            }
+
             container.addChild(fillEntity)
             container.addChild(outlineEntity)
+            if (silhouetteEntity != null) {
+                container.addChild(silhouetteEntity)
+            }
             rootEntity.addChild(container)
 
             renderedChunks[chunk.id] = RenderedChunk(
@@ -124,6 +165,9 @@ class WhiteOutlineRenderer {
                 fillMesh = fillMesh,
                 outlineEntity = outlineEntity,
                 outlineMesh = outlineMesh,
+                silhouetteEntity = silhouetteEntity,
+                silhouetteMesh = silhouetteMesh,
+                hasCollision = enableCollision,
             )
             entityIdToChunkId[fillEntity.id] = chunk.id
             entityIdToChunkId[container.id] = chunk.id
@@ -132,6 +176,32 @@ class WhiteOutlineRenderer {
             Log.e(TAG, "Failed to render chunk ${chunk.id}: ${t.message}", t)
         }
     }
+
+    /**
+     * Attaches static mesh [CollisionComponent]s to all scanned chunks that skipped collision
+     * construction during active SLAM scanning. Invoked once when the user locks the space.
+     */
+    fun attachMissingCollisions() {
+        for (rendered in renderedChunks.values) {
+            if (rendered.hasCollision) continue
+            runCatching {
+                rendered.fillEntity.components.set(buildCanvasCollisionComponent(rendered.fillMesh))
+                rendered.hasCollision = true
+            }.onFailure {
+                Log.w(TAG, "Failed to attach collision for ${rendered.chunkId}: ${it.message}")
+            }
+        }
+    }
+
+    private fun buildCanvasCollisionComponent(fillMesh: MeshResource): CollisionComponent =
+        CollisionComponent(
+            collisionShape = listOf(ShapeResource.createStaticMesh(fillMesh)),
+            physicsMaterial = PhysicsMaterialResource(),
+            collisionFilter = CollisionFilter(
+                group = CollisionGroup(COLLISION_GROUP_CANVAS),
+                mask = CollisionGroup(COLLISION_GROUP_CANVAS or COLLISION_GROUP_RAY),
+            ),
+        )
 
     /**
      * Pushes modified per-vertex RGBA colors in-place to the GPU vertex buffer (Stream 1)
@@ -161,6 +231,7 @@ class WhiteOutlineRenderer {
         runCatching { removed.containerEntity.destroy() }
         runCatching { removed.fillMesh.close() }
         runCatching { removed.outlineMesh.close() }
+        runCatching { removed.silhouetteMesh?.close() }
     }
 
     fun clearAll() {
@@ -172,6 +243,7 @@ class WhiteOutlineRenderer {
         clearAll()
         sharedFillMaterial = null
         sharedOutlineMaterial = null
+        sharedSilhouetteMaterial = null
     }
 
     private fun buildDynamicFillMesh(chunk: PaintableChunk): MeshResource {
@@ -326,11 +398,75 @@ class WhiteOutlineRenderer {
         return MeshResource.createWithRawMesh(rawMesh, "outline_${chunk.id}")
     }
 
+    /**
+     * Builds an extruded inverted-hull mesh shifted outward along smooth vertex normals so
+     * front-face culling draws a clean view-dependent silhouette contour around curved objects.
+     */
+    private fun buildSilhouetteShellMesh(chunk: PaintableChunk): MeshResource {
+        val data = chunk.data
+        val (minB, maxB) = data.computeBounds()
+        val center = Vector3(
+            (minB.x + maxB.x) * 0.5f,
+            (minB.y + maxB.y) * 0.5f,
+            (minB.z + maxB.z) * 0.5f,
+        )
+        val halfExtent = Vector3(
+            ((maxB.x - minB.x) * 0.5f + SILHOUETTE_SHELL_OFFSET).coerceAtLeast(0.02f),
+            ((maxB.y - minB.y) * 0.5f + SILHOUETTE_SHELL_OFFSET).coerceAtLeast(0.02f),
+            ((maxB.z - minB.z) * 0.5f + SILHOUETTE_SHELL_OFFSET).coerceAtLeast(0.02f),
+        )
+
+        val descriptor = RawMeshDescriptorBuilder().use { builder ->
+            builder
+                .streamLayout(RawMeshStreamLayout(0, 0, 12))
+                .streamAttribute(
+                    RawMeshStreamAttribute(
+                        attribute = MeshVertexAttribute.POSITION,
+                        valueType = MeshVertexAttributeType.FLOAT3,
+                        isNormalized = false,
+                        recordByteOffset = 0,
+                        streamLayoutIndex = 0,
+                    ),
+                )
+                .vertexCount(data.vertexCount)
+                .indexCount(data.indices.size)
+                .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                .isDynamic(false)
+                .boundingBox(BoundingBox(center, halfExtent))
+                .addSubMesh(0, data.indices.size, 0, "silhouette_submesh", PrimitiveType.TRIANGLES)
+                .build()
+        }
+
+        val rawMesh = RawMesh.create(descriptor)
+        rawMesh.populateVertexBuffer(0) { buffer ->
+            buffer.order(ByteOrder.nativeOrder())
+            val pos = data.positions
+            val nrm = data.normals
+            var i = 0
+            while (i < pos.size) {
+                buffer.putFloat(pos[i] + nrm[i] * SILHOUETTE_SHELL_OFFSET)
+                buffer.putFloat(pos[i + 1] + nrm[i + 1] * SILHOUETTE_SHELL_OFFSET)
+                buffer.putFloat(pos[i + 2] + nrm[i + 2] * SILHOUETTE_SHELL_OFFSET)
+                i += 3
+            }
+            true
+        }
+        rawMesh.populateIndicesBuffer { buffer ->
+            buffer.order(ByteOrder.nativeOrder())
+            for (idx in data.indices) {
+                buffer.putInt(idx)
+            }
+            true
+        }
+        return MeshResource.createWithRawMesh(rawMesh, "silhouette_${chunk.id}")
+    }
+
     companion object {
         private const val TAG = "WhiteOutlineRenderer"
         private const val GEOMETRY_STREAM_SLOT = 0
         private const val COLOR_STREAM_SLOT = 1
-        private const val NORMAL_OUTLINE_OFFSET = 0.0018f
+        private const val NORMAL_OUTLINE_OFFSET = 0.0024f
+        private const val SILHOUETTE_SHELL_OFFSET = 0.0038f
         const val COLLISION_GROUP_CANVAS: UInt = 2u
         const val COLLISION_GROUP_SPIRIT: UInt = 4u
         const val COLLISION_GROUP_RAY: UInt = 8u

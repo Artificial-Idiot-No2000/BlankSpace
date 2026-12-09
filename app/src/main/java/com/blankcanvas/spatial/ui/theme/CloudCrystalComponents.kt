@@ -35,17 +35,25 @@ import com.pico.spatial.ui.graphics.Vibrant
 import com.pico.spatial.ui.platform.Material
 
 /**
- * Shared Cloud Crystal glassmorphism visual language for BlankCanvas's 3 Spatial Windows.
+ * High-contrast Obsidian Studio Glass visual language designed specifically to pop crisply
+ * against BlankCanvas's pure-white architectural outline world.
  */
 object CloudCrystalTokens {
+    val WindowBackdrop = Color(0xEB0B111E)
+    val WindowBorder = Color(0x80475569)
+    val CardSurface = Color(0xE6131C2E)
+    val CardBorder = Color(0x66475569)
+    val SelectedBorder = Color(0xFFF8FAFC)
+    val UnselectedPillFill = Color(0xCC1E293B)
+    val DarkPillFill = Color(0xE60F172A)
+    val TextPrimary = Color(0xFFF8FAFC)
+    val TextSecondary = Color(0xFF94A3B8)
+    val TextOnAccent = Color(0xFF090E1A)
+
     val AccentCyan = Color(0xFF00D2FF)
     val AccentMagenta = Color(0xFFFF2E93)
     val AccentGold = Color(0xFFFFD600)
     val AccentEmerald = Color(0xFF00E5A3)
-    val CardBorder = Color(0x38FFFFFF)
-    val SelectedBorder = Color(0xE6FFFFFF)
-    val SubtleGlassFill = Color(0x22FFFFFF)
-    val DarkPillFill = Color(0x400E1320)
 }
 
 @Composable
@@ -60,7 +68,7 @@ fun CloudCrystalSectionCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .backgroundMaterial(enable = true, style = Material.Regular)
-            .background(Color.Vibrant.withVibrant(Vibrant.Light))
+            .background(CloudCrystalTokens.CardSurface)
             .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -74,13 +82,13 @@ fun CloudCrystalSectionCard(
                 text = title,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.Vibrant.withVibrant(Vibrant.Darkest),
+                color = CloudCrystalTokens.TextPrimary,
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
                     fontSize = 12.sp,
-                    color = Color.Vibrant.withVibrant(Vibrant.Dark),
+                    color = CloudCrystalTokens.TextSecondary,
                 )
             }
         }
@@ -102,11 +110,11 @@ fun GlassSegmentPill(
             .clip(shape)
             .spatialHoverEffect()
             .background(
-                if (selected) accentColor.copy(alpha = 0.28f) else CloudCrystalTokens.SubtleGlassFill,
+                if (selected) accentColor.copy(alpha = 0.92f) else CloudCrystalTokens.UnselectedPillFill,
             )
             .border(
                 width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) accentColor else CloudCrystalTokens.CardBorder,
+                color = if (selected) CloudCrystalTokens.SelectedBorder else CloudCrystalTokens.CardBorder,
                 shape = shape,
             )
             .clickable(onClick = onClick)
@@ -117,7 +125,7 @@ fun GlassSegmentPill(
             text = label,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) Color.White else Color.Vibrant.withVibrant(Vibrant.Darkest),
+            color = if (selected) CloudCrystalTokens.TextOnAccent else CloudCrystalTokens.TextPrimary,
         )
     }
 }
@@ -140,7 +148,7 @@ fun TerritoryTugBar(
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(height / 2))
-            .background(Color(0x33FFFFFF))
+            .background(CloudCrystalTokens.UnselectedPillFill)
             .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(height / 2)),
     ) {
         if (pWeight > 0.05f) {
@@ -156,7 +164,7 @@ fun TerritoryTugBar(
                 modifier = Modifier
                     .weight(emptyWeight)
                     .fillMaxHeight()
-                    .background(Color(0x28FFFFFF)),
+                    .background(Color(0xFF1E293B)),
             )
         }
         if (aWeight > 0.05f) {

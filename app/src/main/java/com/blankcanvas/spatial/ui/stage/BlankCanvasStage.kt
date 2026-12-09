@@ -2,10 +2,15 @@ package com.blankcanvas.spatial.ui.stage
 
 import android.util.Log
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -29,8 +34,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.blankcanvas.spatial.WINDOW_HUD_ID
-import com.blankcanvas.spatial.WINDOW_HUD_TAG
 import com.blankcanvas.spatial.WINDOW_RESULT_ID
 import com.blankcanvas.spatial.WINDOW_RESULT_TAG
 import com.blankcanvas.spatial.WINDOW_TOOLBOX_ID
@@ -39,14 +42,22 @@ import com.blankcanvas.spatial.core.BlankCanvasCoordinator
 import com.blankcanvas.spatial.core.BlankCanvasFrameSystem
 import com.blankcanvas.spatial.core.SpatialWindowCommand
 import com.blankcanvas.spatial.core.battle.AppMode
+import com.blankcanvas.spatial.core.battle.BattlePhase
+import com.blankcanvas.spatial.core.gun.GunHoldSource
 import com.blankcanvas.spatial.core.mesh.Vec3f
+import com.blankcanvas.spatial.ui.theme.CloudCrystalTokens
+import com.blankcanvas.spatial.ui.theme.TerritoryTugBar
 import com.pico.spatial.core.container.SpatialViewContent
 import com.pico.spatial.core.ecs.AnchorComponent
 import com.pico.spatial.core.ecs.AnchorEntity
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.ViewCoordinateSpace
 import com.pico.spatial.core.ecs.anchor.AnchorTarget
+import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
+import com.pico.spatial.tracking.controller.ControllerActionData
+import com.pico.spatial.tracking.controller.ControllerTrackingProvider
+import com.pico.spatial.tracking.hand.HandTrackingProvider
 import com.pico.spatial.tracking.hmd.HMDTrackingProvider
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.content.SpatialView
@@ -63,6 +74,7 @@ import kotlinx.coroutines.isActive
 
 private const val TAG = "BlankCanvasStage"
 private const val ATTACHMENT_RETICLE = "blankcanvas_aim_reticle"
+private const val ATTACHMENT_BATTLE_HUD = "blankcanvas_battle_hud"
 
 /**
  * Full Space 3D Stage hosting:
@@ -83,17 +95,25 @@ fun BlankCanvasStage() {
     val appMode by BlankCanvasCoordinator.appMode.collectAsState()
     val selectedColor by BlankCanvasCoordinator.selectedColor.collectAsState()
     val battleState by BlankCanvasCoordinator.battleState.collectAsState()
+    val areaStats by BlankCanvasCoordinator.areaStats.collectAsState()
     val statusBanner by BlankCanvasCoordinator.statusBanner.collectAsState()
+    val gunHoldSource by BlankCanvasCoordinator.gunHoldSource.collectAsState()
+    val isScanning by BlankCanvasCoordinator.isScanning.collectAsState()
+    val isSpaceLocked by BlankCanvasCoordinator.isSpaceLocked.collectAsState()
 
-    var hudOpen by remember { mutableStateOf(true) }
+    var toolboxOpen by remember { mutableStateOf(true) }
     var spatialViewContent by remember { mutableStateOf<SpatialViewContent?>(null) }
 
     val hmdProvider = remember { HMDTrackingProvider() }
+    val controllerProvider = remember { ControllerTrackingProvider() }
+    val handProvider = remember { HandTrackingProvider() }
+    val latestControllerAction = remember { java.util.concurrent.atomic.AtomicReference<ControllerActionData?>(null) }
+    val prevMenuButtonPressed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val headAnchor = remember {
         AnchorEntity(AnchorTarget.createCameraTarget()).apply {
             setName("BlankCanvasHeadAnchor")
             components[AnchorComponent::class.java]?.apply {
-                positionOffset = Vector3(0f, -0.22f, -0.85f)
+                positionOffset = Vector3(0f, 0f, -0.88f)
             }
         }
     }
@@ -102,20 +122,30 @@ fun BlankCanvasStage() {
     DisposableEffect(lifecycleOwner) {
         BlankCanvasCoordinator.attachContext(context)
         registerSystem<BlankCanvasFrameSystem>()
+        val actionListener = object : ControllerTrackingProvider.ControllerActionListener {
+            override fun onControllerAction(actionData: ControllerActionData) {
+                latestControllerAction.set(actionData)
+                val menuPressed = (actionData.right?.bButtonPressed == true) ||
+                    (actionData.left?.yButtonPressed == true)
+                val wasPressed = prevMenuButtonPressed.getAndSet(menuPressed)
+                if (menuPressed && !wasPressed) {
+                    BlankCanvasCoordinator.toggleToolboxWindow()
+                }
+            }
+        }
         runCatching { hmdProvider.start() }
+        runCatching {
+            controllerProvider.addControllerActionListener(actionListener)
+            controllerProvider.start()
+        }
+        runCatching { handProvider.start() }
 
         val openMainPanels = {
-            runCatching {
-                spatialNavigator.openWindowContainer(
-                    id = WINDOW_TOOLBOX_ID,
-                    tag = WINDOW_TOOLBOX_TAG,
-                )
-            }
-            if (hudOpen) {
+            if (toolboxOpen) {
                 runCatching {
                     spatialNavigator.openWindowContainer(
-                        id = WINDOW_HUD_ID,
-                        tag = WINDOW_HUD_TAG,
+                        id = WINDOW_TOOLBOX_ID,
+                        tag = WINDOW_TOOLBOX_TAG,
                     )
                 }
             }
@@ -129,7 +159,6 @@ fun BlankCanvasStage() {
                 Lifecycle.Event.ON_PAUSE -> {
                     runCatching {
                         spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
-                        spatialNavigator.closeWindowContainer(WINDOW_HUD_ID, WINDOW_HUD_TAG)
                         spatialNavigator.closeWindowContainer(WINDOW_RESULT_ID, WINDOW_RESULT_TAG)
                     }
                 }
@@ -142,6 +171,11 @@ fun BlankCanvasStage() {
             lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { unregisterSystem<BlankCanvasFrameSystem>() }
             runCatching { hmdProvider.stop() }
+            runCatching {
+                controllerProvider.removeControllerActionListener(actionListener)
+                controllerProvider.stop()
+            }
+            runCatching { handProvider.stop() }
             BlankCanvasCoordinator.cleanupStage()
         }
     }
@@ -166,13 +200,25 @@ fun BlankCanvasStage() {
                         )
                     }
                 }
-                SpatialWindowCommand.ToggleHudWindow -> {
-                    hudOpen = !hudOpen
+                SpatialWindowCommand.OpenToolboxWindow -> {
+                    toolboxOpen = true
                     runCatching {
-                        if (hudOpen) {
-                            spatialNavigator.openWindowContainer(WINDOW_HUD_ID, WINDOW_HUD_TAG)
+                        spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                    }
+                }
+                SpatialWindowCommand.CloseToolboxWindow -> {
+                    toolboxOpen = false
+                    runCatching {
+                        spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                    }
+                }
+                SpatialWindowCommand.ToggleToolboxWindow -> {
+                    toolboxOpen = !toolboxOpen
+                    runCatching {
+                        if (toolboxOpen) {
+                            spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                         } else {
-                            spatialNavigator.closeWindowContainer(WINDOW_HUD_ID, WINDOW_HUD_TAG)
+                            spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                         }
                     }
                 }
@@ -180,19 +226,96 @@ fun BlankCanvasStage() {
         }
     }
 
-    // Continuously sample HMD pose (~30Hz) so gaze/aim-assisted spraying always matches user view
-    LaunchedEffect(hmdProvider) {
+    // Continuously track Controller -> Hand -> HMD right-hand assist (~60Hz) to drive
+    // the 3D handheld Paint Gun, integrated holographic sight, and trigger/pinch spraying.
+    LaunchedEffect(hmdProvider, controllerProvider, handProvider) {
         while (isActive) {
             runCatching {
-                val pose = hmdProvider.latestData?.hmdPose
-                if (pose != null) {
-                    val pos = pose.position
-                    val fwd = pose.rotation.rotateVector(Vector3(0f, 0f, -1f))
-                    BlankCanvasCoordinator.latestAimOrigin = Vec3f(pos.x, pos.y, pos.z)
-                    BlankCanvasCoordinator.latestAimDirection = Vec3f(fwd.x, fwd.y, fwd.z).normalized()
+                val ctrlData = controllerProvider.latestData
+                val ctrlAction = latestControllerAction.get()
+                val rightCtrl = ctrlData?.right
+                val leftCtrl = ctrlData?.left
+
+                val handData = handProvider.latestData
+                val rightAim = handData?.rightAim
+                val leftAim = handData?.leftAim
+
+                when {
+                    rightCtrl != null && isValidPose(rightCtrl.position) -> {
+                        val triggerHeld = ctrlAction?.right?.let {
+                            it.triggerPressed || it.triggerValue > 0.35f
+                        } ?: false
+                        BlankCanvasCoordinator.updateGunTrackingPose(
+                            position = Vec3f(rightCtrl.position.x, rightCtrl.position.y, rightCtrl.position.z),
+                            rotation = rightCtrl.rotation,
+                            source = GunHoldSource.CONTROLLER_RIGHT,
+                            isTriggerHeld = triggerHeld,
+                        )
+                    }
+                    leftCtrl != null && isValidPose(leftCtrl.position) -> {
+                        val triggerHeld = ctrlAction?.left?.let {
+                            it.triggerPressed || it.triggerValue > 0.35f
+                        } ?: false
+                        BlankCanvasCoordinator.updateGunTrackingPose(
+                            position = Vec3f(leftCtrl.position.x, leftCtrl.position.y, leftCtrl.position.z),
+                            rotation = leftCtrl.rotation,
+                            source = GunHoldSource.CONTROLLER_LEFT,
+                            isTriggerHeld = triggerHeld,
+                        )
+                    }
+                    rightAim != null && rightAim.isReady && isValidPose(rightAim.aimPose.position) -> {
+                        val pinchHeld = (handData.rightPinch?.pinchValue ?: 0f) > 0.65f
+                        BlankCanvasCoordinator.updateGunTrackingPose(
+                            position = Vec3f(
+                                rightAim.aimPose.position.x,
+                                rightAim.aimPose.position.y,
+                                rightAim.aimPose.position.z,
+                            ),
+                            rotation = rightAim.aimPose.rotation,
+                            source = GunHoldSource.HAND_RIGHT,
+                            isTriggerHeld = pinchHeld,
+                        )
+                    }
+                    leftAim != null && leftAim.isReady && isValidPose(leftAim.aimPose.position) -> {
+                        val pinchHeld = (handData.leftPinch?.pinchValue ?: 0f) > 0.65f
+                        BlankCanvasCoordinator.updateGunTrackingPose(
+                            position = Vec3f(
+                                leftAim.aimPose.position.x,
+                                leftAim.aimPose.position.y,
+                                leftAim.aimPose.position.z,
+                            ),
+                            rotation = leftAim.aimPose.rotation,
+                            source = GunHoldSource.HAND_LEFT,
+                            isTriggerHeld = pinchHeld,
+                        )
+                    }
+                    else -> {
+                        // First-person right-hand hold anchored smoothly to HMD pose for emulator
+                        val pose = hmdProvider.latestData?.hmdPose
+                        if (pose != null) {
+                            val pos = pose.position
+                            val rot = pose.rotation
+                            val right = rot.rotateVector(Vector3(1f, 0f, 0f))
+                            val up = rot.rotateVector(Vector3(0f, 1f, 0f))
+                            val fwd = rot.rotateVector(Vector3(0f, 0f, -1f))
+                            val gunPos = Vec3f(
+                                pos.x + right.x * 0.21f - up.x * 0.17f + fwd.x * 0.36f,
+                                pos.y + right.y * 0.21f - up.y * 0.17f + fwd.y * 0.36f,
+                                pos.z + right.z * 0.21f - up.z * 0.17f + fwd.z * 0.36f,
+                            )
+                            // Slight inward yaw so the gun barrel converges neatly on the forward aim line
+                            val convergeYaw = Quat(Vector3(0f, 1f, 0f), 0.06f)
+                            BlankCanvasCoordinator.updateGunTrackingPose(
+                                position = gunPos,
+                                rotation = (rot * convergeYaw).normalize(),
+                                source = GunHoldSource.HMD_ASSIST,
+                                isTriggerHeld = false,
+                            )
+                        }
+                    }
                 }
             }
-            delay(33L)
+            delay(16L)
         }
     }
 
@@ -283,13 +406,23 @@ fun BlankCanvasStage() {
             content.addEntity(BlankCanvasCoordinator.renderer.rootEntity)
             content.addEntity(BlankCanvasCoordinator.aiSpiritSystem.rootEntity)
             content.addEntity(BlankCanvasCoordinator.splashFx.rootEntity)
+            content.addEntity(BlankCanvasCoordinator.scanWaveFx.rootEntity)
+            content.addEntity(BlankCanvasCoordinator.paintGun.rootEntity)
             content.addEntity(BlankCanvasCoordinator.soundManager.rootEntity)
             content.addEntity(headAnchor)
 
             attachments.entity(ATTACHMENT_RETICLE)?.apply {
                 setName(ATTACHMENT_RETICLE)
                 components[TransformComponent::class.java]?.apply {
-                    position = Vector3(0f, -0.06f, 0f)
+                    position = Vector3(0f, -0.27f, 0f)
+                }
+                headAnchor.addChild(this)
+            }
+
+            attachments.entity(ATTACHMENT_BATTLE_HUD)?.apply {
+                setName(ATTACHMENT_BATTLE_HUD)
+                components[TransformComponent::class.java]?.apply {
+                    position = Vector3(0f, 0.22f, -0.06f)
                 }
                 headAnchor.addChild(this)
             }
@@ -297,31 +430,196 @@ fun BlankCanvasStage() {
             BlankCanvasCoordinator.initializeStageScene()
         },
         attachments = {
-            // Subtle bottom-field glass status pill tethered gently to view
+            // 1. Pinned Top Slot: Battle HUD during active match, OR Scan Guide Banner while scanning
+            AttachmentPanel(id = ATTACHMENT_BATTLE_HUD) {
+                if (appMode == AppMode.BATTLE && battleState.phase == BattlePhase.ACTIVE) {
+                    val playerColor = Color(battleState.teamPreset.playerArgb)
+                    val aiColor = Color(battleState.teamPreset.aiArgb)
+                    val isUrgent = battleState.remainingSeconds <= 15f
+
+                    Column(
+                        modifier = Modifier
+                            .width(420.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .backgroundMaterial(enable = true, style = Material.Regular)
+                            .background(CloudCrystalTokens.WindowBackdrop)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (isUrgent) CloudCrystalTokens.AccentMagenta else CloudCrystalTokens.WindowBorder,
+                                shape = RoundedCornerShape(20.dp),
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.width(388.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "我方 ${"%.1f".format(areaStats.playerPercent)}%",
+                                color = playerColor,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isUrgent) CloudCrystalTokens.AccentMagenta
+                                        else Color(0xFF1E293B),
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = battleState.formattedTimer,
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Black,
+                                )
+                            }
+                            Text(
+                                text = "AI ${"%.1f".format(areaStats.aiPercent)}%",
+                                color = aiColor,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                        }
+
+                        TerritoryTugBar(
+                            playerPercent = areaStats.playerPercent,
+                            aiPercent = areaStats.aiPercent,
+                            playerColor = playerColor,
+                            aiColor = aiColor,
+                            height = 12.dp,
+                        )
+
+                        if (battleState.spirits.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.width(388.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                battleState.spirits.forEach { spirit ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            text = if (spirit.isStunned) {
+                                                "${spirit.label} 眩晕 ${"%.1f".format(spirit.stunRemainingSec)}s"
+                                            } else {
+                                                spirit.label
+                                            },
+                                            color = if (spirit.isStunned) playerColor else CloudCrystalTokens.TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (!spirit.isStunned) {
+                                            repeat(spirit.maxHitsToBurst) { pip ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (pip < spirit.hitCount) CloudCrystalTokens.AccentGold
+                                                            else Color(0x44FFFFFF),
+                                                        ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (isScanning && !isSpaceLocked) {
+                    // Non-blocking Scan Guide Banner guiding user to look around & lock before painting
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .backgroundMaterial(enable = true, style = Material.Regular)
+                            .background(CloudCrystalTokens.WindowBackdrop)
+                            .border(1.5.dp, CloudCrystalTokens.AccentCyan, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column {
+                            Text(
+                                text = "环境扫描中 · 已识别 ${areaStats.chunkCount} 块白模 (${"%.1f".format(areaStats.totalAreaSqm)} m²)",
+                                color = CloudCrystalTokens.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "请缓慢环顾房间，扫完后点击右侧锁定再开始创作",
+                                color = CloudCrystalTokens.TextSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CloudCrystalTokens.AccentEmerald)
+                                .clickable { BlankCanvasCoordinator.lockCurrentSpace() }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = "完成扫描并锁定",
+                                color = CloudCrystalTokens.TextOnAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Pinned Bottom Dock: active color + status + always-available "打开菜单" recall button
             AttachmentPanel(id = ATTACHMENT_RETICLE) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(24.dp))
                         .backgroundMaterial(enable = true, style = Material.Regular)
-                        .background(Color(0xB310141E))
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .background(CloudCrystalTokens.WindowBackdrop)
+                        .border(1.dp, CloudCrystalTokens.WindowBorder, RoundedCornerShape(24.dp))
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    androidx.compose.foundation.layout.Box(
+                    Box(
                         modifier = Modifier
                             .size(12.dp)
                             .clip(CircleShape)
                             .background(activeIndicatorColor),
                     )
                     Text(
-                        text = statusBanner,
-                        color = Color.White,
-                        fontSize = 13.sp,
+                        text = "${gunHoldSource.labelZh}  ·  $statusBanner",
+                        color = CloudCrystalTokens.TextPrimary,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(CloudCrystalTokens.AccentCyan)
+                            .clickable { BlankCanvasCoordinator.openToolboxWindow() }
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "打开菜单",
+                            color = CloudCrystalTokens.TextOnAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
                 }
             }
         },
     )
 }
+
+private fun isValidPose(v: Vector3): Boolean =
+    v.x.isFinite() && v.y.isFinite() && v.z.isFinite() &&
+        (kotlin.math.abs(v.x) > 1e-4f || kotlin.math.abs(v.y) > 1e-4f || kotlin.math.abs(v.z) > 1e-4f)

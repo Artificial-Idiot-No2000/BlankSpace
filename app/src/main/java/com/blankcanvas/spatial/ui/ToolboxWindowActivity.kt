@@ -2,6 +2,7 @@ package com.blankcanvas.spatial.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,16 +10,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,13 +44,16 @@ import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Switch
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.vibrant.Vibrant
-import com.pico.spatial.ui.foundation.vibrant.withVibrant
-import com.pico.spatial.ui.graphics.Vibrant
+
+private enum class ToolboxPage {
+    MAIN,
+    PALETTE,
+    SPACE,
+}
 
 /**
- * Window 1: Studio Toolbox & Mode Switcher (Cloud Crystal Planar WindowContainer).
- * Positioned to the user's left-front and freely draggable in space.
+ * Window 1: Clean, single-screen Studio Toolbox with dedicated sub-pages for
+ * the Color Palette & Semantic Fill and Spatial Scanning controls (zero clipping/overflow).
  */
 @Composable
 fun ToolboxWindowContent(modifier: Modifier = Modifier) {
@@ -63,374 +67,582 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
     val isAudioMuted by BlankCanvasCoordinator.isAudioMuted.collectAsState()
     val battleState by BlankCanvasCoordinator.battleState.collectAsState()
     val areaStats by BlankCanvasCoordinator.areaStats.collectAsState()
+    val gunHoldSource by BlankCanvasCoordinator.gunHoldSource.collectAsState()
 
-    val scrollState = rememberScrollState()
+    var currentPage by remember { mutableStateOf(ToolboxPage.MAIN) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(scrollState)
+            .clip(RoundedCornerShape(24.dp))
+            .background(CloudCrystalTokens.WindowBackdrop)
+            .border(1.5.dp, CloudCrystalTokens.WindowBorder, RoundedCornerShape(24.dp))
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Header bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column {
-                Text(
-                    text = "BlankCanvas",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.Vibrant.withVibrant(Vibrant.Darkest),
-                )
-                Text(
-                    text = if (BlankCanvasCoordinator.isSpatialEmulator) {
-                        "白界涂鸦 · 模拟器演练模式"
-                    } else {
-                        "白界涂鸦 · PICO Space Pro"
-                    },
-                    fontSize = 12.sp,
-                    color = Color.Vibrant.withVibrant(Vibrant.Dark),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassSegmentPill(
-                    label = if (isAudioMuted) "静音" else "音效开",
-                    selected = !isAudioMuted,
-                    accentColor = CloudCrystalTokens.AccentEmerald,
-                    onClick = { BlankCanvasCoordinator.setAudioMuted(!isAudioMuted) },
-                )
-                GlassSegmentPill(
-                    label = "战况窗",
-                    selected = true,
-                    accentColor = CloudCrystalTokens.AccentCyan,
-                    onClick = { BlankCanvasCoordinator.toggleHudWindow() },
-                )
-            }
-        }
-
-        // Mode selector (Creative Canvas vs Territory Battle)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            GlassSegmentPill(
-                label = "自由涂鸦",
-                selected = appMode == AppMode.CREATIVE,
-                accentColor = CloudCrystalTokens.AccentCyan,
-                onClick = { BlankCanvasCoordinator.setAppMode(AppMode.CREATIVE) },
-                modifier = Modifier.weight(1f),
-            )
-            GlassSegmentPill(
-                label = "白界争锋 (90s)",
-                selected = appMode == AppMode.BATTLE,
-                accentColor = CloudCrystalTokens.AccentMagenta,
-                onClick = { BlankCanvasCoordinator.setAppMode(AppMode.BATTLE) },
-                modifier = Modifier.weight(1f),
-            )
-        }
-
-        if (appMode == AppMode.CREATIVE) {
-            // 10-Color Artist Palette
-            CloudCrystalSectionCard(
-                title = "高饱和调色盘",
-                subtitle = "当前：${selectedColor.nameZh}",
-            ) {
-                val rows = BlankCanvasPalette.swatches.chunked(5)
-                rows.forEach { rowSwatches ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        rowSwatches.forEach { swatch ->
-                            ColorSwatchChip(
-                                color = Color(swatch.argb),
-                                selected = swatch.id == selectedColor.id,
-                                isEraser = swatch.isEraser,
-                                onClick = { BlankCanvasCoordinator.selectColor(swatch) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Brush Nozzle & Radius
-            CloudCrystalSectionCard(
-                title = "喷头形态与笔刷尺寸",
-                subtitle = "${brushType.labelZh} · ${(brushSize.radiusMeters * 100).toInt()}cm",
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    BrushType.entries.forEach { type ->
-                        GlassSegmentPill(
-                            label = type.labelZh,
-                            selected = brushType == type,
-                            accentColor = Color(selectedColor.argb).takeIf { !selectedColor.isEraser }
-                                ?: CloudCrystalTokens.AccentCyan,
-                            onClick = { BlankCanvasCoordinator.selectBrushType(type) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    BrushSize.entries.forEach { size ->
-                        GlassSegmentPill(
-                            label = "${size.labelZh} (${(size.radiusMeters * 100).toInt()}cm)",
-                            selected = brushSize == size,
-                            accentColor = CloudCrystalTokens.AccentCyan,
-                            onClick = { BlankCanvasCoordinator.selectBrushSize(size) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-
-            // Semantic One-Click Fill Highlight Feature
-            CloudCrystalSectionCard(
-                title = "语义一键填色",
-                subtitle = if (semanticFillEnabled) "点击物体整块染色" else "已关闭",
-            ) {
+        when (currentPage) {
+            ToolboxPage.MAIN -> {
+                // Header bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "开启射线语义识别填色",
-                        fontSize = 13.sp,
-                        color = Color.Vibrant.withVibrant(Vibrant.Darkest),
-                    )
-                    Switch(
-                        checked = semanticFillEnabled,
-                        onCheckedChange = { BlankCanvasCoordinator.setSemanticFillEnabled(it) },
-                    )
+                    Column {
+                        Text(
+                            text = "BlankCanvas",
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = CloudCrystalTokens.TextPrimary,
+                        )
+                        Text(
+                            text = "白界涂鸦 · ${gunHoldSource.labelZh}",
+                            fontSize = 12.sp,
+                            color = CloudCrystalTokens.AccentCyan,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassSegmentPill(
+                            label = if (isAudioMuted) "静音" else "音效",
+                            selected = !isAudioMuted,
+                            accentColor = CloudCrystalTokens.AccentEmerald,
+                            onClick = { BlankCanvasCoordinator.setAudioMuted(!isAudioMuted) },
+                        )
+                        GlassSegmentPill(
+                            label = "收起",
+                            selected = false,
+                            accentColor = CloudCrystalTokens.AccentMagenta,
+                            onClick = { BlankCanvasCoordinator.closeToolboxWindow() },
+                        )
+                    }
                 }
+
+                // Mode Switcher
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    listOf(
-                        SemanticCategory.TABLE to "整张桌面",
-                        SemanticCategory.SOFA to "整组沙发",
-                        SemanticCategory.WALL to "全部墙面",
-                        SemanticCategory.FLOOR to "房间地面",
-                    ).forEach { (cat, label) ->
-                        GlassSegmentPill(
-                            label = label,
-                            selected = false,
-                            accentColor = CloudCrystalTokens.AccentGold,
-                            onClick = { BlankCanvasCoordinator.quickSemanticFill(cat) },
+                    GlassSegmentPill(
+                        label = "自由涂鸦",
+                        selected = appMode == AppMode.CREATIVE,
+                        accentColor = CloudCrystalTokens.AccentCyan,
+                        onClick = { BlankCanvasCoordinator.setAppMode(AppMode.CREATIVE) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassSegmentPill(
+                        label = "白界争锋 (90s)",
+                        selected = appMode == AppMode.BATTLE,
+                        accentColor = CloudCrystalTokens.AccentMagenta,
+                        onClick = { BlankCanvasCoordinator.setAppMode(AppMode.BATTLE) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (appMode == AppMode.CREATIVE) {
+                    // Current Paint Color Summary -> Click to open dedicated Palette page
+                    CloudCrystalSectionCard(
+                        title = "当前颜料",
+                        subtitle = if (semanticFillEnabled) "语义整块填色已开" else "点击右侧切换颜色",
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(CloudCrystalTokens.UnselectedPillFill)
+                                .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(14.dp))
+                                .clickable { currentPage = ToolboxPage.PALETTE }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(selectedColor.argb))
+                                        .border(2.dp, CloudCrystalTokens.SelectedBorder, CircleShape),
+                                )
+                                Column {
+                                    Text(
+                                        text = selectedColor.nameZh,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CloudCrystalTokens.TextPrimary,
+                                    )
+                                    Text(
+                                        text = "10 色高饱和调色盘 / 语义铺底",
+                                        fontSize = 11.sp,
+                                        color = CloudCrystalTokens.TextSecondary,
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(CloudCrystalTokens.AccentCyan)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = "调色盘 →",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = CloudCrystalTokens.TextOnAccent,
+                                )
+                            }
+                        }
+                    }
+
+                    // Nozzle & Brush Size
+                    CloudCrystalSectionCard(
+                        title = "喷涂枪形态与尺寸",
+                        subtitle = "${brushType.labelZh} · ${(brushSize.radiusMeters * 100).toInt()}cm",
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BrushType.entries.forEach { type ->
+                                GlassSegmentPill(
+                                    label = type.labelZh,
+                                    selected = brushType == type,
+                                    accentColor = Color(selectedColor.argb).takeIf { !selectedColor.isEraser }
+                                        ?: CloudCrystalTokens.AccentCyan,
+                                    onClick = { BlankCanvasCoordinator.selectBrushType(type) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BrushSize.entries.forEach { size ->
+                                GlassSegmentPill(
+                                    label = "${size.labelZh} (${(size.radiusMeters * 100).toInt()}cm)",
+                                    selected = brushSize == size,
+                                    accentColor = CloudCrystalTokens.AccentCyan,
+                                    onClick = { BlankCanvasCoordinator.selectBrushSize(size) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+
+                    // Core Quick Actions
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { BlankCanvasCoordinator.sprayAlongRay() },
+                            modifier = Modifier.weight(1.2f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CloudCrystalTokens.AccentCyan,
+                                contentColor = CloudCrystalTokens.TextOnAccent,
+                            ),
+                        ) {
+                            Text(text = "瞄准喷涂", fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { BlankCanvasCoordinator.bleachResetRoom() },
                             modifier = Modifier.weight(1f),
+                        ) {
+                            Text(text = "漂白重置")
+                        }
+                        Button(
+                            onClick = { BlankCanvasCoordinator.openGalleryWindow() },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(text = "画廊快照")
+                        }
+                    }
+
+                    Text(
+                        text = "喷涂操作：模拟器左键点击/拖曳白模 · 手柄扣扳机 · 手势捏合",
+                        fontSize = 11.sp,
+                        color = CloudCrystalTokens.TextSecondary,
+                    )
+                } else {
+                    // Battle Mode Setup (Clean single screen)
+                    CloudCrystalSectionCard(
+                        title = "白界争锋 · 对局配置",
+                        subtitle = if (battleState.phase == BattlePhase.ACTIVE) {
+                            "对战进行中 ${battleState.formattedTimer}"
+                        } else {
+                            "开局后顶部自动显示常驻战况条"
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BlankCanvasPalette.teamPresets.forEach { preset ->
+                                GlassSegmentPill(
+                                    label = preset.nameZh,
+                                    selected = battleState.teamPreset.id == preset.id,
+                                    accentColor = Color(preset.playerArgb),
+                                    onClick = { BlankCanvasCoordinator.setTeamPreset(preset) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BattleDifficulty.entries.forEach { diff ->
+                                GlassSegmentPill(
+                                    label = diff.labelZh,
+                                    selected = battleState.difficulty == diff,
+                                    accentColor = CloudCrystalTokens.AccentMagenta,
+                                    onClick = { BlankCanvasCoordinator.setBattleDifficulty(diff) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "AI 精灵",
+                                fontSize = 13.sp,
+                                color = CloudCrystalTokens.TextPrimary,
+                            )
+                            GlassSegmentPill(
+                                label = "1 只精灵",
+                                selected = battleState.spiritCount == 1,
+                                accentColor = CloudCrystalTokens.AccentMagenta,
+                                onClick = { BlankCanvasCoordinator.setSpiritCount(1) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            GlassSegmentPill(
+                                label = "2 只精灵",
+                                selected = battleState.spiritCount == 2,
+                                accentColor = CloudCrystalTokens.AccentMagenta,
+                                onClick = { BlankCanvasCoordinator.setSpiritCount(2) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (battleState.phase != BattlePhase.ACTIVE) {
+                            Button(
+                                onClick = { BlankCanvasCoordinator.startTerritoryBattle() },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(battleState.teamPreset.playerArgb),
+                                    contentColor = CloudCrystalTokens.TextOnAccent,
+                                ),
+                            ) {
+                                Text(
+                                    text = "开始 90 秒占地对决",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = { BlankCanvasCoordinator.finishBattleEarly() },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CloudCrystalTokens.AccentGold,
+                                    contentColor = CloudCrystalTokens.TextOnAccent,
+                                ),
+                            ) {
+                                Text(text = "立即结算", fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = { BlankCanvasCoordinator.stopTerritoryBattle() },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xCCFF2E93),
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text(text = "中止对战", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Compact Bottom Space Status Footer -> Opens Space Settings sub-page
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(CloudCrystalTokens.CardSurface)
+                        .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSpaceLocked) CloudCrystalTokens.AccentEmerald
+                                    else CloudCrystalTokens.AccentGold,
+                                ),
                         )
+                        Text(
+                            text = "${areaStats.chunkCount} 块白模 · 覆盖 ${"%.0f".format(areaStats.paintedPercent)}%",
+                            fontSize = 12.sp,
+                            color = CloudCrystalTokens.TextSecondary,
+                        )
+                    }
+                    GlassSegmentPill(
+                        label = "空间扫描 →",
+                        selected = false,
+                        accentColor = CloudCrystalTokens.AccentEmerald,
+                        onClick = { currentPage = ToolboxPage.SPACE },
+                    )
+                }
+            }
+
+            ToolboxPage.PALETTE -> {
+                // Dedicated Sub-page 1: 10-Color Palette & Semantic Fill
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    GlassSegmentPill(
+                        label = "← 返回",
+                        selected = false,
+                        accentColor = CloudCrystalTokens.AccentCyan,
+                        onClick = { currentPage = ToolboxPage.MAIN },
+                    )
+                    Text(
+                        text = "调色盘与整块填色",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = CloudCrystalTokens.TextPrimary,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(selectedColor.argb))
+                            .border(2.dp, CloudCrystalTokens.SelectedBorder, CircleShape),
+                    )
+                }
+
+                CloudCrystalSectionCard(
+                    title = "高饱和调色盘",
+                    subtitle = "当前：${selectedColor.nameZh}",
+                ) {
+                    val rows = BlankCanvasPalette.swatches.chunked(5)
+                    rows.forEach { rowSwatches ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            rowSwatches.forEach { swatch ->
+                                ColorSwatchChip(
+                                    color = Color(swatch.argb),
+                                    selected = swatch.id == selectedColor.id,
+                                    isEraser = swatch.isEraser,
+                                    onClick = { BlankCanvasCoordinator.selectColor(swatch) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                CloudCrystalSectionCard(
+                    title = "语义一键填色",
+                    subtitle = "识别物体，一秒铺底色",
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "喷涂命中即整块染色",
+                            fontSize = 13.sp,
+                            color = CloudCrystalTokens.TextPrimary,
+                        )
+                        Switch(
+                            checked = semanticFillEnabled,
+                            onCheckedChange = { BlankCanvasCoordinator.setSemanticFillEnabled(it) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(
+                            SemanticCategory.TABLE to "整张桌面",
+                            SemanticCategory.SOFA to "整组沙发",
+                        ).forEach { (cat, label) ->
+                            GlassSegmentPill(
+                                label = label,
+                                selected = false,
+                                accentColor = CloudCrystalTokens.AccentGold,
+                                onClick = { BlankCanvasCoordinator.quickSemanticFill(cat) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(
+                            SemanticCategory.WALL to "全部墙面",
+                            SemanticCategory.FLOOR to "房间地面",
+                        ).forEach { (cat, label) ->
+                            GlassSegmentPill(
+                                label = label,
+                                selected = false,
+                                accentColor = CloudCrystalTokens.AccentGold,
+                                onClick = { BlankCanvasCoordinator.quickSemanticFill(cat) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
-        } else {
-            // Battle Mode Controls
-            CloudCrystalSectionCard(
-                title = "白界争锋 · 阵营与难度",
-                subtitle = if (battleState.phase == BattlePhase.ACTIVE) {
-                    "对战进行中 ${battleState.formattedTimer}"
-                } else {
-                    "单人 vs AI 颜料精灵"
-                },
-            ) {
-                // Team color presets
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    BlankCanvasPalette.teamPresets.forEach { preset ->
-                        GlassSegmentPill(
-                            label = preset.nameZh,
-                            selected = battleState.teamPreset.id == preset.id,
-                            accentColor = Color(preset.playerArgb),
-                            onClick = { BlankCanvasCoordinator.setTeamPreset(preset) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
 
-                // Difficulty selector
+            ToolboxPage.SPACE -> {
+                // Dedicated Sub-page 2: Spatial Scanning & Mesh Source
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    BattleDifficulty.entries.forEach { diff ->
-                        GlassSegmentPill(
-                            label = diff.labelZh,
-                            selected = battleState.difficulty == diff,
-                            accentColor = CloudCrystalTokens.AccentMagenta,
-                            onClick = { BlankCanvasCoordinator.setBattleDifficulty(diff) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                // Spirit count selector
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    GlassSegmentPill(
+                        label = "← 返回",
+                        selected = false,
+                        accentColor = CloudCrystalTokens.AccentCyan,
+                        onClick = { currentPage = ToolboxPage.MAIN },
+                    )
+                    Text(
+                        text = "空间扫描与网格源",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = CloudCrystalTokens.TextPrimary,
+                    )
+                    Spacer(modifier = Modifier.size(28.dp))
+                }
+
+                CloudCrystalSectionCard(
+                    title = "空间网格来源",
+                    subtitle = "${areaStats.chunkCount} 块网格 · ${"%.1f".format(areaStats.totalAreaSqm)}m²",
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(
+                            MeshSourceMode.AUTO to "自动检测",
+                            MeshSourceMode.MOCK_ROOM to "演练房间",
+                        ).forEach { (mode, label) ->
+                            GlassSegmentPill(
+                                label = label,
+                                selected = meshSourceMode == mode,
+                                accentColor = CloudCrystalTokens.AccentCyan,
+                                onClick = { BlankCanvasCoordinator.selectMeshSourceMode(mode) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(
+                            MeshSourceMode.REAL_DEVICE to "真机网格",
+                            MeshSourceMode.CUSTOM_GALLERY to "画廊JSON",
+                        ).forEach { (mode, label) ->
+                            GlassSegmentPill(
+                                label = label,
+                                selected = meshSourceMode == mode,
+                                accentColor = CloudCrystalTokens.AccentCyan,
+                                onClick = { BlankCanvasCoordinator.selectMeshSourceMode(mode) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                CloudCrystalSectionCard(
+                    title = "雷达扫描控制",
+                    subtitle = if (isSpaceLocked) "空间白模已锁定" else "雷达波扫描中...",
                 ) {
                     Text(
-                        text = "AI 精灵数量",
-                        fontSize = 13.sp,
-                        color = Color.Vibrant.withVibrant(Vibrant.Darkest),
+                        text = "环顾房间扫描完成后点击「锁定空间」冻结白模再创作；漏扫角落时可点「继续补扫」且不丢已有涂色。",
+                        fontSize = 12.sp,
+                        color = CloudCrystalTokens.TextSecondary,
                     )
-                    GlassSegmentPill(
-                        label = "1 只精灵",
-                        selected = battleState.spiritCount == 1,
-                        accentColor = CloudCrystalTokens.AccentMagenta,
-                        onClick = { BlankCanvasCoordinator.setSpiritCount(1) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    GlassSegmentPill(
-                        label = "2 只精灵",
-                        selected = battleState.spiritCount == 2,
-                        accentColor = CloudCrystalTokens.AccentMagenta,
-                        onClick = { BlankCanvasCoordinator.setSpiritCount(2) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                // Primary start / finish battle buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (battleState.phase != BattlePhase.ACTIVE) {
+                    if (!isSpaceLocked) {
                         Button(
-                            onClick = { BlankCanvasCoordinator.startTerritoryBattle() },
-                            modifier = Modifier.weight(1f),
+                            onClick = { BlankCanvasCoordinator.lockCurrentSpace() },
+                            modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(battleState.teamPreset.playerArgb),
-                                contentColor = Color(0xFF0A101C),
+                                containerColor = CloudCrystalTokens.AccentEmerald,
+                                contentColor = CloudCrystalTokens.TextOnAccent,
                             ),
                         ) {
                             Text(
-                                text = "开始 90 秒占地对决",
-                                fontSize = 15.sp,
+                                text = "完成扫描并锁定白模",
                                 fontWeight = FontWeight.Bold,
                             )
                         }
                     } else {
-                        Button(
-                            onClick = { BlankCanvasCoordinator.finishBattleEarly() },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CloudCrystalTokens.AccentGold,
-                                contentColor = Color(0xFF151822),
-                            ),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(text = "立即结算", fontWeight = FontWeight.Bold)
-                        }
-                        Button(
-                            onClick = { BlankCanvasCoordinator.stopTerritoryBattle() },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0x66FF2E93),
-                                contentColor = Color.White,
-                            ),
-                        ) {
-                            Text(text = "中止对战", fontWeight = FontWeight.SemiBold)
+                            Button(
+                                onClick = { BlankCanvasCoordinator.resumeIncrementalScan() },
+                                modifier = Modifier.weight(1.2f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CloudCrystalTokens.AccentCyan,
+                                    contentColor = CloudCrystalTokens.TextOnAccent,
+                                ),
+                            ) {
+                                Text(
+                                    text = "继续补扫角落",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Button(
+                                onClick = { BlankCanvasCoordinator.fullRescanSpace() },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xCCFF2E93),
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text(
+                                    text = "清空重扫",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
                 }
-            }
-        }
-
-        // Spatial Mesh Source & Quick Actions
-        CloudCrystalSectionCard(
-            title = "空间网格与快捷操作",
-            subtitle = "${areaStats.chunkCount} 块网格 · ${"%.1f".format(areaStats.totalAreaSqm)}m²",
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(
-                    MeshSourceMode.AUTO to "自动检测",
-                    MeshSourceMode.MOCK_ROOM to "演练房间",
-                    MeshSourceMode.REAL_DEVICE to "真机网格",
-                    MeshSourceMode.CUSTOM_GALLERY to "画廊JSON",
-                ).forEach { (mode, label) ->
-                    GlassSegmentPill(
-                        label = label,
-                        selected = meshSourceMode == mode,
-                        accentColor = CloudCrystalTokens.AccentCyan,
-                        onClick = { BlankCanvasCoordinator.selectMeshSourceMode(mode) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = { BlankCanvasCoordinator.sprayAlongRay() },
-                    modifier = Modifier.weight(1.2f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CloudCrystalTokens.AccentCyan,
-                        contentColor = Color(0xFF0A101C),
-                    ),
-                ) {
-                    Text(text = "瞄准喷涂", fontWeight = FontWeight.Bold)
-                }
-                Button(
-                    onClick = { BlankCanvasCoordinator.bleachResetRoom() },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(text = "漂白重置")
-                }
-                Button(
-                    onClick = { BlankCanvasCoordinator.openGalleryWindow() },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(text = "画廊快照")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isSpaceLocked) CloudCrystalTokens.AccentEmerald
-                                else CloudCrystalTokens.AccentGold,
-                            ),
-                    )
-                    Text(
-                        text = if (isSpaceLocked) "空间网格已锁定" else "空间扫描中",
-                        fontSize = 12.sp,
-                        color = Color.Vibrant.withVibrant(Vibrant.Dark),
-                    )
-                }
-                GlassSegmentPill(
-                    label = if (isSpaceLocked) "重新扫描空间" else "锁定空间",
-                    selected = isSpaceLocked,
-                    accentColor = CloudCrystalTokens.AccentEmerald,
-                    onClick = { BlankCanvasCoordinator.toggleLockSpace() },
-                )
             }
         }
     }

@@ -6,6 +6,8 @@ import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.sense.base.AnchorUpdate
 import com.pico.spatial.sense.mesh.MeshAnchor
 import com.pico.spatial.sense.mesh.MeshTrackingManager
+import com.pico.spatial.sense.plane.PlaneAnchor
+import com.pico.spatial.sense.plane.PlaneTrackingManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,41 +46,81 @@ class RealMeshSource : SpatialMeshSource {
     private val _statusMessage = MutableStateFlow("等待启动真机空间网格扫描")
     override val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
 
-    private var subscription: Cancellable? = null
+    private var meshSubscription: Cancellable? = null
+    private var planeSubscription: Cancellable? = null
     private var scope: CoroutineScope? = null
     private var isLocked: Boolean = false
-    private val trackedIds = HashSet<String>()
+    private var preserveExistingChunks: Boolean = false
+    private val trackedMeshIds = HashSet<String>()
+    private val trackedPlaneIds = HashSet<String>()
+    private val lastChunkUpdateMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     override fun start() {
-        stopInternal(clearExisting = true)
+        startScanning(clearExisting = true)
+    }
+
+    override fun resumeScan() {
+        startScanning(clearExisting = false)
+    }
+
+    private fun startScanning(clearExisting: Boolean) {
+        stopInternal(clearExisting = clearExisting)
         isLocked = false
+        preserveExistingChunks = !clearExisting
         scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
         _isScanning.value = true
-        _statusMessage.value = "正在环视扫描真实空间网格..."
+        _statusMessage.value = if (clearExisting) {
+            "正在扫描周围真实环境，请缓慢环顾房间..."
+        } else {
+            "正在增量补扫未覆盖角落（保留已有涂色）..."
+        }
 
+        var anyStarted = false
         try {
-            subscription = MeshTrackingManager.subscribeAnchorUpdate { update ->
+            meshSubscription = MeshTrackingManager.subscribeAnchorUpdate { update ->
                 if (isLocked) return@subscribeAnchorUpdate
                 val activeScope = scope ?: return@subscribeAnchorUpdate
                 activeScope.launch {
-                    handleAnchorUpdate(update)
+                    handleMeshAnchorUpdate(update)
                 }
             }
             MeshTrackingManager.start()
+            anyStarted = true
         } catch (t: Throwable) {
-            Log.w(TAG, "MeshTrackingManager failed to start (likely running on emulator): ${t.message}")
+            Log.w(TAG, "MeshTrackingManager failed to start: ${t.message}")
+        }
+
+        try {
+            planeSubscription = PlaneTrackingManager.subscribeAnchorUpdate { update ->
+                if (isLocked) return@subscribeAnchorUpdate
+                val activeScope = scope ?: return@subscribeAnchorUpdate
+                activeScope.launch {
+                    handlePlaneAnchorUpdate(update)
+                }
+            }
+            PlaneTrackingManager.start()
+            anyStarted = true
+        } catch (t: Throwable) {
+            Log.w(TAG, "PlaneTrackingManager failed to start: ${t.message}")
+        }
+
+        if (!anyStarted) {
             _isScanning.value = false
-            _statusMessage.value = "真机网格接口不可用（请切换至模拟器房间或在真机授权）"
+            _statusMessage.value = "环境感知接口不可用（请在真机授权或使用演练扫描房间）"
         }
     }
 
     override fun lockSpace() {
         isLocked = true
         _isScanning.value = false
-        runCatching { subscription?.cancel() }
-        subscription = null
+        runCatching { meshSubscription?.cancel() }
+        meshSubscription = null
+        runCatching { planeSubscription?.cancel() }
+        planeSubscription = null
         runCatching { MeshTrackingManager.stop() }
-        _statusMessage.value = "真机空间已锁定（${trackedIds.size} 块网格已冻结）"
+        runCatching { PlaneTrackingManager.stop() }
+        val total = trackedMeshIds.size + trackedPlaneIds.size
+        _statusMessage.value = "真实空间已锁定（已白模化 $total 块环境网格）"
     }
 
     override fun stop() {
@@ -87,43 +129,163 @@ class RealMeshSource : SpatialMeshSource {
 
     private fun stopInternal(clearExisting: Boolean) {
         _isScanning.value = false
-        runCatching { subscription?.cancel() }
-        subscription = null
+        runCatching { meshSubscription?.cancel() }
+        meshSubscription = null
+        runCatching { planeSubscription?.cancel() }
+        planeSubscription = null
         scope?.cancel()
         scope = null
         runCatching { MeshTrackingManager.stop() }
+        runCatching { PlaneTrackingManager.stop() }
         if (clearExisting) {
-            trackedIds.clear()
+            trackedMeshIds.clear()
+            trackedPlaneIds.clear()
+            lastChunkUpdateMs.clear()
             _events.tryEmit(SpatialMeshEvent.Cleared)
         }
     }
 
-    private fun handleAnchorUpdate(update: AnchorUpdate<MeshAnchor>) {
+    private fun handleMeshAnchorUpdate(update: AnchorUpdate<MeshAnchor>) {
         val anchor = update.anchor
         val chunkId = "real_${anchor.anchorUUID}"
         when (update.event) {
             AnchorUpdate.Event.ADDED,
             AnchorUpdate.Event.LOADED -> {
+                if (preserveExistingChunks && trackedMeshIds.contains(chunkId)) return
                 val data = convertAnchorToChunkData(chunkId, anchor) ?: return
-                trackedIds.add(chunkId)
+                // Prefer full 3D MeshAnchors over fallback PlaneAnchors to avoid Z-fighting overlap
+                if (trackedMeshIds.isEmpty() && trackedPlaneIds.isNotEmpty()) {
+                    val planesToRemove = trackedPlaneIds.toList()
+                    trackedPlaneIds.clear()
+                    planesToRemove.forEach { _events.tryEmit(SpatialMeshEvent.ChunkRemoved(it)) }
+                }
+                trackedMeshIds.add(chunkId)
+                lastChunkUpdateMs[chunkId] = System.currentTimeMillis()
                 _events.tryEmit(SpatialMeshEvent.ChunkAdded(data))
-                _statusMessage.value = "已扫描 ${trackedIds.size} 块空间网格 · 点击锁定空间开始涂鸦"
+                updateScanStatus(data.displayName)
             }
             AnchorUpdate.Event.UPDATED -> {
+                // During incremental rescan, keep already-known chunks untouched so existing paint is preserved
+                if (preserveExistingChunks && trackedMeshIds.contains(chunkId)) return
+                // Throttle frequent SLAM updates per chunk to prevent main-thread hitching
+                val now = System.currentTimeMillis()
+                val prev = lastChunkUpdateMs[chunkId] ?: 0L
+                if (now - prev < UPDATE_THROTTLE_MS) return
+                lastChunkUpdateMs[chunkId] = now
+
                 val data = convertAnchorToChunkData(chunkId, anchor) ?: return
-                val existed = trackedIds.contains(chunkId)
-                trackedIds.add(chunkId)
+                val existed = trackedMeshIds.contains(chunkId)
+                trackedMeshIds.add(chunkId)
                 _events.tryEmit(
                     if (existed) SpatialMeshEvent.ChunkUpdated(data)
                     else SpatialMeshEvent.ChunkAdded(data),
                 )
             }
             AnchorUpdate.Event.REMOVED -> {
-                trackedIds.remove(chunkId)
+                if (preserveExistingChunks) return
+                trackedMeshIds.remove(chunkId)
+                lastChunkUpdateMs.remove(chunkId)
                 _events.tryEmit(SpatialMeshEvent.ChunkRemoved(chunkId))
             }
             AnchorUpdate.Event.UNKNOWN -> Unit
         }
+    }
+
+    private fun handlePlaneAnchorUpdate(update: AnchorUpdate<PlaneAnchor>) {
+        // Once full 3D MeshAnchors are streaming, skip duplicate PlaneAnchors
+        if (trackedMeshIds.isNotEmpty()) return
+        val anchor = update.anchor
+        val chunkId = "plane_${anchor.anchorUUID}"
+        when (update.event) {
+            AnchorUpdate.Event.ADDED,
+            AnchorUpdate.Event.LOADED -> {
+                val data = convertPlaneAnchorToChunkData(chunkId, anchor) ?: return
+                trackedPlaneIds.add(chunkId)
+                _events.tryEmit(SpatialMeshEvent.ChunkAdded(data))
+                updateScanStatus(data.displayName)
+            }
+            AnchorUpdate.Event.UPDATED -> {
+                val data = convertPlaneAnchorToChunkData(chunkId, anchor) ?: return
+                val existed = trackedPlaneIds.contains(chunkId)
+                trackedPlaneIds.add(chunkId)
+                _events.tryEmit(
+                    if (existed) SpatialMeshEvent.ChunkUpdated(data)
+                    else SpatialMeshEvent.ChunkAdded(data),
+                )
+            }
+            AnchorUpdate.Event.REMOVED -> {
+                trackedPlaneIds.remove(chunkId)
+                _events.tryEmit(SpatialMeshEvent.ChunkRemoved(chunkId))
+            }
+            AnchorUpdate.Event.UNKNOWN -> Unit
+        }
+    }
+
+    private fun updateScanStatus(latestLabel: String) {
+        val total = trackedMeshIds.size + trackedPlaneIds.size
+        _statusMessage.value = "环境扫描白模化：已识别 [$latestLabel]（共 $total 块）"
+    }
+
+    private fun convertPlaneAnchorToChunkData(chunkId: String, anchor: PlaneAnchor): SpatialMeshChunkData? {
+        val category = SemanticCategory.fromPicoSemanticLabel(anchor.semantics)
+        val transform = anchor.transform
+        val anchorPos = transform.position
+        val anchorRot = transform.rotation.toQuat()
+        val builder = SubdividedMeshBuilder(category)
+
+        val rawVerts = anchor.vertices
+        val rawIndices = anchor.indices
+        if (rawVerts.size >= 3 && rawIndices.size >= 3) {
+            val worldVerts = rawVerts.map { local ->
+                val rotated = anchorRot.rotateVector(local)
+                Vec3f(
+                    rotated.x + anchorPos.x,
+                    rotated.y + anchorPos.y,
+                    rotated.z + anchorPos.z,
+                )
+            }
+            var t = 0
+            while (t + 2 < rawIndices.size) {
+                val i0 = rawIndices[t]
+                val i1 = rawIndices[t + 1]
+                val i2 = rawIndices[t + 2]
+                if (i0 in worldVerts.indices && i1 in worldVerts.indices && i2 in worldVerts.indices) {
+                    builder.addSubdividedTriangle(
+                        worldVerts[i0],
+                        worldVerts[i1],
+                        worldVerts[i2],
+                        maxEdgeLength = 0.14f,
+                        category = category,
+                    )
+                }
+                t += 3
+            }
+        } else {
+            val size = anchor.boundingBoxSize
+            val w = size.x.coerceAtLeast(0.25f)
+            val h = size.y.coerceAtLeast(0.25f)
+            val right = anchorRot.rotateVector(Vector3(w, 0f, 0f))
+            val forward = anchorRot.rotateVector(Vector3(0f, 0f, h))
+            val origin = Vec3f(
+                anchorPos.x - (right.x + forward.x) * 0.5f,
+                anchorPos.y - (right.y + forward.y) * 0.5f,
+                anchorPos.z - (right.z + forward.z) * 0.5f,
+            )
+            builder.addSubdividedQuad(
+                origin = origin,
+                uAxis = Vec3f(right.x, right.y, right.z),
+                vAxis = Vec3f(forward.x, forward.y, forward.z),
+                stepMeters = 0.14f,
+                category = category,
+                emitBorderContour = true,
+            )
+        }
+
+        if (builder.vertexCount == 0) return null
+        return builder.build(
+            id = chunkId,
+            displayName = "${category.displayNameZh}平面 (${anchor.anchorUUID.toString().take(4)})",
+        )
     }
 
     private fun convertAnchorToChunkData(chunkId: String, anchor: MeshAnchor): SpatialMeshChunkData? {
@@ -172,6 +334,8 @@ class RealMeshSource : SpatialMeshSource {
             }
         }
 
+        val contourEdges = extractFeatureContourEdges(positions, indices, vertexSemantics)
+
         return SpatialMeshChunkData(
             id = chunkId,
             displayName = "${primaryCategory.displayNameZh} (${anchor.anchorUUID.toString().take(6)})",
@@ -180,11 +344,126 @@ class RealMeshSource : SpatialMeshSource {
             indices = indices,
             vertexSemantics = vertexSemantics,
             primaryCategory = primaryCategory,
+            contourEdges = contourEdges,
         )
     }
 
     companion object {
         private const val TAG = "RealMeshSource"
+        // Throttle per-chunk SLAM UPDATED events to <= 2 Hz to prevent main-thread stutter
+        private const val UPDATE_THROTTLE_MS = 500L
+        // cos(34 degrees) ~= 0.8290: filters real depth-sensor wall noise while keeping crisp corners
+        private const val CREASE_COS_THRESHOLD = 0.8290f
+        // Ignore micro-fragment noise edges shorter than 3cm on real SLAM meshes
+        private const val MIN_CONTOUR_EDGE_LEN_SQ = 0.03f * 0.03f
+
+        /**
+         * Extracts clean architectural contour edges from an arbitrary scanned triangle mesh:
+         * - Open boundary edges (belonging to only 1 triangle)
+         * - Sharp dihedral crease edges (adjacent face normals angle > 26°)
+         * - Semantic boundary edges (endpoints have different semantic labels, e.g. desk vs wall)
+         * Coplanar interior diagonals are filtered out so flat walls/tables stay crisp pure white.
+         */
+        fun extractFeatureContourEdges(
+            positions: FloatArray,
+            indices: IntArray,
+            vertexSemantics: Array<SemanticCategory>? = null,
+        ): IntArray {
+            if (indices.size < 3) return IntArray(0)
+
+            // Quantize vertex positions to 2mm grid so duplicated vertices along UV/normal seams match
+            val vertCount = positions.size / 3
+            val spatialKeys = LongArray(vertCount) { v ->
+                val b = v * 3
+                val qx = Math.round(positions[b] * 500f).toLong() + 1_000_000L
+                val qy = Math.round(positions[b + 1] * 500f).toLong() + 1_000_000L
+                val qz = Math.round(positions[b + 2] * 500f).toLong() + 1_000_000L
+                (qx shl 42) or ((qy and 0x1FFFFFL) shl 21) or (qz and 0x1FFFFFL)
+            }
+
+            class EdgeRecord(
+                val v0: Int,
+                val v1: Int,
+                var nx: Float,
+                var ny: Float,
+                var nz: Float,
+                var count: Int = 1,
+                var isCrease: Boolean = false,
+            )
+
+            val edgeMap = HashMap<Long, EdgeRecord>(indices.size)
+            var t = 0
+            while (t + 2 < indices.size) {
+                val i0 = indices[t]
+                val i1 = indices[t + 1]
+                val i2 = indices[t + 2]
+                t += 3
+                if (i0 !in 0 until vertCount || i1 !in 0 until vertCount || i2 !in 0 until vertCount) continue
+
+                val p0 = i0 * 3
+                val p1 = i1 * 3
+                val p2 = i2 * 3
+                val ax = positions[p1] - positions[p0]
+                val ay = positions[p1 + 1] - positions[p0 + 1]
+                val az = positions[p1 + 2] - positions[p0 + 2]
+                val bx = positions[p2] - positions[p0]
+                val by = positions[p2 + 1] - positions[p0 + 1]
+                val bz = positions[p2 + 2] - positions[p0 + 2]
+                var fnx = ay * bz - az * by
+                var fny = az * bx - ax * bz
+                var fnz = ax * by - ay * bx
+                val len = sqrt(fnx * fnx + fny * fny + fnz * fnz)
+                if (len < 1e-6f) continue
+                fnx /= len
+                fny /= len
+                fnz /= len
+
+                val triEdges = intArrayOf(i0, i1, i1, i2, i2, i0)
+                var e = 0
+                while (e < 6) {
+                    val u = triEdges[e]
+                    val v = triEdges[e + 1]
+                    e += 2
+                    val ku = spatialKeys[u]
+                    val kv = spatialKeys[v]
+                    val key = if (ku <= kv) {
+                        ku * 1_000_003L xor kv
+                    } else {
+                        kv * 1_000_003L xor ku
+                    }
+                    val rec = edgeMap[key]
+                    if (rec == null) {
+                        val isSemanticEdge = vertexSemantics != null &&
+                            u < vertexSemantics.size && v < vertexSemantics.size &&
+                            vertexSemantics[u] != vertexSemantics[v]
+                        edgeMap[key] = EdgeRecord(u, v, fnx, fny, fnz, count = 1, isCrease = isSemanticEdge)
+                    } else {
+                        rec.count++
+                        val dot = rec.nx * fnx + rec.ny * fny + rec.nz * fnz
+                        if (dot < CREASE_COS_THRESHOLD) {
+                            rec.isCrease = true
+                        }
+                    }
+                }
+            }
+
+            val result = ArrayList<Int>(edgeMap.size / 2)
+            for (rec in edgeMap.values) {
+                if (rec.count == 1 || rec.isCrease) {
+                    val a = rec.v0 * 3
+                    val b = rec.v1 * 3
+                    val dx = positions[b] - positions[a]
+                    val dy = positions[b + 1] - positions[a + 1]
+                    val dz = positions[b + 2] - positions[a + 2]
+                    val lenSq = dx * dx + dy * dy + dz * dz
+                    if (lenSq >= MIN_CONTOUR_EDGE_LEN_SQ) {
+                        result.add(rec.v0)
+                        result.add(rec.v1)
+                    }
+                }
+            }
+            return result.toIntArray()
+        }
 
         fun computeSmoothNormals(positions: FloatArray, indices: IntArray): FloatArray {
             val normals = FloatArray(positions.size)

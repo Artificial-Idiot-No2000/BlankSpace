@@ -1,11 +1,17 @@
 package com.blankcanvas.spatial.core.mesh
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Built-in high-density subdivided studio room mesh source designed for PICO Emulator
@@ -23,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class MockRoomMeshSource(
     private val customJsonProvider: (() -> String?)? = null,
+    private val progressiveScanDelayMs: Long = 220L,
 ) : SpatialMeshSource {
 
     override val sourceName: String = "Simulator Studio Room"
@@ -33,10 +40,14 @@ class MockRoomMeshSource(
     private val _isScanning = MutableStateFlow(false)
     override val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
-    private val _statusMessage = MutableStateFlow("就绪：标准演练白界房间")
+    private val _statusMessage = MutableStateFlow("准备扫描周围空间并重构白模...")
     override val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
 
+    private val scanScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var scanJob: Job? = null
+
     override fun start() {
+        scanJob?.cancel()
         _isScanning.value = true
         _events.tryEmit(SpatialMeshEvent.Cleared)
 
@@ -44,19 +55,51 @@ class MockRoomMeshSource(
             runCatching { CustomRoomLoader.parseRoomJson(json) }.getOrNull()
         }?.takeIf { it.isNotEmpty() } ?: buildDefaultStudioRoom()
 
-        chunks.forEach { chunk ->
-            _events.tryEmit(SpatialMeshEvent.ChunkAdded(chunk))
+        if (progressiveScanDelayMs <= 0L) {
+            chunks.forEach { chunk -> _events.tryEmit(SpatialMeshEvent.ChunkAdded(chunk)) }
+            _isScanning.value = false
+            _statusMessage.value = "白界重构完成（已识别 ${chunks.size} 块环境白模）"
+            return
         }
-        _isScanning.value = false
-        _statusMessage.value = "演练房间已白界化（${chunks.size} 块语义网格）"
+
+        // Progressive spatial-radar reconstruction: scan objects near-to-far so the user
+        // clearly sees the room being scanned and converted into white-outline meshes.
+        val orderedChunks = chunks.sortedBy { scanOrderPriority(it.primaryCategory) }
+        _statusMessage.value = "空间雷达扫描中：正在探测周围物体轮廓..."
+
+        scanJob = scanScope.launch {
+            orderedChunks.forEachIndexed { idx, chunk ->
+                delay(progressiveScanDelayMs)
+                _events.emit(SpatialMeshEvent.ChunkAdded(chunk))
+                _statusMessage.value =
+                    "扫描重构中 (${idx + 1}/${orderedChunks.size})：识别 [${chunk.displayName} · ${chunk.primaryCategory.displayNameZh}]"
+            }
+            delay(250L)
+            _isScanning.value = false
+            _statusMessage.value = "白界重构完成（共白模化 ${orderedChunks.size} 块环境物体 · 拿起喷涂枪开始创作）"
+        }
+    }
+
+    private fun scanOrderPriority(category: SemanticCategory): Int = when (category) {
+        SemanticCategory.FLOOR -> 0
+        SemanticCategory.TABLE -> 1
+        SemanticCategory.CHAIR -> 2
+        SemanticCategory.LAMP -> 3
+        SemanticCategory.SOFA -> 4
+        SemanticCategory.CABINET -> 5
+        SemanticCategory.WALL -> 6
+        SemanticCategory.CEILING -> 7
+        else -> 8
     }
 
     override fun lockSpace() {
+        scanJob?.cancel()
         _isScanning.value = false
-        _statusMessage.value = "空间已锁定 · 60 FPS 涂鸦模式"
+        _statusMessage.value = "空间白模已锁定 · 60 FPS 喷涂模式"
     }
 
     override fun stop() {
+        scanJob?.cancel()
         _isScanning.value = false
         _events.tryEmit(SpatialMeshEvent.Cleared)
     }

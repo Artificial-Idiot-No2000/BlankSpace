@@ -173,6 +173,8 @@ class AISpiritSystem(
         count: Int,
         aiColor: PaintColor,
         playerColor: PaintColor,
+        userOrigin: Vec3f = Vec3f(0f, 1.45f, 0f),
+        userForward: Vec3f = Vec3f(0f, 0f, -1f),
     ) {
         clearSpirits()
         currentAiColor = aiColor
@@ -181,10 +183,7 @@ class AISpiritSystem(
         val orbMesh = sharedOrbMesh ?: MeshResource.createSphere(0.16f).also { sharedOrbMesh = it }
         val haloMesh = sharedHaloMesh ?: MeshResource.createTorus(0.24f, 0.018f).also { sharedHaloMesh = it }
 
-        val spawnPoints = listOf(
-            Vec3f(-0.95f, 1.25f, -1.45f),
-            Vec3f(1.05f, 1.35f, -1.25f),
-        )
+        val spawnPoints = computeSafeSpawnPoints(userOrigin, userForward)
 
         val actualCount = count.coerceIn(1, 2)
         for (i in 0 until actualCount) {
@@ -384,6 +383,44 @@ class AISpiritSystem(
         runCatching { sharedHaloMesh?.close() }
         sharedOrbMesh = null
         sharedHaloMesh = null
+    }
+
+    /**
+     * Computes room-safe spawn points dynamically in front of the user using actual scanned mesh
+     * raycasts so AI Spirits never spawn behind walls or outside small physical rooms.
+     */
+    private fun computeSafeSpawnPoints(userOrigin: Vec3f, userForward: Vec3f): List<Vec3f> {
+        val horizFwd = Vec3f(userForward.x, 0f, userForward.z).let {
+            if (it.lengthSquared() > 1e-4f) it.normalized() else Vec3f(0f, 0f, -1f)
+        }
+        val spawnY = (userOrigin.y - 0.12f).coerceIn(0.95f, 1.50f)
+        val yawAnglesRad = listOf(-0.38f, 0.38f)
+
+        return yawAnglesRad.map { yaw ->
+            val cosY = cos(yaw)
+            val sinY = sin(yaw)
+            val dir = Vec3f(
+                horizFwd.x * cosY - horizFwd.z * sinY,
+                0f,
+                horizFwd.x * sinY + horizFwd.z * cosY,
+            ).normalized()
+
+            val hit = paintEngine.raycast(
+                origin = Vec3f(userOrigin.x, spawnY, userOrigin.z),
+                direction = dir,
+                maxDistance = 4.5f,
+            )
+            val safeDist = if (hit != null) {
+                (hit.distance * 0.58f).coerceIn(0.75f, 1.85f)
+            } else {
+                1.45f
+            }
+            Vec3f(
+                userOrigin.x + dir.x * safeDist,
+                spawnY,
+                userOrigin.z + dir.z * safeDist,
+            )
+        }
     }
 
     private fun PaintColor.toColor4(intensity: Float = 1f): Color4 =

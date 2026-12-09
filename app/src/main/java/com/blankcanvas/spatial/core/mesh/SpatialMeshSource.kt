@@ -36,6 +36,11 @@ interface SpatialMeshSource {
     fun start()
 
     /**
+     * Resumes scanning to discover missed corners WITHOUT clearing existing chunks or painted art.
+     */
+    fun resumeScan() = start()
+
+    /**
      * Stops live scanning and freezes the current room geometry so perception compute
      * is freed for 60+ FPS vertex painting & AI battle.
      */

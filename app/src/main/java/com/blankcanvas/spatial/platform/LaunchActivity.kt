@@ -30,7 +30,7 @@ class LaunchActivity : SpatialLaunchActivity() {
 
         BlankCanvasCoordinator.hasSpatialDataPermission = granted
 
-        if (!granted && !BlankCanvasCoordinator.isSpatialEmulator) {
+        if (!granted) {
             ActivityCompat.requestPermissions(
                 this,
                 arrayOf(PERMISSION_SPATIAL_DATA),

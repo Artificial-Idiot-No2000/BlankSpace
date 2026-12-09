@@ -58,6 +58,9 @@ fun HudWindowContent(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxSize()
+            .clip(RoundedCornerShape(24.dp))
+            .background(CloudCrystalTokens.WindowBackdrop)
+            .border(1.5.dp, CloudCrystalTokens.WindowBorder, RoundedCornerShape(24.dp))
             .verticalScroll(rememberScrollState())
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -73,12 +76,12 @@ fun HudWindowContent(modifier: Modifier = Modifier) {
                     text = if (appMode == AppMode.BATTLE) "白界争锋 · 实时战况" else "空间涂色仪表盘",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = Color.Vibrant.withVibrant(Vibrant.Darkest),
+                    color = CloudCrystalTokens.TextPrimary,
                 )
                 Text(
                     text = "可涂色总面积 ${"%.1f".format(areaStats.totalAreaSqm)} m²",
                     fontSize = 12.sp,
-                    color = Color.Vibrant.withVibrant(Vibrant.Dark),
+                    color = CloudCrystalTokens.TextSecondary,
                 )
             }
 
@@ -139,7 +142,7 @@ fun HudWindowContent(modifier: Modifier = Modifier) {
                     Text(
                         text = "${"%.2f".format(areaStats.playerAreaSqm)} m²",
                         fontSize = 11.sp,
-                        color = Color.Vibrant.withVibrant(Vibrant.Dark),
+                        color = CloudCrystalTokens.TextSecondary,
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -152,7 +155,7 @@ fun HudWindowContent(modifier: Modifier = Modifier) {
                     Text(
                         text = "${"%.2f".format(areaStats.aiAreaSqm)} m²",
                         fontSize = 11.sp,
-                        color = Color.Vibrant.withVibrant(Vibrant.Dark),
+                        color = CloudCrystalTokens.TextSecondary,
                     )
                 }
             }
@@ -230,12 +233,12 @@ fun HudWindowContent(modifier: Modifier = Modifier) {
                             text = "${stat.group.displayNameZh} (${stat.group.displayNameEn})",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.Vibrant.withVibrant(Vibrant.Darkest),
+                            color = CloudCrystalTokens.TextPrimary,
                         )
                         Text(
                             text = "我 ${"%.0f".format(stat.playerPercent)}% · AI ${"%.0f".format(stat.aiPercent)}% · ${"%.1f".format(stat.totalAreaSqm)}m²",
                             fontSize = 11.sp,
-                            color = Color.Vibrant.withVibrant(Vibrant.Dark),
+                            color = CloudCrystalTokens.TextSecondary,
                         )
                     }
                     TerritoryTugBar(

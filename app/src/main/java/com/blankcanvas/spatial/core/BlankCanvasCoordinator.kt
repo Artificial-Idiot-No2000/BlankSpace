@@ -11,6 +11,9 @@ import com.blankcanvas.spatial.core.battle.BattlePhase
 import com.blankcanvas.spatial.core.battle.BattleStateMachine
 import com.blankcanvas.spatial.core.battle.BattleUiState
 import com.blankcanvas.spatial.core.fx.PaintSplashSystem
+import com.blankcanvas.spatial.core.fx.SpatialScanWaveEffect
+import com.blankcanvas.spatial.core.gun.GunHoldSource
+import com.blankcanvas.spatial.core.gun.PaintGunController
 import com.blankcanvas.spatial.core.mesh.MeshSourceMode
 import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
 import com.blankcanvas.spatial.core.mesh.PaintColor
@@ -33,6 +36,7 @@ import com.blankcanvas.spatial.core.paint.VertexPaintEngine
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.SceneUpdateContext
 import com.pico.spatial.core.ecs.System
+import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.platform.SpatialBuild
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,7 +62,9 @@ enum class ResultWindowTab {
 sealed class SpatialWindowCommand {
     data class OpenResultWindow(val tab: ResultWindowTab) : SpatialWindowCommand()
     data object CloseResultWindow : SpatialWindowCommand()
-    data object ToggleHudWindow : SpatialWindowCommand()
+    data object OpenToolboxWindow : SpatialWindowCommand()
+    data object CloseToolboxWindow : SpatialWindowCommand()
+    data object ToggleToolboxWindow : SpatialWindowCommand()
 }
 
 /**
@@ -82,10 +88,12 @@ object BlankCanvasCoordinator {
 
     val paintEngine = VertexPaintEngine()
     val battleStateMachine = BattleStateMachine()
-    val renderer = WhiteOutlineRenderer()
-    val aiSpiritSystem = AISpiritSystem(paintEngine)
-    val splashFx = PaintSplashSystem()
-    val soundManager = SpatialSoundManager()
+    val renderer: WhiteOutlineRenderer by lazy { WhiteOutlineRenderer() }
+    val aiSpiritSystem: AISpiritSystem by lazy { AISpiritSystem(paintEngine) }
+    val splashFx: PaintSplashSystem by lazy { PaintSplashSystem() }
+    val scanWaveFx: SpatialScanWaveEffect by lazy { SpatialScanWaveEffect() }
+    val paintGun: PaintGunController by lazy { PaintGunController() }
+    val soundManager: SpatialSoundManager by lazy { SpatialSoundManager() }
 
     private var appContext: Context? = null
     private var snapshotStorage: PaintSnapshotStorage? = null
@@ -120,6 +128,11 @@ object BlankCanvasCoordinator {
 
     private val _statusBanner = MutableStateFlow("正在初始化白界空间...")
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
+
+    private val _gunHoldSource = MutableStateFlow(GunHoldSource.HMD_ASSIST)
+    val gunHoldSource: StateFlow<GunHoldSource> = _gunHoldSource.asStateFlow()
+
+    private var lastTriggerSprayMs: Long = 0L
 
     private val _isAudioMuted = MutableStateFlow(false)
     val isAudioMuted: StateFlow<Boolean> = _isAudioMuted.asStateFlow()
@@ -157,6 +170,9 @@ object BlankCanvasCoordinator {
     /** Called once when the Full Space 3D Stage mounts its entities. */
     fun initializeStageScene() {
         splashFx.initialize()
+        scanWaveFx.initialize()
+        paintGun.initialize()
+        syncGunColor()
         mainScope.launch {
             soundManager.loadAndPrepare()
         }
@@ -180,7 +196,7 @@ object BlankCanvasCoordinator {
 
         val effectiveMode = when (mode) {
             MeshSourceMode.AUTO -> {
-                if (!isSpatialEmulator && hasSpatialDataPermission) {
+                if (hasSpatialDataPermission) {
                     MeshSourceMode.REAL_DEVICE
                 } else {
                     MeshSourceMode.MOCK_ROOM
@@ -214,7 +230,9 @@ object BlankCanvasCoordinator {
                             else -> return@collect
                         }
                         val chunk = paintEngine.upsertChunk(meshData)
-                        renderer.upsertChunk(chunk)
+                        // Defer expensive StaticMesh collision building while real SLAM scanning is active
+                        val buildCollisionNow = effectiveMode != MeshSourceMode.REAL_DEVICE || _isSpaceLocked.value
+                        renderer.upsertChunk(chunk, enableCollision = buildCollisionNow)
                     }
                     is SpatialMeshEvent.ChunkRemoved -> {
                         paintEngine.removeChunk(event.chunkId)
@@ -227,22 +245,48 @@ object BlankCanvasCoordinator {
             source.statusMessage.collect { _statusBanner.value = it }
         }
         scanCollectJob = mainScope.launch {
-            source.isScanning.collect { _isScanning.value = it }
+            source.isScanning.collect { scanning ->
+                _isScanning.value = scanning
+                if (!scanning && effectiveMode != MeshSourceMode.REAL_DEVICE && paintEngine.areaStats.value.chunkCount > 0) {
+                    _isSpaceLocked.value = true
+                }
+            }
         }
 
+        scanWaveFx.triggerPulse(latestAimOrigin)
         source.start()
-        if (effectiveMode != MeshSourceMode.REAL_DEVICE) {
-            _isSpaceLocked.value = true
+    }
+
+    /** Freezes scanned room meshes and builds all deferred StaticMesh colliders once. */
+    fun lockCurrentSpace() {
+        val source = activeMeshSource ?: return
+        source.lockSpace()
+        _isSpaceLocked.value = true
+        renderer.attachMissingCollisions()
+    }
+
+    /** Resumes scanning to fill in missed corners while preserving existing white models & paint. */
+    fun resumeIncrementalScan() {
+        val source = activeMeshSource
+        if (source == null) {
+            startMeshSource(_meshSourceMode.value)
+            return
         }
+        _isSpaceLocked.value = false
+        scanWaveFx.triggerPulse(latestAimOrigin)
+        source.resumeScan()
+    }
+
+    /** Clears everything and starts a brand-new full room scan. */
+    fun fullRescanSpace() {
+        startMeshSource(_meshSourceMode.value)
     }
 
     fun toggleLockSpace() {
-        val source = activeMeshSource ?: return
         if (_isSpaceLocked.value) {
-            startMeshSource(_meshSourceMode.value)
+            resumeIncrementalScan()
         } else {
-            source.lockSpace()
-            _isSpaceLocked.value = true
+            lockCurrentSpace()
         }
     }
 
@@ -257,10 +301,12 @@ object BlankCanvasCoordinator {
             _semanticFillEnabled.value = false
             _statusBanner.value = "白界争锋备战中 · 点击开始 90 秒占地对决！"
         }
+        syncGunColor()
     }
 
     fun selectColor(swatch: PaletteColor) {
         _selectedColor.value = swatch
+        syncGunColor()
     }
 
     fun selectBrushSize(size: BrushSize) {
@@ -293,6 +339,7 @@ object BlankCanvasCoordinator {
 
     fun setTeamPreset(preset: TeamColorPreset) {
         battleStateMachine.setTeamPreset(preset)
+        syncGunColor()
     }
 
     /** Starts a fresh 90-second Player vs AI Spirit territory battle. */
@@ -300,20 +347,23 @@ object BlankCanvasCoordinator {
         _appMode.value = AppMode.BATTLE
         _semanticFillEnabled.value = false
         if (!_isSpaceLocked.value) {
-            activeMeshSource?.lockSpace()
-            _isSpaceLocked.value = true
+            lockCurrentSpace()
         }
         paintEngine.resetAllToWhite()
         renderer.syncDirtyChunks(paintEngine.snapshotChunks())
 
         val cfg = battleStateMachine.state.value
         battleStateMachine.startBattle()
+        syncGunColor()
         aiSpiritSystem.spawnSpirits(
             count = cfg.spiritCount,
             aiColor = cfg.teamPreset.aiColor,
             playerColor = cfg.teamPreset.playerColor,
+            userOrigin = latestAimOrigin,
+            userForward = latestAimDirection,
         )
         _windowCommands.tryEmit(SpatialWindowCommand.CloseResultWindow)
+        _windowCommands.tryEmit(SpatialWindowCommand.CloseToolboxWindow)
         soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, Vec3f(0f, 1.4f, -1.2f))
         _statusBanner.value = "白界争锋开始！抢占面积，连续命中精灵 3 次触发颜料爆裂！"
     }
@@ -347,6 +397,7 @@ object BlankCanvasCoordinator {
         hitNormal: Vec3f = Vec3f.UP,
         targetEntity: Entity? = null,
     ) {
+        paintGun.triggerRecoil()
         // 1. Check if player hit an AI Spirit directly in Battle Mode
         val spiritId = aiSpiritSystem.resolveSpiritId(targetEntity)
         if (spiritId != null && battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
@@ -409,6 +460,7 @@ object BlankCanvasCoordinator {
         origin: Vec3f = latestAimOrigin,
         direction: Vec3f = latestAimDirection,
     ) {
+        paintGun.triggerRecoil()
         if (battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
             val spiritHit = aiSpiritSystem.raycastSpirit(origin, direction)
             if (spiritHit != null) {
@@ -461,12 +513,15 @@ object BlankCanvasCoordinator {
         val owner = currentActivePaintOwner()
         val modified = paintEngine.paintAllBySemantic(category, color, owner)
         if (modified > 0) {
-            val fxPos = when (category) {
-                SemanticCategory.TABLE -> Vec3f(0f, 0.85f, -1.65f)
-                SemanticCategory.SOFA -> Vec3f(-1.8f, 0.55f, -0.25f)
-                SemanticCategory.WALL -> Vec3f(0f, 1.4f, -2.35f)
-                SemanticCategory.FLOOR -> Vec3f(0f, 0.1f, -1.2f)
-                else -> Vec3f(0f, 1.1f, -1.5f)
+            val matchingChunk = paintEngine.snapshotChunks().firstOrNull { it.primaryCategory == category }
+            val fxPos = if (matchingChunk != null) {
+                Vec3f(
+                    (matchingChunk.boundsMin.x + matchingChunk.boundsMax.x) * 0.5f,
+                    (matchingChunk.boundsMin.y + matchingChunk.boundsMax.y) * 0.5f,
+                    (matchingChunk.boundsMin.z + matchingChunk.boundsMax.z) * 0.5f,
+                )
+            } else {
+                latestAimOrigin + latestAimDirection * 1.4f
             }
             splashFx.emitBombBurst(fxPos, color, count = 22)
             soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, fxPos)
@@ -517,8 +572,43 @@ object BlankCanvasCoordinator {
         _windowCommands.tryEmit(SpatialWindowCommand.CloseResultWindow)
     }
 
-    fun toggleHudWindow() {
-        _windowCommands.tryEmit(SpatialWindowCommand.ToggleHudWindow)
+    fun openToolboxWindow() {
+        _windowCommands.tryEmit(SpatialWindowCommand.OpenToolboxWindow)
+    }
+
+    fun closeToolboxWindow() {
+        _windowCommands.tryEmit(SpatialWindowCommand.CloseToolboxWindow)
+    }
+
+    fun toggleToolboxWindow() {
+        _windowCommands.tryEmit(SpatialWindowCommand.ToggleToolboxWindow)
+    }
+
+    /**
+     * Updates the handheld 3D Paint Gun pose from controller tracking, hand tracking,
+     * or HMD first-person fallback, and triggers continuous paint spraying when the
+     * controller trigger or hand pinch gesture is held.
+     */
+    fun updateGunTrackingPose(
+        position: Vec3f,
+        rotation: Quat,
+        source: GunHoldSource,
+        isTriggerHeld: Boolean,
+    ) {
+        paintGun.updatePose(position, rotation, source)
+        latestAimOrigin = paintGun.muzzleOrigin
+        latestAimDirection = paintGun.aimDirection
+        if (_gunHoldSource.value != source) {
+            _gunHoldSource.value = source
+        }
+        if (isTriggerHeld) {
+            val nowMs = java.lang.System.currentTimeMillis()
+            val intervalMs = if (_brushType.value == BrushType.BOMB) 220L else 55L
+            if (nowMs - lastTriggerSprayMs >= intervalMs) {
+                lastTriggerSprayMs = nowMs
+                sprayAlongRay(paintGun.muzzleOrigin, paintGun.aimDirection)
+            }
+        }
     }
 
     /** Per-frame update invoked by [BlankCanvasFrameSystem] at 60–90 FPS. */
@@ -526,6 +616,25 @@ object BlankCanvasCoordinator {
         val dt = deltaTime.coerceIn(0.001f, 0.08f)
 
         splashFx.update(dt)
+        scanWaveFx.update(dt, _isScanning.value)
+
+        // Update handheld Paint Gun recoil, aiming laser beam, and 3D surface reticle
+        val muzzle = paintGun.muzzleOrigin
+        val dir = paintGun.aimDirection
+        val spiritHit = if (battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
+            aiSpiritSystem.raycastSpirit(muzzle, dir)
+        } else {
+            null
+        }
+        val surfaceHit = if (spiritHit == null) paintEngine.raycast(muzzle, dir) else null
+        val aimPoint = spiritHit?.second ?: surfaceHit?.position
+        val aimNormal = if (spiritHit != null) (dir * -1f) else surfaceHit?.normal
+        paintGun.updateVisuals(
+            deltaTimeSec = dt,
+            hitPoint = aimPoint,
+            hitNormal = aimNormal,
+            brushRadiusMeters = _brushSize.value.radiusMeters,
+        )
 
         val currentBattle = battleStateMachine.state.value
         if (currentBattle.phase == BattlePhase.ACTIVE) {
@@ -580,6 +689,12 @@ object BlankCanvasCoordinator {
         _statusBanner.value = "对战结束 · $title"
         _resultTab.value = ResultWindowTab.BATTLE_SUMMARY
         _windowCommands.tryEmit(SpatialWindowCommand.OpenResultWindow(ResultWindowTab.BATTLE_SUMMARY))
+    }
+
+    private fun syncGunColor() {
+        val color = currentActivePaintColor()
+        val isEraser = _appMode.value == AppMode.CREATIVE && _selectedColor.value.isEraser
+        paintGun.setActiveColor(color, isEraser)
     }
 
     private fun currentActivePaintColor(): PaintColor {

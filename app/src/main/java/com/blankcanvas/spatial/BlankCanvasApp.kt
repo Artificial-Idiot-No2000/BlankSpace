@@ -14,6 +14,7 @@ import com.pico.spatial.ui.foundation.dsl.SpatialAppScope
 import com.pico.spatial.ui.foundation.dsl.WindowContainer
 import com.pico.spatial.ui.foundation.dsl.WindowContainerSize
 import com.pico.spatial.ui.foundation.dsl.WorldScale
+import com.pico.spatial.ui.platform.resize.CaptionBarType
 import com.pico.spatial.ui.platform.resize.ContainerResizeType
 
 /**
@@ -39,55 +40,34 @@ fun mainApp(scope: SpatialAppScope) =
             }
         }
 
-        // Window 1: Studio Toolbox (Left-Front, Cloud Crystal glass)
+        // Window 1: Studio Toolbox (Left-Front, Obsidian Studio Glass)
         WindowContainer(
             id = WINDOW_TOOLBOX_ID,
             form = Form.Planar,
-            defaultSize = WindowContainerSize(width = 470.dp, height = 740.dp),
+            defaultSize = WindowContainerSize(width = 450.dp, height = 620.dp),
             resizeType = ContainerResizeType.ContentSize,
             enableMaterialBackground = true,
             worldScale = WorldScale.Dynamic,
         ) {
             PicoTheme {
                 ToolboxWindowContent(
-                    modifier = Modifier.windowConstraints(width = 470.dp, height = 740.dp),
+                    modifier = Modifier.windowConstraints(width = 450.dp, height = 620.dp),
                 )
             }
         }
 
-        // Window 2: Live Battle & Semantic HUD Dashboard (Upper-Right, Cloud Crystal glass)
-        WindowContainer(
-            id = WINDOW_HUD_ID,
-            form = Form.Planar,
-            defaultSize = WindowContainerSize(width = 440.dp, height = 560.dp),
-            resizeType = ContainerResizeType.ContentSize,
-            enableMaterialBackground = true,
-            worldScale = WorldScale.Dynamic,
-            placement = {
-                containers.firstOrNull { it.id == WINDOW_TOOLBOX_ID }
-                    ?.let { Placement.right(it, 56.dp) }
-                    ?: Placement.none()
-            },
-        ) {
-            PicoTheme {
-                HudWindowContent(
-                    modifier = Modifier.windowConstraints(width = 440.dp, height = 560.dp),
-                )
-            }
-        }
-
-        // Window 3: Battle Result & Snapshot Gallery (Opened on demand, Cloud Crystal glass)
+        // Window 2: Battle Result & Snapshot Gallery (Opened on demand)
         WindowContainer(
             id = WINDOW_RESULT_ID,
             form = Form.Planar,
-            defaultSize = WindowContainerSize(width = 620.dp, height = 660.dp),
+            defaultSize = WindowContainerSize(width = 600.dp, height = 620.dp),
             resizeType = ContainerResizeType.ContentSize,
             enableMaterialBackground = true,
             worldScale = WorldScale.Dynamic,
         ) {
             PicoTheme {
                 ResultWindowContent(
-                    modifier = Modifier.windowConstraints(width = 620.dp, height = 660.dp),
+                    modifier = Modifier.windowConstraints(width = 600.dp, height = 620.dp),
                 )
             }
         }
@@ -95,9 +75,6 @@ fun mainApp(scope: SpatialAppScope) =
 
 const val WINDOW_TOOLBOX_ID = "blankcanvas_toolbox"
 const val WINDOW_TOOLBOX_TAG = "toolbox_primary"
-
-const val WINDOW_HUD_ID = "blankcanvas_hud"
-const val WINDOW_HUD_TAG = "hud_primary"
 
 const val WINDOW_RESULT_ID = "blankcanvas_result"
 const val WINDOW_RESULT_TAG = "result_primary"
