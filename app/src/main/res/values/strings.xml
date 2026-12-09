@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BlankCanvas</string>
+    <string name="app_subtitle">Spatial White-World Graffiti &amp; Territory Battle</string>
+    <string name="mode_creative">Creative Canvas</string>
+    <string name="mode_battle">Territory Battle</string>
+    <string name="toolbox_title">BlankCanvas Studio</string>
+    <string name="hud_title">Battle &amp; Area HUD</string>
+    <string name="result_title">Match Summary &amp; Gallery</string>
+</resources>

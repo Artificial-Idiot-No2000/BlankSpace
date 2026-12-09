@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BlankCanvas 白界涂鸦</string>
+    <string name="app_subtitle">空间白界涂鸦与白幕争锋</string>
+    <string name="mode_creative">自由涂鸦</string>
+    <string name="mode_battle">白界争锋</string>
+    <string name="toolbox_title">白界画室工具箱</string>
+    <string name="hud_title">战况与语义仪表盘</string>
+    <string name="result_title">结算与画廊快照</string>
+</resources>

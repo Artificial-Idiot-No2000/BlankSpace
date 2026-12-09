@@ -1,0 +1,363 @@
+package com.blankcanvas.spatial.core.paint
+
+import com.blankcanvas.spatial.core.mesh.PaintColor
+import com.blankcanvas.spatial.core.mesh.SemanticCategory
+import com.blankcanvas.spatial.core.mesh.SemanticHudGroup
+import com.blankcanvas.spatial.core.mesh.SpatialMeshChunkData
+import com.blankcanvas.spatial.core.mesh.Vec3f
+import java.nio.ByteBuffer
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+/**
+ * Runtime paintable spatial mesh chunk holding:
+ * - Static geometry + 3D [SpatialHashGrid]
+ * - Per-vertex RGBA color bytes (ready for zero-allocation GPU upload via `updateRawMeshVertexBuffer`)
+ * - Per-vertex territory ownership (`0=Unpainted, 1=Player, 2=AI`)
+ * - Exact precomputed per-vertex geometric surface area weights (`1/3` of each incident triangle's area)
+ *   enabling O(1) incremental player/AI/semantic area updates on every painted vertex.
+ */
+class PaintableChunk(
+    val data: SpatialMeshChunkData,
+) {
+    val id: String = data.id
+    val displayName: String = data.displayName
+    val primaryCategory: SemanticCategory = data.primaryCategory
+    val vertexCount: Int = data.vertexCount
+    val triangleCount: Int = data.triangleCount
+
+    val spatialHash: SpatialHashGrid = SpatialHashGrid().apply {
+        buildFromPositions(data.positions)
+    }
+
+    /** Axis-aligned bounding box in world coordinates for fast ray-chunk culling. */
+    val boundsMin: Vec3f
+    val boundsMax: Vec3f
+
+    /** Per-vertex RGBA bytes `[r0, g0, b0, a0, r1, g1, b1, a1, ...]` uploaded to GPU Stream 1. */
+    private val colorBytes: ByteArray = ByteArray(vertexCount * 4)
+
+    /** Per-vertex ownership: [PaintOwner.UNPAINTED], [PaintOwner.PLAYER], or [PaintOwner.AI]. */
+    private val owners: ByteArray = ByteArray(vertexCount)
+
+    /** Exact geometric area contribution (`m²`) of each vertex = sum(triangleArea / 3). */
+    private val vertexAreaWeights: FloatArray = FloatArray(vertexCount)
+
+    /** Total geometric surface area (`m²`) of this chunk. */
+    val totalArea: Float
+
+    var playerArea: Float = 0f
+        private set
+
+    var aiArea: Float = 0f
+        private set
+
+    private val totalAreaByGroup = FloatArray(SemanticHudGroup.entries.size)
+    private val playerAreaByGroup = FloatArray(SemanticHudGroup.entries.size)
+    private val aiAreaByGroup = FloatArray(SemanticHudGroup.entries.size)
+
+    @Volatile
+    var isDirty: Boolean = true
+        private set
+
+    init {
+        val (minB, maxB) = data.computeBounds()
+        boundsMin = minB
+        boundsMax = maxB
+
+        // Initialize all vertices to crisp bleached white
+        val wr = PaintColor.WHITE.toRByte()
+        val wg = PaintColor.WHITE.toGByte()
+        val wb = PaintColor.WHITE.toBByte()
+        val wa = PaintColor.WHITE.toAByte()
+        for (v in 0 until vertexCount) {
+            val base = v * 4
+            colorBytes[base] = wr
+            colorBytes[base + 1] = wg
+            colorBytes[base + 2] = wb
+            colorBytes[base + 3] = wa
+        }
+
+        // Precompute exact triangle areas: A_i = 0.5 * |(v1 - v0) x (v2 - v0)|
+        val pos = data.positions
+        val idx = data.indices
+        var sumArea = 0f
+        var t = 0
+        while (t + 2 < idx.size) {
+            val i0 = idx[t]
+            val i1 = idx[t + 1]
+            val i2 = idx[t + 2]
+            if (i0 in 0 until vertexCount && i1 in 0 until vertexCount && i2 in 0 until vertexCount) {
+                val p0 = i0 * 3
+                val p1 = i1 * 3
+                val p2 = i2 * 3
+                val ux = pos[p1] - pos[p0]
+                val uy = pos[p1 + 1] - pos[p0 + 1]
+                val uz = pos[p1 + 2] - pos[p0 + 2]
+                val vx = pos[p2] - pos[p0]
+                val vy = pos[p2 + 1] - pos[p0 + 1]
+                val vz = pos[p2 + 2] - pos[p0 + 2]
+                val cx = uy * vz - uz * vy
+                val cy = uz * vx - ux * vz
+                val cz = ux * vy - uy * vx
+                val triArea = 0.5f * sqrt(cx * cx + cy * cy + cz * cz)
+                if (triArea > 0f) {
+                    val share = triArea / 3f
+                    vertexAreaWeights[i0] += share
+                    vertexAreaWeights[i1] += share
+                    vertexAreaWeights[i2] += share
+                    sumArea += triArea
+                }
+            }
+            t += 3
+        }
+        totalArea = sumArea
+
+        // Accumulate total area per semantic HUD group
+        for (v in 0 until vertexCount) {
+            val groupIdx = data.vertexSemantics[v].hudGroup.ordinal
+            totalAreaByGroup[groupIdx] += vertexAreaWeights[v]
+        }
+    }
+
+    fun getOwner(vertexIndex: Int): Byte = owners[vertexIndex]
+
+    fun getVertexColorArgb(vertexIndex: Int): Int {
+        val base = vertexIndex * 4
+        val r = colorBytes[base].toInt() and 0xFF
+        val g = colorBytes[base + 1].toInt() and 0xFF
+        val b = colorBytes[base + 2].toInt() and 0xFF
+        val a = colorBytes[base + 3].toInt() and 0xFF
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    fun getVertexPosition(vertexIndex: Int): Vec3f {
+        val base = vertexIndex * 3
+        return Vec3f(data.positions[base], data.positions[base + 1], data.positions[base + 2])
+    }
+
+    fun getVertexSemantic(vertexIndex: Int): SemanticCategory = data.vertexSemantics[vertexIndex]
+
+    fun getTotalAreaForGroup(group: SemanticHudGroup): Float = totalAreaByGroup[group.ordinal]
+    fun getPlayerAreaForGroup(group: SemanticHudGroup): Float = playerAreaByGroup[group.ordinal]
+    fun getAiAreaForGroup(group: SemanticHudGroup): Float = aiAreaByGroup[group.ordinal]
+
+    /**
+     * Paints vertices within [queryRadius] around [impactPos] using [brushRule].
+     * Returns the number of vertices modified.
+     */
+    fun paintAtPoint(
+        impactPos: Vec3f,
+        baseRadius: Float,
+        queryRadius: Float,
+        color: PaintColor,
+        owner: Byte,
+        brushRule: BrushRule,
+        random: Random,
+        scratchIndices: MutableList<Int>,
+    ): Int {
+        if (!intersectsSphereAabb(impactPos, queryRadius)) return 0
+        scratchIndices.clear()
+        spatialHash.queryRadius(impactPos, queryRadius, data.positions, scratchIndices)
+        if (scratchIndices.isEmpty()) return 0
+
+        var modified = 0
+        val pos = data.positions
+        for (i in 0 until scratchIndices.size) {
+            val vIdx = scratchIndices[i]
+            val pBase = vIdx * 3
+            val vPos = Vec3f(pos[pBase], pos[pBase + 1], pos[pBase + 2])
+            val strength = brushRule.evaluateStrength(impactPos, vPos, baseRadius, random)
+            if (strength > 0.05f) {
+                applyVertexPaint(vIdx, color, owner, strength)
+                modified++
+            }
+        }
+        if (modified > 0) {
+            isDirty = true
+        }
+        return modified
+    }
+
+    /**
+     * One-click semantic fill: paints every vertex matching [targetCategory] in this chunk.
+     */
+    fun paintBySemantic(
+        targetCategory: SemanticCategory,
+        color: PaintColor,
+        owner: Byte,
+    ): Int {
+        var modified = 0
+        val semantics = data.vertexSemantics
+        for (v in 0 until vertexCount) {
+            if (semantics[v] == targetCategory) {
+                applyVertexPaint(v, color, owner, 1.0f)
+                modified++
+            }
+        }
+        if (modified > 0) {
+            isDirty = true
+        }
+        return modified
+    }
+
+    /**
+     * Paints the entire chunk regardless of vertex category (used when tapping an isolated furniture object).
+     */
+    fun paintWholeChunk(color: PaintColor, owner: Byte): Int {
+        if (vertexCount == 0) return 0
+        for (v in 0 until vertexCount) {
+            applyVertexPaint(v, color, owner, 1.0f)
+        }
+        isDirty = true
+        return vertexCount
+    }
+
+    /**
+     * Restores every vertex in this chunk to pure bleached white and resets area counters.
+     */
+    fun resetToWhite() {
+        val wr = PaintColor.WHITE.toRByte()
+        val wg = PaintColor.WHITE.toGByte()
+        val wb = PaintColor.WHITE.toBByte()
+        val wa = PaintColor.WHITE.toAByte()
+        for (v in 0 until vertexCount) {
+            val base = v * 4
+            colorBytes[base] = wr
+            colorBytes[base + 1] = wg
+            colorBytes[base + 2] = wb
+            colorBytes[base + 3] = wa
+            owners[v] = PaintOwner.UNPAINTED
+        }
+        playerArea = 0f
+        aiArea = 0f
+        playerAreaByGroup.fill(0f)
+        aiAreaByGroup.fill(0f)
+        isDirty = true
+    }
+
+    /**
+     * Restores a sparse list of painted vertices from a saved JSON snapshot.
+     */
+    fun applySparseSnapshot(entries: List<PaintedVertexRecord>) {
+        resetToWhite()
+        for (entry in entries) {
+            if (entry.vertexIndex in 0 until vertexCount) {
+                val color = PaintColor.fromArgb(entry.argb)
+                applyVertexPaint(entry.vertexIndex, color, entry.owner, 1.0f)
+            }
+        }
+        isDirty = true
+    }
+
+    /** Collects sparse non-white vertex records for compact JSON snapshot export. */
+    fun exportSparseSnapshot(): List<PaintedVertexRecord> {
+        val result = ArrayList<PaintedVertexRecord>()
+        val whiteArgb = PaintColor.WHITE.toArgbInt()
+        for (v in 0 until vertexCount) {
+            val owner = owners[v]
+            val argb = getVertexColorArgb(v)
+            if (owner != PaintOwner.UNPAINTED || argb != whiteArgb) {
+                result.add(PaintedVertexRecord(v, owner, argb))
+            }
+        }
+        return result
+    }
+
+    /** Copies the RGBA color byte array directly into the GPU upload [ByteBuffer]. */
+    fun writeColorBytes(buffer: ByteBuffer) {
+        buffer.put(colorBytes)
+    }
+
+    fun clearDirty() {
+        isDirty = false
+    }
+
+    /**
+     * Picks a candidate unpainted or player-owned vertex in this chunk for AI Spirit navigation.
+     */
+    fun findPreferredAiTarget(random: Random): Vec3f? {
+        if (vertexCount == 0) return null
+        // Sample up to 24 random vertices and prefer unpainted or player-owned targets
+        var fallback: Vec3f? = null
+        repeat(24) {
+            val idx = random.nextInt(vertexCount)
+            val owner = owners[idx]
+            val pos = getVertexPosition(idx)
+            if (pos.y in 0.05f..2.25f) {
+                if (owner != PaintOwner.AI) return pos
+                fallback = pos
+            }
+        }
+        return fallback
+    }
+
+    private fun applyVertexPaint(
+        vertexIndex: Int,
+        color: PaintColor,
+        newOwner: Byte,
+        strength: Float,
+    ) {
+        val base = vertexIndex * 4
+        if (strength >= 0.99f) {
+            colorBytes[base] = color.toRByte()
+            colorBytes[base + 1] = color.toGByte()
+            colorBytes[base + 2] = color.toBByte()
+            colorBytes[base + 3] = color.toAByte()
+        } else {
+            val curR = (colorBytes[base].toInt() and 0xFF) / 255f
+            val curG = (colorBytes[base + 1].toInt() and 0xFF) / 255f
+            val curB = (colorBytes[base + 2].toInt() and 0xFF) / 255f
+            val inv = 1f - strength
+            colorBytes[base] = ((curR * inv + color.r * strength).coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
+            colorBytes[base + 1] = ((curG * inv + color.g * strength).coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
+            colorBytes[base + 2] = ((curB * inv + color.b * strength).coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
+            colorBytes[base + 3] = 255.toByte()
+        }
+
+        val oldOwner = owners[vertexIndex]
+        if (oldOwner != newOwner) {
+            val weight = vertexAreaWeights[vertexIndex]
+            val groupIdx = data.vertexSemantics[vertexIndex].hudGroup.ordinal
+            when (oldOwner) {
+                PaintOwner.PLAYER -> {
+                    playerArea = (playerArea - weight).coerceAtLeast(0f)
+                    playerAreaByGroup[groupIdx] = (playerAreaByGroup[groupIdx] - weight).coerceAtLeast(0f)
+                }
+                PaintOwner.AI -> {
+                    aiArea = (aiArea - weight).coerceAtLeast(0f)
+                    aiAreaByGroup[groupIdx] = (aiAreaByGroup[groupIdx] - weight).coerceAtLeast(0f)
+                }
+            }
+            when (newOwner) {
+                PaintOwner.PLAYER -> {
+                    playerArea = (playerArea + weight).coerceAtMost(totalArea)
+                    playerAreaByGroup[groupIdx] =
+                        (playerAreaByGroup[groupIdx] + weight).coerceAtMost(totalAreaByGroup[groupIdx])
+                }
+                PaintOwner.AI -> {
+                    aiArea = (aiArea + weight).coerceAtMost(totalArea)
+                    aiAreaByGroup[groupIdx] =
+                        (aiAreaByGroup[groupIdx] + weight).coerceAtMost(totalAreaByGroup[groupIdx])
+                }
+            }
+            owners[vertexIndex] = newOwner
+        }
+    }
+
+    private fun intersectsSphereAabb(center: Vec3f, radius: Float): Boolean {
+        val closestX = center.x.coerceIn(boundsMin.x, boundsMax.x)
+        val closestY = center.y.coerceIn(boundsMin.y, boundsMax.y)
+        val closestZ = center.z.coerceIn(boundsMin.z, boundsMax.z)
+        val dx = center.x - closestX
+        val dy = center.y - closestY
+        val dz = center.z - closestZ
+        return dx * dx + dy * dy + dz * dz <= radius * radius
+    }
+}
+
+data class PaintedVertexRecord(
+    val vertexIndex: Int,
+    val owner: Byte,
+    val argb: Int,
+)

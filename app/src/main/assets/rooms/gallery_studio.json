@@ -1,0 +1,48 @@
+{
+  "roomName": "Minimalist Gallery Studio",
+  "subdivisionStep": 0.12,
+  "boxes": [
+    {
+      "id": "gallery_floor",
+      "label": "FLOOR",
+      "center": [0.0, -0.05, 0.0],
+      "size": [4.8, 0.10, 4.8]
+    },
+    {
+      "id": "gallery_wall_front",
+      "label": "WALL",
+      "center": [0.0, 1.40, -2.4],
+      "size": [4.8, 2.8, 0.10]
+    },
+    {
+      "id": "gallery_wall_left",
+      "label": "WALL",
+      "center": [-2.4, 1.40, 0.0],
+      "size": [0.10, 2.8, 4.8]
+    },
+    {
+      "id": "gallery_wall_right",
+      "label": "WALL",
+      "center": [2.4, 1.40, 0.0],
+      "size": [0.10, 2.8, 4.8]
+    },
+    {
+      "id": "gallery_plinth_center",
+      "label": "TABLE",
+      "center": [0.0, 0.45, -1.35],
+      "size": [1.10, 0.90, 0.70]
+    },
+    {
+      "id": "gallery_bench_left",
+      "label": "SOFA",
+      "center": [-1.45, 0.25, -0.45],
+      "size": [0.55, 0.50, 1.40]
+    },
+    {
+      "id": "gallery_sculpture_stand",
+      "label": "LAMP",
+      "center": [1.45, 0.65, -1.55],
+      "size": [0.36, 1.30, 0.36]
+    }
+  ]
+}

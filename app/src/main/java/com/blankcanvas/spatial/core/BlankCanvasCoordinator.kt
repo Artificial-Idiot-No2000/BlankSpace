@@ -1,0 +1,621 @@
+package com.blankcanvas.spatial.core
+
+import android.content.Context
+import android.os.Build
+import android.util.Log
+import com.blankcanvas.spatial.core.audio.SpatialSoundManager
+import com.blankcanvas.spatial.core.battle.AISpiritSystem
+import com.blankcanvas.spatial.core.battle.AppMode
+import com.blankcanvas.spatial.core.battle.BattleDifficulty
+import com.blankcanvas.spatial.core.battle.BattlePhase
+import com.blankcanvas.spatial.core.battle.BattleStateMachine
+import com.blankcanvas.spatial.core.battle.BattleUiState
+import com.blankcanvas.spatial.core.fx.PaintSplashSystem
+import com.blankcanvas.spatial.core.mesh.MeshSourceMode
+import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
+import com.blankcanvas.spatial.core.mesh.PaintColor
+import com.blankcanvas.spatial.core.mesh.RealMeshSource
+import com.blankcanvas.spatial.core.mesh.SemanticCategory
+import com.blankcanvas.spatial.core.mesh.SpatialMeshEvent
+import com.blankcanvas.spatial.core.mesh.SpatialMeshSource
+import com.blankcanvas.spatial.core.mesh.Vec3f
+import com.blankcanvas.spatial.core.mesh.WhiteOutlineRenderer
+import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
+import com.blankcanvas.spatial.core.paint.BrushSize
+import com.blankcanvas.spatial.core.paint.BrushType
+import com.blankcanvas.spatial.core.paint.PaintAreaStats
+import com.blankcanvas.spatial.core.paint.PaintOwner
+import com.blankcanvas.spatial.core.paint.PaintSnapshot
+import com.blankcanvas.spatial.core.paint.PaintSnapshotStorage
+import com.blankcanvas.spatial.core.paint.PaletteColor
+import com.blankcanvas.spatial.core.paint.TeamColorPreset
+import com.blankcanvas.spatial.core.paint.VertexPaintEngine
+import com.pico.spatial.core.ecs.Entity
+import com.pico.spatial.core.ecs.SceneUpdateContext
+import com.pico.spatial.core.ecs.System
+import com.pico.spatial.core.platform.SpatialBuild
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class ResultWindowTab {
+    BATTLE_SUMMARY,
+    SNAPSHOT_GALLERY,
+}
+
+sealed class SpatialWindowCommand {
+    data class OpenResultWindow(val tab: ResultWindowTab) : SpatialWindowCommand()
+    data object CloseResultWindow : SpatialWindowCommand()
+    data object ToggleHudWindow : SpatialWindowCommand()
+}
+
+/**
+ * Central application coordinator bridging BlankCanvas's Full Space 3D [Stage]
+ * and its 3 independent Cloud Crystal Compose [WindowContainer]s.
+ */
+object BlankCanvasCoordinator {
+    private const val TAG = "BlankCanvasCoord"
+
+    val isSpatialEmulator: Boolean by lazy {
+        if (!SpatialBuild.isSpatialPlatform()) {
+            true
+        } else {
+            Build.FINGERPRINT.contains("emulator", ignoreCase = true) ||
+                Build.PRODUCT.contains("emulator", ignoreCase = true) ||
+                Build.MODEL.contains("emulator", ignoreCase = true)
+        }
+    }
+
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    val paintEngine = VertexPaintEngine()
+    val battleStateMachine = BattleStateMachine()
+    val renderer = WhiteOutlineRenderer()
+    val aiSpiritSystem = AISpiritSystem(paintEngine)
+    val splashFx = PaintSplashSystem()
+    val soundManager = SpatialSoundManager()
+
+    private var appContext: Context? = null
+    private var snapshotStorage: PaintSnapshotStorage? = null
+    private var activeMeshSource: SpatialMeshSource? = null
+    private var meshCollectJob: Job? = null
+    private var statusCollectJob: Job? = null
+    private var scanCollectJob: Job? = null
+
+    private val _appMode = MutableStateFlow(AppMode.CREATIVE)
+    val appMode: StateFlow<AppMode> = _appMode.asStateFlow()
+
+    private val _selectedColor = MutableStateFlow(BlankCanvasPalette.swatches.first())
+    val selectedColor: StateFlow<PaletteColor> = _selectedColor.asStateFlow()
+
+    private val _brushSize = MutableStateFlow(BrushSize.MEDIUM)
+    val brushSize: StateFlow<BrushSize> = _brushSize.asStateFlow()
+
+    private val _brushType = MutableStateFlow(BrushType.PRECISION)
+    val brushType: StateFlow<BrushType> = _brushType.asStateFlow()
+
+    private val _semanticFillEnabled = MutableStateFlow(false)
+    val semanticFillEnabled: StateFlow<Boolean> = _semanticFillEnabled.asStateFlow()
+
+    private val _meshSourceMode = MutableStateFlow(MeshSourceMode.AUTO)
+    val meshSourceMode: StateFlow<MeshSourceMode> = _meshSourceMode.asStateFlow()
+
+    private val _isSpaceLocked = MutableStateFlow(false)
+    val isSpaceLocked: StateFlow<Boolean> = _isSpaceLocked.asStateFlow()
+
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow("正在初始化白界空间...")
+    val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
+
+    private val _isAudioMuted = MutableStateFlow(false)
+    val isAudioMuted: StateFlow<Boolean> = _isAudioMuted.asStateFlow()
+
+    private val _snapshots = MutableStateFlow<List<PaintSnapshot>>(emptyList())
+    val snapshots: StateFlow<List<PaintSnapshot>> = _snapshots.asStateFlow()
+
+    private val _resultTab = MutableStateFlow(ResultWindowTab.BATTLE_SUMMARY)
+    val resultTab: StateFlow<ResultWindowTab> = _resultTab.asStateFlow()
+
+    private val _windowCommands = MutableSharedFlow<SpatialWindowCommand>(extraBufferCapacity = 16)
+    val windowCommands: SharedFlow<SpatialWindowCommand> = _windowCommands.asSharedFlow()
+
+    val areaStats: StateFlow<PaintAreaStats> = paintEngine.areaStats
+    val battleState: StateFlow<BattleUiState> = battleStateMachine.state
+
+    /** Updated continuously by the Stage HMD tracker for emulator / gaze-assisted spraying. */
+    @Volatile
+    var latestAimOrigin: Vec3f = Vec3f(0f, 1.48f, 0f)
+
+    @Volatile
+    var latestAimDirection: Vec3f = Vec3f(0f, -0.18f, -1f).normalized()
+
+    @Volatile
+    var hasSpatialDataPermission: Boolean = false
+
+    fun attachContext(context: Context) {
+        if (appContext == null) {
+            appContext = context.applicationContext
+            snapshotStorage = PaintSnapshotStorage(File(context.applicationContext.filesDir, "snapshots"))
+            refreshSnapshots()
+        }
+    }
+
+    /** Called once when the Full Space 3D Stage mounts its entities. */
+    fun initializeStageScene() {
+        splashFx.initialize()
+        mainScope.launch {
+            soundManager.loadAndPrepare()
+        }
+        startMeshSource(_meshSourceMode.value)
+    }
+
+    fun selectMeshSourceMode(mode: MeshSourceMode) {
+        _meshSourceMode.value = mode
+        startMeshSource(mode)
+    }
+
+    fun startMeshSource(mode: MeshSourceMode = _meshSourceMode.value) {
+        meshCollectJob?.cancel()
+        statusCollectJob?.cancel()
+        scanCollectJob?.cancel()
+        activeMeshSource?.stop()
+
+        _isSpaceLocked.value = false
+        battleStateMachine.stopBattle()
+        aiSpiritSystem.clearSpirits()
+
+        val effectiveMode = when (mode) {
+            MeshSourceMode.AUTO -> {
+                if (!isSpatialEmulator && hasSpatialDataPermission) {
+                    MeshSourceMode.REAL_DEVICE
+                } else {
+                    MeshSourceMode.MOCK_ROOM
+                }
+            }
+            else -> mode
+        }
+
+        val source: SpatialMeshSource = when (effectiveMode) {
+            MeshSourceMode.REAL_DEVICE -> RealMeshSource()
+            MeshSourceMode.CUSTOM_GALLERY -> MockRoomMeshSource(
+                customJsonProvider = { readAssetText("rooms/gallery_studio.json") },
+            )
+            else -> MockRoomMeshSource()
+        }
+
+        activeMeshSource = source
+
+        meshCollectJob = mainScope.launch {
+            source.events.collect { event ->
+                when (event) {
+                    SpatialMeshEvent.Cleared -> {
+                        paintEngine.clearAll()
+                        renderer.clearAll()
+                    }
+                    is SpatialMeshEvent.ChunkAdded,
+                    is SpatialMeshEvent.ChunkUpdated -> {
+                        val meshData = when (event) {
+                            is SpatialMeshEvent.ChunkAdded -> event.chunk
+                            is SpatialMeshEvent.ChunkUpdated -> event.chunk
+                            else -> return@collect
+                        }
+                        val chunk = paintEngine.upsertChunk(meshData)
+                        renderer.upsertChunk(chunk)
+                    }
+                    is SpatialMeshEvent.ChunkRemoved -> {
+                        paintEngine.removeChunk(event.chunkId)
+                        renderer.removeChunk(event.chunkId)
+                    }
+                }
+            }
+        }
+        statusCollectJob = mainScope.launch {
+            source.statusMessage.collect { _statusBanner.value = it }
+        }
+        scanCollectJob = mainScope.launch {
+            source.isScanning.collect { _isScanning.value = it }
+        }
+
+        source.start()
+        if (effectiveMode != MeshSourceMode.REAL_DEVICE) {
+            _isSpaceLocked.value = true
+        }
+    }
+
+    fun toggleLockSpace() {
+        val source = activeMeshSource ?: return
+        if (_isSpaceLocked.value) {
+            startMeshSource(_meshSourceMode.value)
+        } else {
+            source.lockSpace()
+            _isSpaceLocked.value = true
+        }
+    }
+
+    fun setAppMode(mode: AppMode) {
+        if (_appMode.value == mode) return
+        _appMode.value = mode
+        if (mode == AppMode.CREATIVE) {
+            battleStateMachine.stopBattle()
+            aiSpiritSystem.clearSpirits()
+            _statusBanner.value = "自由涂鸦模式 · 任意喷涂或开启语义一键填色"
+        } else {
+            _semanticFillEnabled.value = false
+            _statusBanner.value = "白界争锋备战中 · 点击开始 90 秒占地对决！"
+        }
+    }
+
+    fun selectColor(swatch: PaletteColor) {
+        _selectedColor.value = swatch
+    }
+
+    fun selectBrushSize(size: BrushSize) {
+        _brushSize.value = size
+    }
+
+    fun selectBrushType(type: BrushType) {
+        _brushType.value = type
+    }
+
+    fun setSemanticFillEnabled(enabled: Boolean) {
+        _semanticFillEnabled.value = enabled
+        if (enabled) {
+            _statusBanner.value = "语义一键填色已开启 · 点击书桌/沙发/墙面瞬间整块上色"
+        }
+    }
+
+    fun setAudioMuted(muted: Boolean) {
+        _isAudioMuted.value = muted
+        soundManager.isMuted = muted
+    }
+
+    fun setBattleDifficulty(difficulty: BattleDifficulty) {
+        battleStateMachine.setDifficulty(difficulty)
+    }
+
+    fun setSpiritCount(count: Int) {
+        battleStateMachine.setSpiritCount(count)
+    }
+
+    fun setTeamPreset(preset: TeamColorPreset) {
+        battleStateMachine.setTeamPreset(preset)
+    }
+
+    /** Starts a fresh 90-second Player vs AI Spirit territory battle. */
+    fun startTerritoryBattle() {
+        _appMode.value = AppMode.BATTLE
+        _semanticFillEnabled.value = false
+        if (!_isSpaceLocked.value) {
+            activeMeshSource?.lockSpace()
+            _isSpaceLocked.value = true
+        }
+        paintEngine.resetAllToWhite()
+        renderer.syncDirtyChunks(paintEngine.snapshotChunks())
+
+        val cfg = battleStateMachine.state.value
+        battleStateMachine.startBattle()
+        aiSpiritSystem.spawnSpirits(
+            count = cfg.spiritCount,
+            aiColor = cfg.teamPreset.aiColor,
+            playerColor = cfg.teamPreset.playerColor,
+        )
+        _windowCommands.tryEmit(SpatialWindowCommand.CloseResultWindow)
+        soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, Vec3f(0f, 1.4f, -1.2f))
+        _statusBanner.value = "白界争锋开始！抢占面积，连续命中精灵 3 次触发颜料爆裂！"
+    }
+
+    fun stopTerritoryBattle() {
+        battleStateMachine.stopBattle()
+        aiSpiritSystem.clearSpirits()
+        _statusBanner.value = "对战已中止"
+    }
+
+    fun finishBattleEarly() {
+        if (battleStateMachine.state.value.phase != BattlePhase.ACTIVE) return
+        val result = battleStateMachine.finishNow(paintEngine.areaStats.value)
+        onBattleFinished(result.winner.titleZh)
+    }
+
+    /** Bleaches the whole room back to crisp pure white. */
+    fun bleachResetRoom() {
+        paintEngine.resetAllToWhite()
+        renderer.syncDirtyChunks(paintEngine.snapshotChunks())
+        soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, Vec3f(0f, 1.4f, -1.0f), 0.75f)
+        _statusBanner.value = "房间已一键漂白重置"
+    }
+
+    /**
+     * Handles a direct 3D spatial tap or continuous drag spray on either an AI Spirit
+     * or a room surface mesh entity.
+     */
+    fun handleSurfaceInteraction(
+        hitPosition: Vec3f,
+        hitNormal: Vec3f = Vec3f.UP,
+        targetEntity: Entity? = null,
+    ) {
+        // 1. Check if player hit an AI Spirit directly in Battle Mode
+        val spiritId = aiSpiritSystem.resolveSpiritId(targetEntity)
+        if (spiritId != null && battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
+            triggerSpiritHit(spiritId)
+            return
+        }
+
+        val activePaintColor = currentActivePaintColor()
+        val activeOwner = currentActivePaintOwner()
+
+        // 2. Semantic One-Click Fill (Creative Mode)
+        if (_appMode.value == AppMode.CREATIVE && _semanticFillEnabled.value) {
+            val chunkId = renderer.resolveChunkId(targetEntity)
+            if (chunkId != null) {
+                val chunk = paintEngine.getChunk(chunkId)
+                val cat = chunk?.primaryCategory ?: SemanticCategory.OTHER
+                val modified = paintEngine.paintSemanticAtHit(chunkId, cat, activePaintColor, activeOwner)
+                if (modified > 0) {
+                    splashFx.emitBombBurst(hitPosition, activePaintColor, count = 20)
+                    soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, hitPosition)
+                    _statusBanner.value = "语义一键填色：${chunk?.displayName ?: cat.displayNameZh} 已上色！"
+                }
+                return
+            }
+        }
+
+        // 3. Standard / Scatter / Bomb spray painting
+        val brush = _brushType.value
+        val size = _brushSize.value
+        val modified = paintEngine.paintAtPoint(
+            impactPos = hitPosition,
+            brushSize = size,
+            brushType = brush,
+            color = activePaintColor,
+            owner = activeOwner,
+        )
+        if (modified > 0) {
+            when (brush) {
+                BrushType.BOMB -> {
+                    splashFx.emitBombBurst(hitPosition, activePaintColor, count = 24)
+                    soundManager.playAt(SpatialSoundManager.SoundEffect.PAINT_BOMB, hitPosition)
+                }
+                BrushType.SCATTER -> {
+                    splashFx.emitSplash(hitPosition, hitNormal, activePaintColor, count = 10)
+                    soundManager.playAt(SpatialSoundManager.SoundEffect.POP, hitPosition)
+                }
+                BrushType.PRECISION -> {
+                    splashFx.emitSplash(hitPosition, hitNormal, activePaintColor, count = 6)
+                    soundManager.playAt(SpatialSoundManager.SoundEffect.SPRAY, hitPosition)
+                }
+            }
+        }
+    }
+
+    /**
+     * Fires a paint ray from [origin] along [direction] (used by HMD/controller ray aim
+     * AND by the Emulator quick-spray button).
+     */
+    fun sprayAlongRay(
+        origin: Vec3f = latestAimOrigin,
+        direction: Vec3f = latestAimDirection,
+    ) {
+        if (battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
+            val spiritHit = aiSpiritSystem.raycastSpirit(origin, direction)
+            if (spiritHit != null) {
+                triggerSpiritHit(spiritHit.first)
+                return
+            }
+        }
+
+        val hit = paintEngine.raycast(origin, direction) ?: return
+        val activeColor = currentActivePaintColor()
+        val activeOwner = currentActivePaintOwner()
+
+        if (_appMode.value == AppMode.CREATIVE && _semanticFillEnabled.value) {
+            val modified = paintEngine.paintSemanticAtHit(
+                chunkId = hit.chunkId,
+                targetCategory = hit.semanticCategory,
+                color = activeColor,
+                owner = activeOwner,
+            )
+            if (modified > 0) {
+                splashFx.emitBombBurst(hit.position, activeColor, count = 20)
+                soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, hit.position)
+                _statusBanner.value = "语义一键填色：${hit.semanticCategory.displayNameZh} 已瞬间染色！"
+            }
+            return
+        }
+
+        val brush = _brushType.value
+        val modified = paintEngine.paintAtPoint(
+            impactPos = hit.position,
+            brushSize = _brushSize.value,
+            brushType = brush,
+            color = activeColor,
+            owner = activeOwner,
+        )
+        if (modified > 0) {
+            if (brush == BrushType.BOMB) {
+                splashFx.emitBombBurst(hit.position, activeColor, count = 24)
+                soundManager.playAt(SpatialSoundManager.SoundEffect.PAINT_BOMB, hit.position)
+            } else {
+                splashFx.emitSplash(hit.position, hit.normal, activeColor, count = 8)
+                soundManager.playAt(SpatialSoundManager.SoundEffect.SPRAY, hit.position)
+            }
+        }
+    }
+
+    /** Quick semantic fill triggered from Toolbox (e.g. "整张桌面一键上色"). */
+    fun quickSemanticFill(category: SemanticCategory) {
+        val color = currentActivePaintColor()
+        val owner = currentActivePaintOwner()
+        val modified = paintEngine.paintAllBySemantic(category, color, owner)
+        if (modified > 0) {
+            val fxPos = when (category) {
+                SemanticCategory.TABLE -> Vec3f(0f, 0.85f, -1.65f)
+                SemanticCategory.SOFA -> Vec3f(-1.8f, 0.55f, -0.25f)
+                SemanticCategory.WALL -> Vec3f(0f, 1.4f, -2.35f)
+                SemanticCategory.FLOOR -> Vec3f(0f, 0.1f, -1.2f)
+                else -> Vec3f(0f, 1.1f, -1.5f)
+            }
+            splashFx.emitBombBurst(fxPos, color, count = 22)
+            soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, fxPos)
+            _statusBanner.value = "语义一键填色：所有「${category.displayNameZh}」已染为选中色！"
+        }
+    }
+
+    /** Saves current room paint state to local JSON snapshot storage. */
+    fun saveCurrentSnapshot(customTitle: String? = null): PaintSnapshot? {
+        val storage = snapshotStorage ?: return null
+        val now = java.lang.System.currentTimeMillis()
+        val stamp = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(now))
+        val title = customTitle?.takeIf { it.isNotBlank() } ?: "白界作品 $stamp"
+        val snap = paintEngine.exportSnapshot(
+            id = "snap_$now",
+            title = title,
+            timestampMs = now,
+        )
+        storage.save(snap)
+        refreshSnapshots()
+        _statusBanner.value = "已保存空间涂色快照：「$title」"
+        return snap
+    }
+
+    fun loadSnapshot(snapshot: PaintSnapshot) {
+        val count = paintEngine.restoreSnapshot(snapshot)
+        renderer.syncDirtyChunks(paintEngine.snapshotChunks())
+        soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, Vec3f(0f, 1.4f, -1.2f))
+        _statusBanner.value = "已载入作品「${snapshot.title}」（恢复 $count 块网格）"
+    }
+
+    fun deleteSnapshot(snapshotId: String) {
+        snapshotStorage?.delete(snapshotId)
+        refreshSnapshots()
+    }
+
+    fun openGalleryWindow() {
+        _resultTab.value = ResultWindowTab.SNAPSHOT_GALLERY
+        _windowCommands.tryEmit(SpatialWindowCommand.OpenResultWindow(ResultWindowTab.SNAPSHOT_GALLERY))
+    }
+
+    fun openResultWindow(tab: ResultWindowTab = ResultWindowTab.BATTLE_SUMMARY) {
+        _resultTab.value = tab
+        _windowCommands.tryEmit(SpatialWindowCommand.OpenResultWindow(tab))
+    }
+
+    fun closeResultWindow() {
+        _windowCommands.tryEmit(SpatialWindowCommand.CloseResultWindow)
+    }
+
+    fun toggleHudWindow() {
+        _windowCommands.tryEmit(SpatialWindowCommand.ToggleHudWindow)
+    }
+
+    /** Per-frame update invoked by [BlankCanvasFrameSystem] at 60–90 FPS. */
+    internal fun onFrameUpdate(deltaTime: Float) {
+        val dt = deltaTime.coerceIn(0.001f, 0.08f)
+
+        splashFx.update(dt)
+
+        val currentBattle = battleStateMachine.state.value
+        if (currentBattle.phase == BattlePhase.ACTIVE) {
+            val hudSpirits = aiSpiritSystem.update(
+                dt = dt,
+                difficulty = currentBattle.difficulty,
+                onEnemyPaintSplash = { splashPos, aiColor ->
+                    splashFx.emitSplash(splashPos, Vec3f.UP, aiColor, count = 6)
+                    soundManager.playAt(SpatialSoundManager.SoundEffect.POP, splashPos, 0.55f)
+                },
+            )
+            battleStateMachine.updateSpiritStates(hudSpirits)
+
+            val finished = battleStateMachine.tick(dt, paintEngine.areaStats.value)
+            if (finished != null) {
+                onBattleFinished(finished.winner.titleZh)
+            }
+        }
+
+        // Flush any modified vertex color streams in-place to GPU (< 0.2ms)
+        renderer.syncDirtyChunks(paintEngine.snapshotChunks())
+    }
+
+    fun cleanupStage() {
+        meshCollectJob?.cancel()
+        statusCollectJob?.cancel()
+        scanCollectJob?.cancel()
+        activeMeshSource?.stop()
+        aiSpiritSystem.clearSpirits()
+        renderer.clearAll()
+        soundManager.release()
+    }
+
+    private fun triggerSpiritHit(spiritId: String) {
+        val (pos, burst) = aiSpiritSystem.hitSpirit(spiritId) ?: return
+        val playerColor = battleStateMachine.state.value.teamPreset.playerColor
+        if (burst) {
+            battleStateMachine.recordSpiritBurst()
+            splashFx.emitBombBurst(pos, playerColor, count = 30)
+            soundManager.playAt(SpatialSoundManager.SoundEffect.SPIRIT_BURST, pos)
+            _statusBanner.value = "颜料爆裂！AI 精灵眩晕 3 秒并炸出大片己方领地！"
+        } else {
+            splashFx.emitSplash(pos, Vec3f.UP, playerColor, count = 10)
+            soundManager.playAt(SpatialSoundManager.SoundEffect.SPIRIT_HIT, pos)
+        }
+    }
+
+    private fun onBattleFinished(title: String) {
+        aiSpiritSystem.clearSpirits()
+        splashFx.emitVictoryConfetti()
+        soundManager.playAt(SpatialSoundManager.SoundEffect.VICTORY, Vec3f(0f, 1.5f, -1.2f))
+        _statusBanner.value = "对战结束 · $title"
+        _resultTab.value = ResultWindowTab.BATTLE_SUMMARY
+        _windowCommands.tryEmit(SpatialWindowCommand.OpenResultWindow(ResultWindowTab.BATTLE_SUMMARY))
+    }
+
+    private fun currentActivePaintColor(): PaintColor {
+        if (_appMode.value == AppMode.BATTLE) {
+            return battleStateMachine.state.value.teamPreset.playerColor
+        }
+        return _selectedColor.value.paintColor
+    }
+
+    private fun currentActivePaintOwner(): Byte {
+        if (_appMode.value == AppMode.CREATIVE && _selectedColor.value.isEraser) {
+            return PaintOwner.UNPAINTED
+        }
+        return PaintOwner.PLAYER
+    }
+
+    private fun refreshSnapshots() {
+        _snapshots.value = snapshotStorage?.listAll().orEmpty()
+    }
+
+    private fun readAssetText(assetPath: String): String? {
+        val ctx = appContext ?: return null
+        return runCatching {
+            ctx.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.onFailure {
+            Log.w(TAG, "Could not read asset $assetPath: ${it.message}")
+        }.getOrNull()
+    }
+}
+
+/**
+ * Custom PICO Spatial SDK ECS [System] ticking BlankCanvas's 3D FX, AI Paint Spirits,
+ * Battle countdown, and dirty GPU vertex-color buffer flushes every rendered frame.
+ */
+class BlankCanvasFrameSystem : System() {
+    override fun update(context: SceneUpdateContext) {
+        BlankCanvasCoordinator.onFrameUpdate(context.deltaTime)
+    }
+}
