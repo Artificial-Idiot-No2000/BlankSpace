@@ -136,6 +136,21 @@ class VertexPaintEngine(
                 scratchIndices = scratchIndices,
             )
         }
+        if (totalModified == 0) {
+            // Fallback for sparse surfaces (e.g. ceiling/tall curtain triangles wider than brush radius)
+            val fallbackRadius = max(queryRadius * 4.5f, 1.80f)
+            for (chunk in chunks.values) {
+                val hitCount = chunk.paintNearestVertices(
+                    impactPos = impactPos,
+                    searchRadius = fallbackRadius,
+                    color = color,
+                    owner = owner,
+                    scratchIndices = scratchIndices,
+                )
+                totalModified += hitCount
+                if (totalModified > 0) break
+            }
+        }
         if (totalModified > 0) {
             recomputeGlobalStatsLocked()
         }
@@ -163,6 +178,20 @@ class VertexPaintEngine(
                 random = random,
                 scratchIndices = scratchIndices,
             )
+        }
+        if (totalModified == 0) {
+            val fallbackRadius = max(radiusMeters * 2.0f, 0.85f)
+            for (chunk in chunks.values) {
+                val hitCount = chunk.paintNearestVertices(
+                    impactPos = center,
+                    searchRadius = fallbackRadius,
+                    color = color,
+                    owner = owner,
+                    scratchIndices = scratchIndices,
+                )
+                totalModified += hitCount
+                if (totalModified > 0) break
+            }
         }
         if (totalModified > 0) {
             recomputeGlobalStatsLocked()

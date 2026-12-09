@@ -367,7 +367,7 @@ class SubdividedMeshBuilder(private val defaultCategory: SemanticCategory) {
         val bc = (c - b).length()
         val ca = (a - c).length()
         val longest = max(ab, max(bc, ca))
-        val subdivisions = max(1, ceil(longest / maxEdgeLength).toInt()).coerceAtMost(12)
+        val subdivisions = max(1, ceil(longest / maxEdgeLength).toInt()).coerceAtMost(6)
         val normal = (b - a).cross(c - a).normalized()
 
         if (subdivisions == 1) {

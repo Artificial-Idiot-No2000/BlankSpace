@@ -143,8 +143,8 @@ class PaintGunController {
             },
         )
 
-        // 3. Front barrel extending along -Z
-        val barrelMesh = MeshResource.createCylinder(0.015f, 0.11f).also { ownedMeshes += it }
+        // 3. Front barrel extending along -Z (createCylinder takes height, radius)
+        val barrelMesh = MeshResource.createCylinder(0.11f, 0.015f).also { ownedMeshes += it }
         gunRecoilNode.addChild(
             ModelEntity(barrelMesh, gunmetalMat).apply {
                 setName("GunBarrel")
@@ -157,8 +157,8 @@ class PaintGunController {
             },
         )
 
-        // 4. Glowing paint canister tank on top of receiver
-        val tankMesh = MeshResource.createCylinder(0.028f, 0.088f).also { ownedMeshes += it }
+        // 4. Glowing paint canister tank on top of receiver (height=0.088m, radius=0.028m)
+        val tankMesh = MeshResource.createCylinder(0.088f, 0.028f).also { ownedMeshes += it }
         gunRecoilNode.addChild(
             ModelEntity(tankMesh, glowMat).apply {
                 setName("GunPaintTank")
@@ -171,8 +171,8 @@ class PaintGunController {
             },
         )
 
-        // 5. Glowing muzzle ring
-        val nozzleRingMesh = MeshResource.createTorus(0.021f, 0.0045f).also { ownedMeshes += it }
+        // 5. Glowing muzzle ring (createTorus takes outerRingRadius, innerHoleRadius)
+        val nozzleRingMesh = MeshResource.createTorus(0.020f, 0.015f).also { ownedMeshes += it }
         gunRecoilNode.addChild(
             ModelEntity(nozzleRingMesh, glowMat).apply {
                 setName("GunNozzleRing")
@@ -193,7 +193,7 @@ class PaintGunController {
             },
         )
 
-        val holoRingMesh = MeshResource.createTorus(0.024f, 0.0026f).also { ownedMeshes += it }
+        val holoRingMesh = MeshResource.createTorus(0.024f, 0.020f).also { ownedMeshes += it }
         gunRecoilNode.addChild(
             ModelEntity(holoRingMesh, holoMat).apply {
                 setName("GunHoloSightRing")
@@ -209,8 +209,8 @@ class PaintGunController {
             },
         )
 
-        // 7. Aiming laser beam (unit length 1.0m cylinder, scaled dynamically to hit distance)
-        val laserMesh = MeshResource.createCylinder(0.0020f, 1.0f).also { ownedMeshes += it }
+        // 7. Aiming laser beam (unit height=1.0m, slender radius=2mm cylinder, scaled along Y to hit distance)
+        val laserMesh = MeshResource.createCylinder(1.0f, 0.0020f).also { ownedMeshes += it }
         laserBeamEntity = ModelEntity(laserMesh, beamMat).apply {
             setName("GunAimLaserBeam")
             components.set(
@@ -222,8 +222,8 @@ class PaintGunController {
             )
         }.also { gunRecoilNode.addChild(it) }
 
-        // 8. 3D Surface Target Reticle (ring + center impact dot)
-        val reticleRingMesh = MeshResource.createTorus(1.0f, 0.075f).also { ownedMeshes += it }
+        // 8. 3D Surface Target Reticle (hollow ring: outer=1.0, innerHole=0.88 + center impact dot)
+        val reticleRingMesh = MeshResource.createTorus(1.0f, 0.88f).also { ownedMeshes += it }
         reticleRingEntity = ModelEntity(reticleRingMesh, retMat).apply {
             setName("SurfaceReticleRing")
             components.set(TransformComponent())

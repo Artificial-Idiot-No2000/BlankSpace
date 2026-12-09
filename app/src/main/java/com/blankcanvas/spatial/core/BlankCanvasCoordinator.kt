@@ -14,6 +14,7 @@ import com.blankcanvas.spatial.core.fx.PaintSplashSystem
 import com.blankcanvas.spatial.core.fx.SpatialScanWaveEffect
 import com.blankcanvas.spatial.core.gun.GunHoldSource
 import com.blankcanvas.spatial.core.gun.PaintGunController
+import com.blankcanvas.spatial.core.mesh.CanvasOpacityMode
 import com.blankcanvas.spatial.core.mesh.MeshSourceMode
 import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
 import com.blankcanvas.spatial.core.mesh.PaintColor
@@ -132,6 +133,9 @@ object BlankCanvasCoordinator {
     private val _gunHoldSource = MutableStateFlow(GunHoldSource.HMD_ASSIST)
     val gunHoldSource: StateFlow<GunHoldSource> = _gunHoldSource.asStateFlow()
 
+    private val _canvasOpacityMode = MutableStateFlow(CanvasOpacityMode.IMMERSIVE)
+    val canvasOpacityMode: StateFlow<CanvasOpacityMode> = _canvasOpacityMode.asStateFlow()
+
     private var lastTriggerSprayMs: Long = 0L
 
     private val _isAudioMuted = MutableStateFlow(false)
@@ -172,6 +176,7 @@ object BlankCanvasCoordinator {
         splashFx.initialize()
         scanWaveFx.initialize()
         paintGun.initialize()
+        renderer.setCanvasOpacityMode(_canvasOpacityMode.value)
         syncGunColor()
         mainScope.launch {
             soundManager.loadAndPrepare()
@@ -327,6 +332,18 @@ object BlankCanvasCoordinator {
     fun setAudioMuted(muted: Boolean) {
         _isAudioMuted.value = muted
         soundManager.isMuted = muted
+    }
+
+    fun setCanvasOpacityMode(mode: CanvasOpacityMode) {
+        _canvasOpacityMode.value = mode
+        renderer.setCanvasOpacityMode(mode)
+        _statusBanner.value = "视觉模式已切换：${mode.labelZh}"
+    }
+
+    fun cycleCanvasOpacityMode() {
+        val entries = CanvasOpacityMode.entries
+        val next = entries[(_canvasOpacityMode.value.ordinal + 1) % entries.size]
+        setCanvasOpacityMode(next)
     }
 
     fun setBattleDifficulty(difficulty: BattleDifficulty) {

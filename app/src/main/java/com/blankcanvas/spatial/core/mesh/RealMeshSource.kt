@@ -297,11 +297,17 @@ class RealMeshSource : SpatialMeshSource {
         val positions = FloatArray(vertCount * 3)
         val transform = anchor.transform
         val anchorPos = transform.position
-        val anchorRot = transform.rotation.toQuat()
+        val anchorRot = transform.quaternion
+        val anchorScale = transform.scale
 
         for (i in 0 until vertCount) {
             val local = rawVerts[i]
-            val rotated = anchorRot.rotateVector(local)
+            val scaled = Vector3(
+                local.x * anchorScale.x,
+                local.y * anchorScale.y,
+                local.z * anchorScale.z,
+            )
+            val rotated = anchorRot.rotateVector(scaled)
             val world = Vector3(
                 rotated.x + anchorPos.x,
                 rotated.y + anchorPos.y,
@@ -313,12 +319,10 @@ class RealMeshSource : SpatialMeshSource {
             positions[base + 2] = world.z
         }
 
-        val indices = IntArray(rawIndices.size) { rawIndices[it] }
-        val normals = computeSmoothNormals(positions, indices)
-
+        val rawIndicesArr = IntArray(rawIndices.size) { rawIndices[it] }
         val rawSemantics = anchor.semantics
         val categoryCounts = IntArray(SemanticCategory.entries.size)
-        val vertexSemantics = Array(vertCount) { idx ->
+        val rawVertexSemantics = Array(vertCount) { idx ->
             val label = if (idx < rawSemantics.size) rawSemantics[idx] else null
             val cat = SemanticCategory.fromPicoSemanticLabel(label)
             categoryCounts[cat.ordinal]++
@@ -334,28 +338,153 @@ class RealMeshSource : SpatialMeshSource {
             }
         }
 
-        val contourEdges = extractFeatureContourEdges(positions, indices, vertexSemantics)
+        // 1. ALWAYS extract clean architectural contour edges from the ORIGINAL unsubdivided mesh
+        // first so selective subdivision NEVER introduces T-junction crack lines on curtains/walls.
+        val contourEdges = extractFeatureContourEdges(positions, rawIndicesArr, rawVertexSemantics)
+
+        // 2. Selectively subdivide only large sparse triangles (> 30cm) while preserving original
+        // vertex indices [0 until vertCount] verbatim so [contourEdges] stays 100% valid and
+        // already-dense triangles reuse existing vertices with zero duplication!
+        val needsSubdivision = vertCount < MAX_SUBDIVIDED_VERTICES_PER_CHUNK &&
+            hasLargeTriangle(positions, rawIndicesArr, MAX_UNSUBDIVIDED_EDGE_METERS)
+        val finalPositions: FloatArray
+        val finalIndices: IntArray
+        val finalNormals: FloatArray
+        val finalSemantics: Array<SemanticCategory>
+
+        if (needsSubdivision) {
+            val outPos = ArrayList<Float>(positions.size + 4096)
+            for (v in positions) outPos.add(v)
+            val outSem = ArrayList<SemanticCategory>(vertCount + 1500)
+            for (s in rawVertexSemantics) outSem.add(s)
+            val outIdx = ArrayList<Int>(rawIndicesArr.size * 2)
+
+            val thresholdSq = MAX_UNSUBDIVIDED_EDGE_METERS * MAX_UNSUBDIVIDED_EDGE_METERS
+            var t = 0
+            while (t + 2 < rawIndicesArr.size) {
+                val i0 = rawIndicesArr[t]
+                val i1 = rawIndicesArr[t + 1]
+                val i2 = rawIndicesArr[t + 2]
+                t += 3
+                if (i0 !in 0 until vertCount || i1 !in 0 until vertCount || i2 !in 0 until vertCount) continue
+
+                val e01 = edgeLenSq(positions, i0, i1)
+                val e12 = edgeLenSq(positions, i1, i2)
+                val e20 = edgeLenSq(positions, i2, i0)
+                val maxLenSq = maxOf(e01, e12, e20)
+
+                val currentVerts = outPos.size / 3
+                if (maxLenSq <= thresholdSq || currentVerts >= MAX_SUBDIVIDED_VERTICES_PER_CHUNK) {
+                    outIdx.add(i0)
+                    outIdx.add(i1)
+                    outIdx.add(i2)
+                } else {
+                    val longest = sqrt(maxLenSq)
+                    val subdiv = kotlin.math.ceil(longest / SUBDIVIDED_TARGET_EDGE_METERS)
+                        .toInt()
+                        .coerceIn(2, 10)
+                    val ax = positions[i0 * 3]; val ay = positions[i0 * 3 + 1]; val az = positions[i0 * 3 + 2]
+                    val bx = positions[i1 * 3]; val by = positions[i1 * 3 + 1]; val bz = positions[i1 * 3 + 2]
+                    val cx = positions[i2 * 3]; val cy = positions[i2 * 3 + 1]; val cz = positions[i2 * 3 + 2]
+                    val sem = rawVertexSemantics[i0]
+
+                    val rowStarts = IntArray(subdiv + 1)
+                    for (row in 0..subdiv) {
+                        rowStarts[row] = outPos.size / 3
+                        val colsInRow = subdiv - row
+                        for (col in 0..colsInRow) {
+                            val u = col.toFloat() / subdiv
+                            val v = row.toFloat() / subdiv
+                            val w = 1f - u - v
+                            outPos.add(ax * w + bx * u + cx * v)
+                            outPos.add(ay * w + by * u + cy * v)
+                            outPos.add(az * w + bz * u + cz * v)
+                            outSem.add(sem)
+                        }
+                    }
+                    for (row in 0 until subdiv) {
+                        val cols = subdiv - row
+                        val currStart = rowStarts[row]
+                        val nextStart = rowStarts[row + 1]
+                        for (col in 0 until cols) {
+                            val v0 = currStart + col
+                            val v1 = currStart + col + 1
+                            val v2 = nextStart + col
+                            outIdx.add(v0); outIdx.add(v1); outIdx.add(v2)
+                            if (col < cols - 1) {
+                                val v3 = nextStart + col + 1
+                                outIdx.add(v1); outIdx.add(v3); outIdx.add(v2)
+                            }
+                        }
+                    }
+                }
+            }
+
+            finalPositions = FloatArray(outPos.size) { outPos[it] }
+            finalIndices = IntArray(outIdx.size) { outIdx[it] }
+            finalNormals = computeSmoothNormals(finalPositions, finalIndices)
+            finalSemantics = outSem.toTypedArray()
+        } else {
+            finalPositions = positions
+            finalIndices = rawIndicesArr
+            finalNormals = computeSmoothNormals(finalPositions, finalIndices)
+            finalSemantics = rawVertexSemantics
+        }
 
         return SpatialMeshChunkData(
             id = chunkId,
             displayName = "${primaryCategory.displayNameZh} (${anchor.anchorUUID.toString().take(6)})",
-            positions = positions,
-            normals = normals,
-            indices = indices,
-            vertexSemantics = vertexSemantics,
+            positions = finalPositions,
+            normals = finalNormals,
+            indices = finalIndices,
+            vertexSemantics = finalSemantics,
             primaryCategory = primaryCategory,
             contourEdges = contourEdges,
         )
     }
 
+    private fun hasLargeTriangle(positions: FloatArray, indices: IntArray, maxEdgeMeters: Float): Boolean {
+        val thresholdSq = maxEdgeMeters * maxEdgeMeters
+        val vertCount = positions.size / 3
+        var t = 0
+        while (t + 2 < indices.size) {
+            val i0 = indices[t]
+            val i1 = indices[t + 1]
+            val i2 = indices[t + 2]
+            t += 3
+            if (i0 !in 0 until vertCount || i1 !in 0 until vertCount || i2 !in 0 until vertCount) continue
+            if (edgeLenSq(positions, i0, i1) > thresholdSq ||
+                edgeLenSq(positions, i1, i2) > thresholdSq ||
+                edgeLenSq(positions, i2, i0) > thresholdSq
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun edgeLenSq(positions: FloatArray, a: Int, b: Int): Float {
+        val ia = a * 3
+        val ib = b * 3
+        val dx = positions[ib] - positions[ia]
+        val dy = positions[ib + 1] - positions[ia + 1]
+        val dz = positions[ib + 2] - positions[ia + 2]
+        return dx * dx + dy * dy + dz * dz
+    }
+
     companion object {
         private const val TAG = "RealMeshSource"
+        // Subdivide large sparse flat triangles (> 30cm, e.g. ceilings/curtains/walls) down to ~22cm
+        private const val MAX_UNSUBDIVIDED_EDGE_METERS = 0.30f
+        private const val SUBDIVIDED_TARGET_EDGE_METERS = 0.22f
+        private const val MAX_SUBDIVIDED_VERTICES_PER_CHUNK = 14000
         // Throttle per-chunk SLAM UPDATED events to <= 2 Hz to prevent main-thread stutter
         private const val UPDATE_THROTTLE_MS = 500L
-        // cos(34 degrees) ~= 0.8290: filters real depth-sensor wall noise while keeping crisp corners
-        private const val CREASE_COS_THRESHOLD = 0.8290f
-        // Ignore micro-fragment noise edges shorter than 3cm on real SLAM meshes
-        private const val MIN_CONTOUR_EDGE_LEN_SQ = 0.03f * 0.03f
+        // cos(42 degrees) ~= 0.7431: keeps crisp 90°/60° architectural corners while preventing
+        // wavy cloth/curtains from turning into cluttered black scribble.
+        private const val CREASE_COS_THRESHOLD = 0.7431f
+        // Ignore micro-fragment noise edges shorter than 3.5cm on real SLAM meshes
+        private const val MIN_CONTOUR_EDGE_LEN_SQ = 0.035f * 0.035f
 
         /**
          * Extracts clean architectural contour edges from an arbitrary scanned triangle mesh:

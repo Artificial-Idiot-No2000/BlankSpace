@@ -181,7 +181,7 @@ class AISpiritSystem(
         currentPlayerColor = playerColor
 
         val orbMesh = sharedOrbMesh ?: MeshResource.createSphere(0.16f).also { sharedOrbMesh = it }
-        val haloMesh = sharedHaloMesh ?: MeshResource.createTorus(0.24f, 0.018f).also { sharedHaloMesh = it }
+        val haloMesh = sharedHaloMesh ?: MeshResource.createTorus(0.24f, 0.21f).also { sharedHaloMesh = it }
 
         val spawnPoints = computeSafeSpawnPoints(userOrigin, userForward)
 

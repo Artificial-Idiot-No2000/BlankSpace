@@ -31,6 +31,7 @@ import com.blankcanvas.spatial.core.BlankCanvasCoordinator
 import com.blankcanvas.spatial.core.battle.AppMode
 import com.blankcanvas.spatial.core.battle.BattleDifficulty
 import com.blankcanvas.spatial.core.battle.BattlePhase
+import com.blankcanvas.spatial.core.mesh.CanvasOpacityMode
 import com.blankcanvas.spatial.core.mesh.MeshSourceMode
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
@@ -68,6 +69,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
     val battleState by BlankCanvasCoordinator.battleState.collectAsState()
     val areaStats by BlankCanvasCoordinator.areaStats.collectAsState()
     val gunHoldSource by BlankCanvasCoordinator.gunHoldSource.collectAsState()
+    val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
 
     var currentPage by remember { mutableStateOf(ToolboxPage.MAIN) }
 
@@ -580,6 +582,31 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                 selected = meshSourceMode == mode,
                                 accentColor = CloudCrystalTokens.AccentCyan,
                                 onClick = { BlankCanvasCoordinator.selectMeshSourceMode(mode) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                CloudCrystalSectionCard(
+                    title = "安全透视与真实环境混合",
+                    subtitle = canvasOpacityMode.labelZh,
+                ) {
+                    Text(
+                        text = "真机默认开启手部实景显现与系统深度遮挡；可随时调低白模不透明度以清晰观察周围家人与宠物动态。",
+                        fontSize = 11.sp,
+                        color = CloudCrystalTokens.TextSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CanvasOpacityMode.entries.forEach { mode ->
+                            GlassSegmentPill(
+                                label = mode.shortLabelZh,
+                                selected = canvasOpacityMode == mode,
+                                accentColor = CloudCrystalTokens.AccentEmerald,
+                                onClick = { BlankCanvasCoordinator.setCanvasOpacityMode(mode) },
                                 modifier = Modifier.weight(1f),
                             )
                         }
