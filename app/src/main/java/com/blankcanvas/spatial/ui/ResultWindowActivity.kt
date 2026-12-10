@@ -189,6 +189,7 @@ fun ResultWindowContent(modifier: Modifier = Modifier) {
                         playerColor = playerColor,
                         aiColor = aiColor,
                         height = 20.dp,
+                        relativeShareMode = true,
                     )
 
                     Row(

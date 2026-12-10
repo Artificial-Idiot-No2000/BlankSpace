@@ -61,6 +61,10 @@ private enum class ToolboxPage {
 fun ToolboxWindowContent(modifier: Modifier = Modifier) {
     val appMode by BlankCanvasCoordinator.appMode.collectAsState()
     val selectedColor by BlankCanvasCoordinator.selectedColor.collectAsState()
+    val recentColors by BlankCanvasCoordinator.recentColors.collectAsState()
+    val canUndo by BlankCanvasCoordinator.canUndo.collectAsState()
+    val canRedo by BlankCanvasCoordinator.canRedo.collectAsState()
+    val canvasUsagePercent by BlankCanvasCoordinator.canvasUsagePercent.collectAsState()
     val brushRadiusMeters by BlankCanvasCoordinator.brushRadiusMeters.collectAsState()
     val brushType by BlankCanvasCoordinator.brushType.collectAsState()
     val semanticFillEnabled by BlankCanvasCoordinator.semanticFillEnabled.collectAsState()
@@ -270,37 +274,43 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                         }
                     }
 
-                    // Core Quick Actions
+                    // Core Quick Actions: Undo / Redo / Bleach / Gallery (single crisp row)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(
-                            onClick = { BlankCanvasCoordinator.sprayAlongRay() },
-                            modifier = Modifier.weight(1.2f),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CloudCrystalTokens.AccentCyan,
-                                contentColor = CloudCrystalTokens.TextOnAccent,
-                            ),
-                        ) {
-                            Text(text = "瞄准喷涂", fontWeight = FontWeight.Bold)
-                        }
-                        Button(
+                        GlassSegmentPill(
+                            label = "撤销",
+                            selected = canUndo,
+                            accentColor = CloudCrystalTokens.AccentCyan,
+                            onClick = { BlankCanvasCoordinator.undoLastStroke() },
+                            modifier = Modifier.weight(0.9f),
+                        )
+                        GlassSegmentPill(
+                            label = "重做",
+                            selected = canRedo,
+                            accentColor = CloudCrystalTokens.AccentEmerald,
+                            onClick = { BlankCanvasCoordinator.redoLastStroke() },
+                            modifier = Modifier.weight(0.9f),
+                        )
+                        GlassSegmentPill(
+                            label = "漂白重置",
+                            selected = false,
+                            accentColor = CloudCrystalTokens.AccentMagenta,
                             onClick = { BlankCanvasCoordinator.bleachResetRoom() },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(text = "漂白重置")
-                        }
-                        Button(
+                            modifier = Modifier.weight(1.1f),
+                        )
+                        GlassSegmentPill(
+                            label = "画廊快照",
+                            selected = false,
+                            accentColor = CloudCrystalTokens.AccentGold,
                             onClick = { BlankCanvasCoordinator.openGalleryWindow() },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(text = "画廊快照")
-                        }
+                            modifier = Modifier.weight(1.1f),
+                        )
                     }
 
                     Text(
-                        text = "喷涂操作：模拟器左键点击/拖曳白模 · 手柄扣扳机 · 手势捏合",
+                        text = "快捷操作：手柄摇杆调粗细 · A/X 撤销 · 握持键临时橡皮 · B/Y 菜单",
                         fontSize = 11.sp,
                         color = CloudCrystalTokens.TextSecondary,
                     )
@@ -441,8 +451,13 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                     else CloudCrystalTokens.AccentGold,
                                 ),
                         )
+                        val usageSuffix = if (canvasUsagePercent >= 70f) {
+                            " · 画布 ${canvasUsagePercent.toInt()}%"
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = "${areaStats.chunkCount} 块白模 · 覆盖 ${"%.0f".format(areaStats.paintedPercent)}%",
+                            text = "${areaStats.chunkCount} 块白模 · 覆盖 ${"%.0f".format(areaStats.paintedPercent)}%$usageSuffix",
                             fontSize = 12.sp,
                             color = CloudCrystalTokens.TextSecondary,
                         )
@@ -511,7 +526,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                     title = "24 色画室调色盘",
                     subtitle = selectedColor.nameZh,
                 ) {
-                    val rows = BlankCanvasPalette.swatches.chunked(6)
+                    val rows = BlankCanvasPalette.swatches.chunked(8)
                     rows.forEach { rowSwatches ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -522,7 +537,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                     color = Color(swatch.argb),
                                     selected = swatch.id == selectedColor.id,
                                     isEraser = swatch.isEraser,
-                                    chipSize = 35.dp,
+                                    chipSize = 31.dp,
                                     onClick = {
                                         BlankCanvasCoordinator.selectColor(swatch)
                                         if (!swatch.isEraser) {
@@ -561,8 +576,8 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                             },
                             gradientColors = rainbowColors,
                             thumbColor = Color(BlankCanvasPalette.hsvToArgb(mixerHue, 1f, 1f)),
-                            trackHeight = 12.dp,
-                            thumbSize = 20.dp,
+                            trackHeight = 10.dp,
+                            thumbSize = 18.dp,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -586,10 +601,37 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                             },
                             gradientColors = toneGradientColors,
                             thumbColor = Color(selectedColor.argb),
-                            trackHeight = 12.dp,
-                            thumbSize = 20.dp,
+                            trackHeight = 10.dp,
+                            thumbSize = 18.dp,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                    // Recent 6 Colors Quick Strip (preserves custom HSV pigments across tool switches)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "最近使用",
+                            fontSize = 11.sp,
+                            color = CloudCrystalTokens.TextSecondary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            recentColors.forEach { recent ->
+                                ColorSwatchChip(
+                                    color = Color(recent.argb),
+                                    selected = recent.argb == selectedColor.argb && !selectedColor.isEraser,
+                                    chipSize = 24.dp,
+                                    onClick = {
+                                        BlankCanvasCoordinator.selectColor(recent)
+                                        val (h, t) = BlankCanvasPalette.toHueAndTone(recent.argb)
+                                        mixerHue = h
+                                        mixerTone = t
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
 

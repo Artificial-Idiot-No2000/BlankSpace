@@ -122,6 +122,7 @@ fun BlankCanvasStage() {
     val scanGuideState by BlankCanvasCoordinator.scanGuideState.collectAsState()
     val welcomeToastText by BlankCanvasCoordinator.welcomeToastText.collectAsState()
     val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
+    val canUndo by BlankCanvasCoordinator.canUndo.collectAsState()
 
     // Keep Toolbox closed during initial room scanning so the user has an unobstructed 360° view
     var toolboxOpen by remember { mutableStateOf(false) }
@@ -132,11 +133,16 @@ fun BlankCanvasStage() {
     val handProvider = remember { HandTrackingProvider() }
     val latestControllerAction = remember { java.util.concurrent.atomic.AtomicReference<ControllerActionData?>(null) }
     val prevMenuButtonPressed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val prevUndoButtonPressed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val headAnchor = remember {
         AnchorEntity(AnchorTarget.createCameraTarget()).apply {
             setName("BlankCanvasHeadAnchor")
+            // Pull HUD closer (-0.62m with 0.72x scale) so nearby lamps/walls never slice through HUD text
             components[AnchorComponent::class.java]?.apply {
-                positionOffset = Vector3(0f, 0f, -0.88f)
+                positionOffset = Vector3(0f, 0f, -0.62f)
+            }
+            components[TransformComponent::class.java]?.apply {
+                setScaleVector(Vector3(0.72f, 0.72f, 0.72f))
             }
         }
     }
@@ -161,10 +167,23 @@ fun BlankCanvasStage() {
                 latestControllerAction.set(actionData)
                 val menuPressed = (actionData.right?.bButtonPressed == true) ||
                     (actionData.left?.yButtonPressed == true)
-                val wasPressed = prevMenuButtonPressed.getAndSet(menuPressed)
-                if (menuPressed && !wasPressed) {
+                val wasMenuPressed = prevMenuButtonPressed.getAndSet(menuPressed)
+                if (menuPressed && !wasMenuPressed) {
                     BlankCanvasCoordinator.toggleToolboxWindow()
                 }
+
+                // A / X button -> Instant Undo without opening Toolbox
+                val undoPressed = (actionData.right?.aButtonPressed == true) ||
+                    (actionData.left?.xButtonPressed == true)
+                val wasUndoPressed = prevUndoButtonPressed.getAndSet(undoPressed)
+                if (undoPressed && !wasUndoPressed) {
+                    BlankCanvasCoordinator.undoLastStroke()
+                }
+
+                // Hold Grip -> Temporary Eraser mode
+                val gripHeld = (actionData.right?.let { it.gripPressed || it.gripValue > 0.45f } == true) ||
+                    (actionData.left?.let { it.gripPressed || it.gripValue > 0.45f } == true)
+                BlankCanvasCoordinator.setTemporaryEraserHeld(gripHeld)
             }
         }
         runCatching { hmdProvider.start() }
@@ -323,6 +342,9 @@ fun BlankCanvasStage() {
                         val triggerHeld = ctrlAction?.right?.let {
                             it.triggerPressed || it.triggerValue > 0.35f
                         } ?: false
+                        ctrlAction?.right?.thumbstickValue?.y?.let { stickY ->
+                            BlankCanvasCoordinator.adjustBrushRadiusByThumbstick(stickY, 0.016f)
+                        }
                         BlankCanvasCoordinator.updateGunTrackingPose(
                             position = Vec3f(rightCtrl.position.x, rightCtrl.position.y, rightCtrl.position.z),
                             rotation = rightCtrl.rotation,
@@ -334,6 +356,9 @@ fun BlankCanvasStage() {
                         val triggerHeld = ctrlAction?.left?.let {
                             it.triggerPressed || it.triggerValue > 0.35f
                         } ?: false
+                        ctrlAction?.left?.thumbstickValue?.y?.let { stickY ->
+                            BlankCanvasCoordinator.adjustBrushRadiusByThumbstick(stickY, 0.016f)
+                        }
                         BlankCanvasCoordinator.updateGunTrackingPose(
                             position = Vec3f(leftCtrl.position.x, leftCtrl.position.y, leftCtrl.position.z),
                             rotation = leftCtrl.rotation,
@@ -543,7 +568,6 @@ fun BlankCanvasStage() {
                         modifier = Modifier
                             .width(420.dp)
                             .clip(RoundedCornerShape(20.dp))
-                            .backgroundMaterial(enable = true, style = Material.Regular)
                             .background(CloudCrystalTokens.WindowBackdrop)
                             .border(
                                 width = 1.5.dp,
@@ -553,15 +577,19 @@ fun BlankCanvasStage() {
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        val totalTurf = areaStats.playerAreaSqm + areaStats.aiAreaSqm
+                        val playerShare = if (totalTurf > 0.001f) areaStats.playerAreaSqm / totalTurf * 100f else 50f
+                        val aiShare = if (totalTurf > 0.001f) 100f - playerShare else 50f
+
                         Row(
                             modifier = Modifier.width(388.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "我方 ${"%.1f".format(areaStats.playerPercent)}%",
+                                text = "我方 ${"%.0f".format(playerShare)}% (${"%.1f".format(areaStats.playerAreaSqm)}m²)",
                                 color = playerColor,
-                                fontSize = 14.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
                             )
                             Box(
@@ -581,9 +609,9 @@ fun BlankCanvasStage() {
                                 )
                             }
                             Text(
-                                text = "AI ${"%.1f".format(areaStats.aiPercent)}%",
+                                text = "AI ${"%.0f".format(aiShare)}% (${"%.1f".format(areaStats.aiAreaSqm)}m²)",
                                 color = aiColor,
-                                fontSize = 14.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
                             )
                         }
@@ -594,6 +622,7 @@ fun BlankCanvasStage() {
                             playerColor = playerColor,
                             aiColor = aiColor,
                             height = 12.dp,
+                            relativeShareMode = true,
                         )
 
                         if (battleState.spirits.isNotEmpty()) {
@@ -646,7 +675,6 @@ fun BlankCanvasStage() {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(22.dp))
-                            .backgroundMaterial(enable = true, style = Material.Regular)
                             .background(CloudCrystalTokens.WindowBackdrop)
                             .border(1.5.dp, CloudCrystalTokens.AccentEmerald, RoundedCornerShape(22.dp))
                             .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -674,7 +702,6 @@ fun BlankCanvasStage() {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(24.dp))
-                        .backgroundMaterial(enable = true, style = Material.Regular)
                         .background(CloudCrystalTokens.WindowBackdrop)
                         .border(1.dp, CloudCrystalTokens.WindowBorder, RoundedCornerShape(24.dp))
                         .padding(horizontal = 14.dp, vertical = 7.dp),
@@ -693,6 +720,23 @@ fun BlankCanvasStage() {
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                    if (canUndo && appMode == AppMode.CREATIVE && isSpaceLocked) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(CloudCrystalTokens.UnselectedPillFill)
+                                .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(14.dp))
+                                .clickable { BlankCanvasCoordinator.undoLastStroke() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "撤销",
+                                color = CloudCrystalTokens.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
@@ -780,7 +824,6 @@ private fun GuidedScanCompassBanner(
         modifier = Modifier
             .width(548.dp)
             .clip(RoundedCornerShape(22.dp))
-            .backgroundMaterial(enable = true, style = Material.Regular)
             .background(CloudCrystalTokens.WindowBackdrop)
             .border(1.5.dp, borderColor, RoundedCornerShape(22.dp))
             .padding(horizontal = 16.dp, vertical = 12.dp),

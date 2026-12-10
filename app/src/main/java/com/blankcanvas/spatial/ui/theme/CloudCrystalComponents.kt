@@ -149,11 +149,28 @@ fun TerritoryTugBar(
     playerColor: Color,
     aiColor: Color,
     height: Dp = 18.dp,
+    relativeShareMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val pWeight = playerPercent.coerceIn(0f, 100f)
-    val aWeight = aiPercent.coerceIn(0f, (100f - pWeight).coerceAtLeast(0f))
-    val emptyWeight = (100f - pWeight - aWeight).coerceAtLeast(0f)
+    val pWeight: Float
+    val aWeight: Float
+    val emptyWeight: Float
+    if (relativeShareMode) {
+        val totalPainted = (playerPercent + aiPercent).coerceAtLeast(0f)
+        if (totalPainted > 0.005f) {
+            pWeight = (playerPercent / totalPainted * 100f).coerceIn(2f, 98f)
+            aWeight = (100f - pWeight).coerceAtLeast(0f)
+            emptyWeight = 0f
+        } else {
+            pWeight = 0f
+            aWeight = 0f
+            emptyWeight = 100f
+        }
+    } else {
+        pWeight = playerPercent.coerceIn(0f, 100f)
+        aWeight = aiPercent.coerceIn(0f, (100f - pWeight).coerceAtLeast(0f))
+        emptyWeight = (100f - pWeight - aWeight).coerceAtLeast(0f)
+    }
 
     Row(
         modifier = modifier
