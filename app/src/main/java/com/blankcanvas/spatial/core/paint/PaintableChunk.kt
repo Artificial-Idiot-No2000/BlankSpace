@@ -30,9 +30,21 @@ class PaintableChunk(
         buildFromPositions(data.positions)
     }
 
+    /** Flat-array BVH accelerating exact Möller–Trumbore raycasts by 50x–200x. */
+    val rayBvh: ChunkRayBvh = ChunkRayBvh(data.positions, data.indices)
+
     /** Axis-aligned bounding box in world coordinates for fast ray-chunk culling. */
     val boundsMin: Vec3f
     val boundsMax: Vec3f
+
+    /**
+     * Spatial scan materialization sweep progress in `[0f..1f]`.
+     * While `< 1f`, a luminous blueprint-cyan sweep band rises across the newly scanned object
+     * before settling into crisp pure paper white.
+     */
+    @Volatile
+    var scanRevealProgress: Float = 1.0f
+        private set
 
     /** Per-vertex RGBA bytes `[r0, g0, b0, a0, r1, g1, b1, a1, ...]` uploaded to GPU Stream 1. */
     private val colorBytes: ByteArray = ByteArray(vertexCount * 4)
@@ -304,8 +316,22 @@ class PaintableChunk(
      * curved surfaces (cylinders, rounded furniture, pillars) retain crisp 3D depth instead of
      * blending flatly into white walls.
      */
+    fun setScanRevealProgress(progress: Float) {
+        val clamped = progress.coerceIn(0f, 1f)
+        if (kotlin.math.abs(clamped - scanRevealProgress) > 0.004f || (clamped >= 0.999f && scanRevealProgress < 1f)) {
+            scanRevealProgress = clamped
+            isDirty = true
+        }
+    }
+
     fun writeColorBytes(buffer: ByteBuffer) {
         val normals = data.normals
+        val positions = data.positions
+        val reveal = scanRevealProgress
+        val revealing = reveal < 0.995f
+        val minY = boundsMin.y
+        val invHeight = 1f / (boundsMax.y - minY).coerceAtLeast(0.15f)
+
         for (v in 0 until vertexCount) {
             val cBase = v * 4
             if (owners[v] == PaintOwner.UNPAINTED && v * 3 + 2 < normals.size) {
@@ -316,12 +342,25 @@ class PaintableChunk(
                 // Gentle architectural studio key light (0.35, 0.85, 0.40) -> brightness [0.85..1.00]
                 val ndotl = (nx * 0.35f + ny * 0.85f + nz * 0.40f).coerceIn(-1f, 1f)
                 val shade = 0.925f + ndotl * 0.075f
-                val r = (shade * 252f).toInt().coerceIn(210, 255).toByte()
-                val g = (shade * 254f).toInt().coerceIn(214, 255).toByte()
-                val b = (shade * 255f).toInt().coerceIn(220, 255).toByte()
-                buffer.put(r)
-                buffer.put(g)
-                buffer.put(b)
+                var rf = shade * 252f
+                var gf = shade * 254f
+                var bf = shade * 255f
+
+                if (revealing) {
+                    val hNorm = ((positions[nBase + 1] - minY) * invHeight).coerceIn(0f, 1f)
+                    val bandDist = kotlin.math.abs(hNorm - reveal)
+                    // Luminous cyan architectural sweep band rising from bottom to top of each scanned object
+                    val bandGlow = (1f - bandDist / 0.26f).coerceIn(0f, 1f)
+                    val tailTint = (1f - reveal) * 0.28f
+                    val cyanMix = (bandGlow * 0.85f + tailTint).coerceIn(0f, 0.92f)
+                    rf = rf * (1f - cyanMix) + 28f * cyanMix
+                    gf = gf * (1f - cyanMix) + 234f * cyanMix
+                    bf = bf * (1f - cyanMix) + 255f * cyanMix
+                }
+
+                buffer.put(rf.toInt().coerceIn(0, 255).toByte())
+                buffer.put(gf.toInt().coerceIn(0, 255).toByte())
+                buffer.put(bf.toInt().coerceIn(0, 255).toByte())
                 buffer.put(255.toByte())
             } else {
                 buffer.put(colorBytes[cBase])

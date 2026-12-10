@@ -66,6 +66,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
     val semanticFillEnabled by BlankCanvasCoordinator.semanticFillEnabled.collectAsState()
     val meshSourceMode by BlankCanvasCoordinator.meshSourceMode.collectAsState()
     val isSpaceLocked by BlankCanvasCoordinator.isSpaceLocked.collectAsState()
+    val gazeScanSimEnabled by BlankCanvasCoordinator.gazeScanSimEnabled.collectAsState()
     val isAudioMuted by BlankCanvasCoordinator.isAudioMuted.collectAsState()
     val battleState by BlankCanvasCoordinator.battleState.collectAsState()
     val areaStats by BlankCanvasCoordinator.areaStats.collectAsState()
@@ -724,11 +725,29 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                     title = "雷达扫描控制",
                     subtitle = if (isSpaceLocked) "空间白模已锁定" else "雷达波扫描中...",
                 ) {
-                    Text(
-                        text = "环顾房间扫描完成后点击「锁定空间」冻结白模再创作；漏扫角落时可点「继续补扫」且不丢已有涂色。",
-                        fontSize = 12.sp,
-                        color = CloudCrystalTokens.TextSecondary,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "真机逐区扫描模拟",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CloudCrystalTokens.TextPrimary,
+                            )
+                            Text(
+                                text = "按头显视线逐步白模化，还原真机环顾扫图手感",
+                                fontSize = 11.sp,
+                                color = CloudCrystalTokens.TextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = gazeScanSimEnabled,
+                            onCheckedChange = { BlankCanvasCoordinator.setGazeScanSimEnabled(it) },
+                        )
+                    }
                     if (!isSpaceLocked) {
                         Button(
                             onClick = { BlankCanvasCoordinator.lockCurrentSpace() },

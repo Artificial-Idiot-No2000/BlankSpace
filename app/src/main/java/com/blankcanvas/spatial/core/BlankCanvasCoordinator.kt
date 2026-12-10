@@ -15,10 +15,13 @@ import com.blankcanvas.spatial.core.fx.SpatialScanWaveEffect
 import com.blankcanvas.spatial.core.gun.GunHoldSource
 import com.blankcanvas.spatial.core.gun.PaintGunController
 import com.blankcanvas.spatial.core.mesh.CanvasOpacityMode
+import com.blankcanvas.spatial.core.mesh.GazeScanSimulator
 import com.blankcanvas.spatial.core.mesh.MeshSourceMode
 import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
 import com.blankcanvas.spatial.core.mesh.PaintColor
 import com.blankcanvas.spatial.core.mesh.RealMeshSource
+import com.blankcanvas.spatial.core.mesh.ScanGuideState
+import com.blankcanvas.spatial.core.mesh.ScanGuideTracker
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.SpatialMeshEvent
 import com.blankcanvas.spatial.core.mesh.SpatialMeshSource
@@ -28,6 +31,7 @@ import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.blankcanvas.spatial.core.paint.BrushSize
 import com.blankcanvas.spatial.core.paint.BrushSizeRange
 import com.blankcanvas.spatial.core.paint.BrushType
+import com.blankcanvas.spatial.core.paint.MeshRaycastHit
 import com.blankcanvas.spatial.core.paint.PaintAreaStats
 import com.blankcanvas.spatial.core.paint.PaintOwner
 import com.blankcanvas.spatial.core.paint.PaintSnapshot
@@ -35,6 +39,8 @@ import com.blankcanvas.spatial.core.paint.PaintSnapshotStorage
 import com.blankcanvas.spatial.core.paint.PaletteColor
 import com.blankcanvas.spatial.core.paint.SurfacePaintBuffer
 import com.blankcanvas.spatial.core.paint.SurfacePaintCanvas
+import com.blankcanvas.spatial.core.paint.SurfaceProbeFn
+import com.blankcanvas.spatial.core.paint.SurfaceProbeHit
 import com.blankcanvas.spatial.core.paint.TeamColorPreset
 import com.blankcanvas.spatial.core.paint.VertexPaintEngine
 import com.pico.spatial.core.ecs.Entity
@@ -52,6 +58,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -93,6 +100,20 @@ object BlankCanvasCoordinator {
     }
 
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private data class PreparedChunkJob(
+        val chunk: com.blankcanvas.spatial.core.paint.PaintableChunk,
+        val enableCollision: Boolean,
+        val animateReveal: Boolean,
+        val generation: Int,
+    )
+
+    private val gazeScanSimulator = GazeScanSimulator()
+    private val pendingRenderQueue = java.util.concurrent.ConcurrentLinkedQueue<PreparedChunkJob>()
+    private val scanGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile
+    private var pendingCollisionAttach: Boolean = false
 
     val paintEngine = VertexPaintEngine()
     val battleStateMachine = BattleStateMachine()
@@ -138,6 +159,23 @@ object BlankCanvasCoordinator {
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    /**
+     * When enabled on the PICO Emulator, splits pre-baked room meshes into ~1.45m spatial tiles
+     * and reveals ONLY tiles inside the user's live HMD forward viewing cone as they look around,
+     * faithfully simulating real physical PICO Space Pro SLAM scanning!
+     */
+    private val _gazeScanSimEnabled = MutableStateFlow(isSpatialEmulator)
+    val gazeScanSimEnabled: StateFlow<Boolean> = _gazeScanSimEnabled.asStateFlow()
+
+    private val scanGuideTracker = ScanGuideTracker()
+    private val _scanGuideState = MutableStateFlow(ScanGuideState())
+    val scanGuideState: StateFlow<ScanGuideState> = _scanGuideState.asStateFlow()
+
+    private val _welcomeToastText = MutableStateFlow<String?>(null)
+    val welcomeToastText: StateFlow<String?> = _welcomeToastText.asStateFlow()
+    private var welcomeToastJob: Job? = null
+    private var lastScanGuideRefreshMs: Long = 0L
+
     private val _statusBanner = MutableStateFlow("正在初始化白界空间...")
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
 
@@ -150,6 +188,28 @@ object BlankCanvasCoordinator {
     private var lastTriggerSprayMs: Long = 0L
     private var wasTriggerHeld: Boolean = false
     private val sprayRandom = Random.Default
+
+    // VSync-locked pose sync callback registered by BlankCanvasStage (eliminates 16ms coroutine judder)
+    @Volatile
+    var framePoseSync: (() -> Unit)? = null
+
+    // Cached passive reticle raycast (avoids redundant raycasts when aim is steady)
+    private var lastAimRayOrigin: Vec3f = Vec3f(Float.NaN, 0f, 0f)
+    private var lastAimRayDir: Vec3f = Vec3f(0f, 0f, -1f)
+    private var cachedAimSurfaceHit: MeshRaycastHit? = null
+
+    // Lightweight frame-time telemetry for emulator/device smoothness verification
+    private var perfFrameCount: Int = 0
+    private var perfFrameDtAccumSec: Float = 0f
+    private var perfRaycastNsAccum: Long = 0L
+    private var perfRaycastCount: Int = 0
+    private var perfLastLogMs: Long = 0L
+
+    private val surfaceProbe = SurfaceProbeFn { origin, dir, maxDist ->
+        paintEngine.raycast(origin, dir, maxDistance = maxDist, minDistance = 0.001f)?.let {
+            SurfaceProbeHit(it.position, it.normal)
+        }
+    }
 
     private val _isAudioMuted = MutableStateFlow(false)
     val isAudioMuted: StateFlow<Boolean> = _isAudioMuted.asStateFlow()
@@ -175,6 +235,9 @@ object BlankCanvasCoordinator {
 
     @Volatile
     var latestEyeOrigin: Vec3f = Vec3f(0f, 1.55f, 0f)
+
+    @Volatile
+    var latestEyeForward: Vec3f = Vec3f(0f, 0f, -1f)
 
     @Volatile
     var hasSpatialDataPermission: Boolean = false
@@ -227,6 +290,20 @@ object BlankCanvasCoordinator {
             else -> mode
         }
 
+        val isRealScan = effectiveMode == MeshSourceMode.REAL_DEVICE
+        val generation = scanGeneration.incrementAndGet()
+        pendingRenderQueue.clear()
+        gazeScanSimulator.clear()
+        pendingCollisionAttach = false
+        scanGuideTracker.reset()
+        _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = true)
+        renderer.setScanningPreviewActive(isRealScan)
+        paintGun.setVisible(!isRealScan)
+        if (isRealScan) {
+            // Keep center FOV completely unobstructed while user looks around to scan the room
+            _windowCommands.tryEmit(SpatialWindowCommand.CloseToolboxWindow)
+        }
+
         val source: SpatialMeshSource = when (effectiveMode) {
             MeshSourceMode.REAL_DEVICE -> RealMeshSource()
             MeshSourceMode.CUSTOM_GALLERY -> MockRoomMeshSource(
@@ -241,6 +318,9 @@ object BlankCanvasCoordinator {
             source.events.collect { event ->
                 when (event) {
                     SpatialMeshEvent.Cleared -> {
+                        pendingRenderQueue.clear()
+                        gazeScanSimulator.clear()
+                        pendingCollisionAttach = false
                         paintEngine.clearAll()
                         renderer.clearAll()
                         surfaceCanvas.clearAll()
@@ -252,10 +332,31 @@ object BlankCanvasCoordinator {
                             is SpatialMeshEvent.ChunkUpdated -> event.chunk
                             else -> return@collect
                         }
-                        val chunk = paintEngine.upsertChunk(meshData)
-                        // Defer expensive StaticMesh collision building while real SLAM scanning is active
+                        val isNewScanChunk = event is SpatialMeshEvent.ChunkAdded && !_isSpaceLocked.value
                         val buildCollisionNow = effectiveMode != MeshSourceMode.REAL_DEVICE || _isSpaceLocked.value
-                        renderer.upsertChunk(chunk, enableCollision = buildCollisionNow)
+                        val useGazeSim = effectiveMode == MeshSourceMode.REAL_DEVICE &&
+                            _gazeScanSimEnabled.value &&
+                            !_isSpaceLocked.value
+
+                        // Build BVH / SpatialHash / spatial tiles OFF the main thread so VR rendering stays 60-90 FPS
+                        bgScope.launch {
+                            if (scanGeneration.get() != generation) return@launch
+                            if (useGazeSim) {
+                                gazeScanSimulator.stageChunk(meshData)
+                            } else {
+                                val prepared = com.blankcanvas.spatial.core.paint.PaintableChunk(meshData)
+                                if (scanGeneration.get() == generation) {
+                                    pendingRenderQueue.offer(
+                                        PreparedChunkJob(
+                                            chunk = prepared,
+                                            enableCollision = buildCollisionNow,
+                                            animateReveal = isNewScanChunk,
+                                            generation = generation,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
                     }
                     is SpatialMeshEvent.ChunkRemoved -> {
                         paintEngine.removeChunk(event.chunkId)
@@ -272,20 +373,62 @@ object BlankCanvasCoordinator {
                 _isScanning.value = scanning
                 if (!scanning && effectiveMode != MeshSourceMode.REAL_DEVICE && paintEngine.areaStats.value.chunkCount > 0) {
                     _isSpaceLocked.value = true
+                    scanGuideTracker.markLocked()
+                    renderer.setScanningPreviewActive(false)
+                    paintGun.setVisible(true)
+                    scanWaveFx.triggerLockCompleteWave(latestEyeOrigin)
+                    _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = false)
                 }
             }
         }
 
-        scanWaveFx.triggerPulse(latestAimOrigin)
+        scanWaveFx.triggerPulse(latestEyeOrigin)
         source.start()
     }
 
-    /** Freezes scanned room meshes and builds all deferred StaticMesh colliders once. */
+    /** Toggles realistic gaze-cone progressive scanning simulation on the emulator. */
+    fun setGazeScanSimEnabled(enabled: Boolean) {
+        if (_gazeScanSimEnabled.value == enabled) return
+        _gazeScanSimEnabled.value = enabled
+        if (!enabled) {
+            // Drain any remaining staged tiles smoothly onto the canvas
+            val gen = scanGeneration.get()
+            val remaining = gazeScanSimulator.drainAll()
+            if (remaining.isNotEmpty()) {
+                bgScope.launch {
+                    for (tile in remaining) {
+                        if (scanGeneration.get() != gen) break
+                        val prepared = com.blankcanvas.spatial.core.paint.PaintableChunk(tile)
+                        pendingRenderQueue.offer(
+                            PreparedChunkJob(
+                                chunk = prepared,
+                                enableCollision = _isSpaceLocked.value,
+                                animateReveal = !_isSpaceLocked.value,
+                                generation = gen,
+                            ),
+                        )
+                    }
+                }
+            }
+        } else {
+            // Restart scan cleanly so user immediately experiences progressive gaze-cone scanning
+            fullRescanSpace()
+        }
+    }
+
+    /** Freezes scanned room meshes, dissolves to full white world, reveals Paint Gun, and schedules smooth time-sliced colliders. */
     fun lockCurrentSpace() {
         val source = activeMeshSource ?: return
         source.lockSpace()
         _isSpaceLocked.value = true
-        renderer.attachMissingCollisions()
+        scanGuideTracker.markLocked()
+        pendingCollisionAttach = true
+        renderer.setScanningPreviewActive(false)
+        paintGun.setVisible(true)
+        scanWaveFx.triggerLockCompleteWave(latestEyeOrigin)
+        soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, latestEyeOrigin + latestEyeForward * 1.2f, 0.85f)
+        _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = false)
+        showWelcomeToast("白界空间已锁定 · 直接扣扳机 / 捏合 / 拖曳即可自由创作，随时点「打开菜单」调画笔与颜色")
     }
 
     /** Resumes scanning to fill in missed corners while preserving existing white models & paint. */
@@ -296,8 +439,22 @@ object BlankCanvasCoordinator {
             return
         }
         _isSpaceLocked.value = false
-        scanWaveFx.triggerPulse(latestAimOrigin)
+        scanGuideTracker.markResumed()
+        renderer.setScanningPreviewActive(true)
+        paintGun.setVisible(false)
+        _windowCommands.tryEmit(SpatialWindowCommand.CloseToolboxWindow)
+        scanWaveFx.triggerPulse(latestEyeOrigin)
         source.resumeScan()
+        _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = true)
+    }
+
+    private fun showWelcomeToast(message: String, durationMs: Long = 4500L) {
+        welcomeToastJob?.cancel()
+        _welcomeToastText.value = message
+        welcomeToastJob = mainScope.launch {
+            delay(durationMs)
+            _welcomeToastText.value = null
+        }
     }
 
     /** Clears everything and starts a brand-new full room scan. */
@@ -594,6 +751,7 @@ object BlankCanvasCoordinator {
                     owner = owner,
                     semanticCategory = semanticCategory,
                     viewOrigin = rayOrigin,
+                    probe = surfaceProbe,
                 )
                 splashFx.emitSplash(hitPos, orientedNormal, color, count = 4)
                 soundManager.playAt(SpatialSoundManager.SoundEffect.SPRAY, hitPos, 0.72f)
@@ -608,6 +766,7 @@ object BlankCanvasCoordinator {
                     semanticCategory = semanticCategory,
                     viewOrigin = rayOrigin,
                     includeSatelliteDrops = true,
+                    probe = surfaceProbe,
                 )
                 stampMultiRayCornerWrap(
                     rayOrigin = rayOrigin,
@@ -631,6 +790,7 @@ object BlankCanvasCoordinator {
                     semanticCategory = semanticCategory,
                     viewOrigin = rayOrigin,
                     includeSatelliteDrops = true,
+                    probe = surfaceProbe,
                 )
                 stampMultiRayCornerWrap(
                     rayOrigin = rayOrigin,
@@ -679,6 +839,7 @@ object BlankCanvasCoordinator {
                 semanticCategory = subHit.semanticCategory,
                 viewOrigin = rayOrigin,
                 includeSatelliteDrops = false,
+                probe = surfaceProbe,
             )
         }
     }
@@ -772,7 +933,7 @@ object BlankCanvasCoordinator {
         source: GunHoldSource,
         isTriggerHeld: Boolean,
     ) {
-        paintGun.updatePose(position, rotation, source)
+        paintGun.updatePose(position, rotation, source, eyeOrigin = latestEyeOrigin)
         latestAimOrigin = paintGun.muzzleOrigin
         latestAimDirection = paintGun.aimDirection
         if (_gunHoldSource.value != source) {
@@ -791,22 +952,121 @@ object BlankCanvasCoordinator {
         wasTriggerHeld = isTriggerHeld
     }
 
-    /** Per-frame update invoked by [BlankCanvasFrameSystem] at 60–90 FPS. */
+    /** Per-frame update invoked by [BlankCanvasFrameSystem] at native 60–90 FPS VSync. */
     internal fun onFrameUpdate(deltaTime: Float) {
-        val dt = deltaTime.coerceIn(0.001f, 0.08f)
+        // Guard against SDK builds that pass deltaTime in milliseconds (> 1.0f) vs seconds
+        val rawSec = if (deltaTime > 1.5f) deltaTime * 0.001f else deltaTime
+        val dt = rawSec.coerceIn(0.001f, 0.08f)
+
+        // 1. Frame-locked HMD / Controller / Hand / worldRoot pose sync (zero coroutine-vs-VSync judder)
+        framePoseSync?.invoke()
 
         splashFx.update(dt)
-        scanWaveFx.update(dt, _isScanning.value)
+        val scanningActive = _isScanning.value && !_isSpaceLocked.value
 
-        // Update handheld Paint Gun recoil, aiming laser beam, and 3D surface reticle
+        // 1b. Gaze-cone progressive scan simulator (reveals staged real-room tiles only where you look!)
+        if (scanningActive && _gazeScanSimEnabled.value) {
+            val nowMs = java.lang.System.currentTimeMillis()
+            val revealed = gazeScanSimulator.pollVisibleTiles(
+                eyeOrigin = latestEyeOrigin,
+                eyeForward = latestEyeForward,
+                nowMs = nowMs,
+                maxPerCall = 2,
+            )
+            if (revealed.isNotEmpty()) {
+                val gen = scanGeneration.get()
+                bgScope.launch {
+                    for (tile in revealed) {
+                        if (scanGeneration.get() != gen) break
+                        val prepared = com.blankcanvas.spatial.core.paint.PaintableChunk(tile)
+                        pendingRenderQueue.offer(
+                            PreparedChunkJob(
+                                chunk = prepared,
+                                enableCollision = false,
+                                animateReveal = true,
+                                generation = gen,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1c. Frame-paced GPU chunk upload (max 2 chunks/frame -> eliminates multi-second freeze!)
+        val currentGen = scanGeneration.get()
+        var uploadedThisFrame = 0
+        while (uploadedThisFrame < 2) {
+            val job = pendingRenderQueue.poll() ?: break
+            if (job.generation != currentGen) continue
+            paintEngine.upsertPreparedChunk(job.chunk)
+            scanGuideTracker.recordScannedChunk(job.chunk.data, latestEyeOrigin)
+            renderer.upsertChunk(
+                chunk = job.chunk,
+                enableCollision = job.enableCollision || _isSpaceLocked.value,
+                animateReveal = job.animateReveal && !_isSpaceLocked.value,
+            )
+            cachedAimSurfaceHit = null
+            lastAimRayOrigin = Vec3f(Float.NaN, 0f, 0f)
+            uploadedThisFrame++
+        }
+        if (uploadedThisFrame > 0 && scanningActive) {
+            _scanGuideState.value = scanGuideTracker.buildState(
+                paintEngine.areaStats.value,
+                isScanning = true,
+            )
+        }
+
+        // 1d. Time-sliced static collider attachment after locking (5 chunks/frame -> zero lock hitch)
+        if (pendingCollisionAttach) {
+            val attached = renderer.attachMissingCollisionsBatch(5)
+            if (attached == 0 && pendingRenderQueue.isEmpty()) {
+                pendingCollisionAttach = false
+            }
+        }
+
+        scanWaveFx.update(
+            deltaTimeSec = dt,
+            isScanning = scanningActive,
+            userOrigin = latestEyeOrigin,
+            sectorCoverage = _scanGuideState.value.sectorCoverage,
+        )
+        renderer.updateVisualTransitions(dt)
+
+        if (scanningActive) {
+            val nowMs = java.lang.System.currentTimeMillis()
+            if (nowMs - lastScanGuideRefreshMs >= 140L) {
+                lastScanGuideRefreshMs = nowMs
+                val stats = paintEngine.areaStats.value
+                scanGuideTracker.updateUserGaze(latestEyeForward, hasChunks = stats.chunkCount > 0)
+                _scanGuideState.value = scanGuideTracker.buildState(stats, isScanning = true, nowMs = nowMs)
+            }
+        }
+
+        // 2. Update handheld Paint Gun recoil, aiming laser beam, and 3D surface reticle.
+        // Skip passive raycast completely while scanning (gun is tucked away), and cache when aim is steady.
         val muzzle = paintGun.muzzleOrigin
         val dir = paintGun.aimDirection
-        val spiritHit = if (battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
+        val spiritHit = if (!scanningActive && battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
             aiSpiritSystem.raycastSpirit(muzzle, dir)
         } else {
             null
         }
-        val surfaceHit = if (spiritHit == null) paintEngine.raycast(muzzle, dir) else null
+        val surfaceHit = if (!scanningActive && spiritHit == null) {
+            val originMovedSq = (muzzle - lastAimRayOrigin).lengthSquared()
+            val dirChanged = (dir.dot(lastAimRayDir) < 0.99999f)
+            if (!lastAimRayOrigin.x.isFinite() || originMovedSq > 2.5e-6f || dirChanged) {
+                val t0 = java.lang.System.nanoTime()
+                val hit = paintEngine.raycast(muzzle, dir)
+                perfRaycastNsAccum += (java.lang.System.nanoTime() - t0)
+                perfRaycastCount++
+                lastAimRayOrigin = muzzle
+                lastAimRayDir = dir
+                cachedAimSurfaceHit = hit
+            }
+            cachedAimSurfaceHit
+        } else {
+            null
+        }
         val aimPoint = spiritHit?.second ?: surfaceHit?.position
         val aimNormal = if (spiritHit != null) (dir * -1f) else surfaceHit?.normal
         paintGun.updateVisuals(
@@ -815,6 +1075,28 @@ object BlankCanvasCoordinator {
             hitNormal = aimNormal,
             brushRadiusMeters = _brushRadiusMeters.value,
         )
+
+        // Lightweight wall-clock performance telemetry every 4 seconds
+        perfFrameCount++
+        perfFrameDtAccumSec += dt
+        val nowPerfMs = java.lang.System.currentTimeMillis()
+        if (perfLastLogMs == 0L) perfLastLogMs = nowPerfMs
+        val elapsedMs = nowPerfMs - perfLastLogMs
+        if (elapsedMs >= 4000L && perfFrameCount > 0) {
+            val wallFps = perfFrameCount * 1000f / elapsedMs
+            val wallAvgMs = elapsedMs.toFloat() / perfFrameCount
+            val avgRayUs = if (perfRaycastCount > 0) (perfRaycastNsAccum / perfRaycastCount) / 1000L else 0L
+            val stats = paintEngine.areaStats.value
+            Log.i(
+                "BlankCanvasPerf",
+                "wallFps=${"%.1f".format(wallFps)} wallMs=${"%.1f".format(wallAvgMs)} rawDt=${"%.4f".format(deltaTime)} raycastUs=$avgRayUs chunks=${stats.chunkCount} verts=${stats.totalVertices}",
+            )
+            perfFrameCount = 0
+            perfFrameDtAccumSec = 0f
+            perfRaycastNsAccum = 0L
+            perfRaycastCount = 0
+            perfLastLogMs = nowPerfMs
+        }
 
         val currentBattle = battleStateMachine.state.value
         if (currentBattle.phase == BattlePhase.ACTIVE) {
@@ -833,6 +1115,7 @@ object BlankCanvasCoordinator {
                         viewOrigin = latestEyeOrigin,
                         includeSatelliteDrops = true,
                         recordCoverage = false,
+                        probe = surfaceProbe,
                     )
                     splashFx.emitSplash(splashPos, Vec3f.UP, aiColor, count = 6)
                     soundManager.playAt(SpatialSoundManager.SoundEffect.POP, splashPos, 0.55f)

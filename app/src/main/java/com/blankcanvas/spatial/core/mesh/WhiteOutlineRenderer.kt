@@ -59,13 +59,15 @@ class WhiteOutlineRenderer {
         val containerEntity: Entity,
         val fillEntity: ModelEntity,
         val fillMesh: MeshResource,
-        val outlineEntity: ModelEntity,
-        val outlineMesh: MeshResource,
+        val outlineEntity: ModelEntity?,
+        val outlineMesh: MeshResource?,
         val silhouetteEntity: ModelEntity?,
         val silhouetteMesh: MeshResource?,
         var collisionMesh: MeshResource?,
         var hasCollision: Boolean,
         val chunkRef: PaintableChunk,
+        var revealElapsedSec: Float = REVEAL_DURATION_SEC,
+        var revealSyncAccumSec: Float = 0f,
     )
 
     private val renderedChunks = LinkedHashMap<String, RenderedChunk>()
@@ -75,6 +77,9 @@ class WhiteOutlineRenderer {
     private var sharedOutlineMaterial: UnlitMaterial? = null
     private var sharedSilhouetteMaterial: UnlitMaterial? = null
     private var currentOpacityMode: CanvasOpacityMode = CanvasOpacityMode.IMMERSIVE
+    private var scanningPreviewActive: Boolean = false
+    private var currentRenderedAlpha: Float = 1.0f
+    private var targetRenderedAlpha: Float = 1.0f
 
     /**
      * Switches white-model fill opacity in O(1) across all chunks so users can blend the
@@ -83,20 +88,88 @@ class WhiteOutlineRenderer {
      */
     fun setCanvasOpacityMode(mode: CanvasOpacityMode) {
         currentOpacityMode = mode
-        val mat = getOrCreateFillMaterial()
-        applyOpacityToMaterial(mat, mode)
+        updateTargetAlpha()
     }
 
-    private fun applyOpacityToMaterial(mat: UnlitMaterial, mode: CanvasOpacityMode) {
-        if (mode.alpha >= 0.99f) {
+    /**
+     * Enables soft semi-transparent sketch preview (~72% white fill) while scanning so the user
+     * sees real furniture safely while dark architectural outlines wrap around the room;
+     * smoothly dissolves to full white world when scanning locks!
+     */
+    fun setScanningPreviewActive(active: Boolean) {
+        if (scanningPreviewActive == active) return
+        scanningPreviewActive = active
+        if (!active) {
+            // Settle any in-flight reveal sweeps immediately to crisp pure white when space locks
+            for (rendered in renderedChunks.values) {
+                if (rendered.revealElapsedSec < REVEAL_DURATION_SEC) {
+                    rendered.revealElapsedSec = REVEAL_DURATION_SEC
+                    rendered.chunkRef.setScanRevealProgress(1f)
+                }
+            }
+        }
+        updateTargetAlpha()
+    }
+
+    /** Advances smooth opacity dissolve transitions and per-chunk ink-wash reveal sweeps. */
+    fun updateVisualTransitions(deltaTimeSec: Float) {
+        val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
+        val mat = sharedFillMaterial
+        if (mat != null) {
+            val diff = targetRenderedAlpha - currentRenderedAlpha
+            if (kotlin.math.abs(diff) < 0.003f) {
+                if (currentRenderedAlpha != targetRenderedAlpha) {
+                    currentRenderedAlpha = targetRenderedAlpha
+                    applyAlphaToMaterial(mat, currentRenderedAlpha)
+                }
+            } else {
+                val step = (dt * 3.8f).coerceAtMost(1f)
+                currentRenderedAlpha += diff * step
+                applyAlphaToMaterial(mat, currentRenderedAlpha)
+            }
+        }
+
+        // Advance per-chunk luminous cyan ink-wash sweep rising across newly scanned furniture/walls
+        for (rendered in renderedChunks.values) {
+            if (rendered.revealElapsedSec >= REVEAL_DURATION_SEC) continue
+            rendered.revealElapsedSec = (rendered.revealElapsedSec + dt).coerceAtMost(REVEAL_DURATION_SEC)
+            rendered.revealSyncAccumSec += dt
+            val done = rendered.revealElapsedSec >= REVEAL_DURATION_SEC
+            if (done || rendered.revealSyncAccumSec >= 0.032f) {
+                rendered.revealSyncAccumSec = 0f
+                val t = (rendered.revealElapsedSec / REVEAL_DURATION_SEC).coerceIn(0f, 1f)
+                val inv = 1f - t
+                val eased = 1f - inv * inv * inv
+                rendered.chunkRef.setScanRevealProgress(if (done) 1f else eased)
+            }
+        }
+    }
+
+    private fun updateTargetAlpha() {
+        targetRenderedAlpha = if (scanningPreviewActive) {
+            kotlin.math.min(currentOpacityMode.alpha, SCAN_PREVIEW_ALPHA)
+        } else {
+            currentOpacityMode.alpha
+        }
+        sharedFillMaterial?.let { mat ->
+            if (kotlin.math.abs(targetRenderedAlpha - currentRenderedAlpha) < 0.005f) {
+                currentRenderedAlpha = targetRenderedAlpha
+                applyAlphaToMaterial(mat, currentRenderedAlpha)
+            }
+        }
+    }
+
+    private fun applyAlphaToMaterial(mat: UnlitMaterial, alpha: Float) {
+        val a = alpha.coerceIn(0.25f, 1.0f)
+        if (a >= 0.992f) {
             mat.setBlendingMode(BlendingMode.OPAQUE)
             mat.setOpacity(1.0f)
             mat.setBaseColor(Color4.WHITE)
             mat.setDepthWrite(true)
         } else {
             mat.setBlendingMode(BlendingMode.TRANSPARENT)
-            mat.setOpacity(mode.alpha)
-            mat.setBaseColor(Color4(1f, 1f, 1f, mode.alpha))
+            mat.setOpacity(a)
+            mat.setBaseColor(Color4(1f, 1f, 1f, a))
             mat.setDepthWrite(true)
         }
     }
@@ -109,7 +182,7 @@ class WhiteOutlineRenderer {
             setPolygonFillMode(PolygonFillMode.FILL)
             setCullingMode(MaterialCullingMode.NONE)
             setApplyToneMapping(false)
-            applyOpacityToMaterial(this, currentOpacityMode)
+            applyAlphaToMaterial(this, currentRenderedAlpha)
             toGlobal()
         }.also { sharedFillMaterial = it }
     }
@@ -154,13 +227,24 @@ class WhiteOutlineRenderer {
      * When [enableCollision] is false (during active SLAM scanning), skips building the expensive
      * static mesh collision shape to keep frame rate silky smooth until [attachMissingCollisions].
      */
-    fun upsertChunk(chunk: PaintableChunk, enableCollision: Boolean = true) {
+    fun upsertChunk(
+        chunk: PaintableChunk,
+        enableCollision: Boolean = true,
+        animateReveal: Boolean = false,
+    ) {
         removeChunk(chunk.id)
         if (chunk.vertexCount == 0 || chunk.triangleCount == 0) return
 
+        if (animateReveal) {
+            chunk.setScanRevealProgress(0.02f)
+        } else {
+            chunk.setScanRevealProgress(1.0f)
+        }
+
         try {
             val fillMesh = buildDynamicFillMesh(chunk)
-            val outlineMesh = buildOutlineMesh(chunk)
+            val skipOutline = chunk.data.hasExtractedContours && chunk.data.contourEdges.size < 2
+            val outlineMesh = if (skipOutline) null else buildOutlineMesh(chunk)
             val fillMat = getOrCreateFillMaterial()
             val outlineMat = getOrCreateOutlineMaterial()
 
@@ -175,8 +259,12 @@ class WhiteOutlineRenderer {
                 }
             }
 
-            val outlineEntity = ModelEntity(outlineMesh, outlineMat).apply {
-                setName("Outline_${chunk.id}")
+            val outlineEntity = if (outlineMesh != null) {
+                ModelEntity(outlineMesh, outlineMat).apply {
+                    setName("Outline_${chunk.id}")
+                }
+            } else {
+                null
             }
 
             // Inverted-hull silhouette shell for curved-surface safety outlines (skip flat floor/ceiling)
@@ -192,7 +280,9 @@ class WhiteOutlineRenderer {
             }
 
             container.addChild(fillEntity)
-            container.addChild(outlineEntity)
+            if (outlineEntity != null) {
+                container.addChild(outlineEntity)
+            }
             if (silhouetteEntity != null) {
                 container.addChild(silhouetteEntity)
             }
@@ -210,6 +300,7 @@ class WhiteOutlineRenderer {
                 collisionMesh = collisionMesh,
                 hasCollision = collisionMesh != null,
                 chunkRef = chunk,
+                revealElapsedSec = if (animateReveal) 0f else REVEAL_DURATION_SEC,
             )
             entityIdToChunkId[fillEntity.id] = chunk.id
             entityIdToChunkId[container.id] = chunk.id
@@ -225,6 +316,16 @@ class WhiteOutlineRenderer {
      * folds are 100% ray-hittable. Invoked once when the user locks the space.
      */
     fun attachMissingCollisions() {
+        attachMissingCollisionsBatch(Int.MAX_VALUE)
+    }
+
+    /**
+     * Time-sliced collision builder attaching at most [maxPerFrame] double-sided static mesh
+     * colliders per render frame so locking 50–100 tiles never freezes the VR compositor.
+     * Returns the number of colliders attached during this call (`0` when all are complete).
+     */
+    fun attachMissingCollisionsBatch(maxPerFrame: Int = 5): Int {
+        var attached = 0
         for (rendered in renderedChunks.values) {
             if (rendered.hasCollision) continue
             runCatching {
@@ -235,7 +336,10 @@ class WhiteOutlineRenderer {
             }.onFailure {
                 Log.w(TAG, "Failed to attach collision for ${rendered.chunkId}: ${it.message}")
             }
+            attached++
+            if (attached >= maxPerFrame) break
         }
+        return attached
     }
 
     private fun buildCanvasCollisionComponent(fillMesh: MeshResource): CollisionComponent =
@@ -275,7 +379,7 @@ class WhiteOutlineRenderer {
         entityIdToChunkId.remove(removed.containerEntity.id)
         runCatching { removed.containerEntity.destroy() }
         runCatching { removed.fillMesh.close() }
-        runCatching { removed.outlineMesh.close() }
+        runCatching { removed.outlineMesh?.close() }
         runCatching { removed.silhouetteMesh?.close() }
         runCatching { removed.collisionMesh?.close() }
     }
@@ -581,6 +685,8 @@ class WhiteOutlineRenderer {
 
     companion object {
         private const val TAG = "WhiteOutlineRenderer"
+        private const val SCAN_PREVIEW_ALPHA = 0.72f
+        private const val REVEAL_DURATION_SEC = 1.25f
         private const val GEOMETRY_STREAM_SLOT = 0
         private const val COLOR_STREAM_SLOT = 1
         private const val NORMAL_OUTLINE_OFFSET = 0.0024f

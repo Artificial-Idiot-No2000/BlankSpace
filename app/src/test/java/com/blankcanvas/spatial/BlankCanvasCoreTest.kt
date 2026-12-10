@@ -7,10 +7,14 @@ import com.blankcanvas.spatial.core.battle.BattleRank
 import com.blankcanvas.spatial.core.battle.BattleStateMachine
 import com.blankcanvas.spatial.core.battle.BattleWinner
 import com.blankcanvas.spatial.core.mesh.CustomRoomLoader
+import com.blankcanvas.spatial.core.mesh.GazeScanSimulator
 import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
 import com.blankcanvas.spatial.core.mesh.PaintColor
+import com.blankcanvas.spatial.core.mesh.ScanGuideTracker
+import com.blankcanvas.spatial.core.mesh.ScanPhase
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.SemanticHudGroup
+import com.blankcanvas.spatial.core.mesh.SpatialTileSplitter
 import com.blankcanvas.spatial.core.mesh.SubdividedMeshBuilder
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
@@ -23,6 +27,8 @@ import com.blankcanvas.spatial.core.paint.PaintSnapshotCodec
 import com.blankcanvas.spatial.core.paint.PaintableChunk
 import com.blankcanvas.spatial.core.paint.SpatialHashGrid
 import com.blankcanvas.spatial.core.paint.SurfacePaintBuffer
+import com.blankcanvas.spatial.core.paint.SurfaceProbeFn
+import com.blankcanvas.spatial.core.paint.SurfaceProbeHit
 import com.blankcanvas.spatial.core.paint.VertexPaintEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -343,5 +349,204 @@ class BlankCanvasCoreTest {
         val pastelRed = BlankCanvasPalette.customFromHueAndTone(0f, 1.0f)
         assertTrue((darkRed.argb and 0xFF0000) < (vividRed.argb and 0xFF0000))
         assertTrue((pastelRed.argb and 0xFF) > (vividRed.argb and 0xFF))
+    }
+
+    @Test
+    fun surfaceConformingEdgeClampingPreventsOverhangAndWallPenetration() {
+        val engine = VertexPaintEngine(Random(11))
+        // Floating tabletop: x in [0.0, 1.0], z in [-1.0, 0.0], y = 0.8m
+        val table = SubdividedMeshBuilder(SemanticCategory.TABLE).apply {
+            addSubdividedQuad(
+                origin = Vec3f(0f, 0.8f, 0f),
+                uAxis = Vec3f(1f, 0f, 0f),
+                vAxis = Vec3f(0f, 0f, -1f),
+                stepMeters = 0.25f,
+            )
+        }.build("floating_table", "Table")
+        // Perpendicular wall rising at x = 0.0 (concave corner with the tabletop)
+        val wall = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(
+                origin = Vec3f(0f, 0.8f, 0f),
+                uAxis = Vec3f(0f, 0f, -1f),
+                vAxis = Vec3f(0f, 1.0f, 0f),
+                stepMeters = 0.25f,
+            )
+        }.build("corner_wall", "Wall")
+        engine.upsertChunk(table)
+        engine.upsertChunk(wall)
+
+        val probe = SurfaceProbeFn { origin, dir, maxDist ->
+            engine.raycast(origin, dir, maxDistance = maxDist, minDistance = 0.001f)?.let {
+                SurfaceProbeHit(it.position, it.normal)
+            }
+        }
+        val buf = SurfacePaintBuffer(maxTriangles = 512, random = Random(3))
+        val cyan = PaintColor.fromArgb(BlankCanvasPalette.ELECTRIC_CYAN)
+        val eye = Vec3f(0.5f, 1.6f, 0.5f)
+
+        // 1. Stamp a huge 10cm brush only 2cm from the OPEN right table edge (x = 0.98m)
+        val trisEdge = buf.addPrecisionStroke(
+            hitPos = Vec3f(0.98f, 0.8f, -0.5f),
+            rawNormal = Vec3f(0f, 1f, 0f),
+            radiusMeters = 0.10f,
+            color = cyan,
+            owner = PaintOwner.PLAYER,
+            semanticCategory = SemanticCategory.TABLE,
+            viewOrigin = eye,
+            nowMs = 1000L,
+            probe = probe,
+        )
+        // 2-ring curved-surface conforming disc: 10 segments * 3 tris = 30 tris
+        assertEquals(30, trisEdge)
+
+        // Every vertex of that 10cm disc MUST be clamped <= 1.005m (zero 8cm overhang off the edge!)
+        for (v in 0 until trisEdge * 3) {
+            val vx = buf.positions[v * 3]
+            assertTrue("Overhang detected past open table edge x=1.0! Got vx=$vx", vx <= 1.005f)
+        }
+
+        // 2. Stamp a huge 10cm brush only 2cm from the CONCAVE perpendicular wall at x = 0.0m
+        val startTri = buf.activeTriangleCount
+        val trisCorner = buf.addPrecisionStroke(
+            hitPos = Vec3f(0.02f, 0.8f, -0.5f),
+            rawNormal = Vec3f(0f, 1f, 0f),
+            radiusMeters = 0.10f,
+            color = cyan,
+            owner = PaintOwner.PLAYER,
+            semanticCategory = SemanticCategory.TABLE,
+            viewOrigin = eye,
+            nowMs = 2000L,
+            probe = probe,
+        )
+        assertEquals(30, trisCorner)
+        for (v in (startTri * 3) until ((startTri + trisCorner) * 3)) {
+            val vx = buf.positions[v * 3]
+            assertTrue("Stroke penetrated behind concave corner wall x=0.0! Got vx=$vx", vx >= -0.005f)
+        }
+    }
+
+    @Test
+    fun scanGuideTrackerComputes360SectorsFallbackAndReadiness() {
+        val tracker = ScanGuideTracker()
+        tracker.reset(nowMs = 1_000L)
+
+        // Sector mapping: Front (-Z) = 0, Right (+X) = 2, Back (+Z) = 4, Left (-X) = 6
+        assertEquals(0, ScanGuideTracker.directionToSector(0f, -1f))
+        assertEquals(2, ScanGuideTracker.directionToSector(1f, 0f))
+        assertEquals(4, ScanGuideTracker.directionToSector(0f, 1f))
+        assertEquals(6, ScanGuideTracker.directionToSector(-1f, 0f))
+
+        val engine = VertexPaintEngine(Random(5))
+        // Before any chunks arrive: INITIALIZING, and after 8s shows fallback hint
+        val early = tracker.buildState(engine.areaStats.value, isScanning = true, nowMs = 2_000L)
+        assertEquals(ScanPhase.INITIALIZING, early.phase)
+        assertFalse(early.showFallbackHint)
+
+        val delayed = tracker.buildState(engine.areaStats.value, isScanning = true, nowMs = 9_500L)
+        assertTrue(delayed.showFallbackHint)
+
+        // Feed full mock room chunks -> covers all 8 sectors and triggers READY_TO_LOCK
+        val chunks = MockRoomMeshSource.buildDefaultStudioRoom()
+        val eye = Vec3f(0f, 1.5f, 0f)
+        chunks.forEach {
+            engine.upsertChunk(it)
+            tracker.recordScannedChunk(it, eye)
+        }
+        val ready = tracker.buildState(engine.areaStats.value, isScanning = true, nowMs = 4_000L)
+        assertEquals(ScanPhase.READY_TO_LOCK, ready.phase)
+        assertTrue(ready.isReadyToLock)
+        assertTrue(ready.coveredSectorCount >= 6)
+        assertTrue(ready.progress >= 0.75f)
+
+        // Locking transitions cleanly to LOCKED
+        tracker.markLocked()
+        val locked = tracker.buildState(engine.areaStats.value, isScanning = false, nowMs = 5_000L)
+        assertEquals(ScanPhase.LOCKED, locked.phase)
+        assertEquals(1f, locked.progress, 1e-4f)
+    }
+
+    @Test
+    fun chunkRayBvhAndInkWashRevealSweepWorkCorrectly() {
+        val wallData = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(
+                origin = Vec3f(-2f, 0f, -2f),
+                uAxis = Vec3f(4f, 0f, 0f),
+                vAxis = Vec3f(0f, 2.5f, 0f),
+                stepMeters = 0.08f,
+            )
+        }.build("dense_wall", "Dense Wall")
+
+        val engine = VertexPaintEngine(Random(3))
+        val chunk = engine.upsertChunk(wallData)
+        assertTrue("Expected > 2000 triangles for BVH test, got ${chunk.triangleCount}", chunk.triangleCount > 2000)
+
+        // Multi-ray BVH hit accuracy across the wall
+        val testPoints = listOf(Vec3f(-1.5f, 0.5f, -2f), Vec3f(0f, 1.25f, -2f), Vec3f(1.6f, 2.1f, -2f))
+        val origin = Vec3f(0f, 1.2f, 0.5f)
+        for (target in testPoints) {
+            val dir = (target - origin).normalized()
+            val hit = engine.raycast(origin, dir)
+            assertNotNull("Expected BVH ray hit at $target", hit)
+            assertEquals(target.x, hit!!.position.x, 1e-3f)
+            assertEquals(target.y, hit.position.y, 1e-3f)
+            assertEquals(target.z, hit.position.z, 1e-3f)
+        }
+
+        // Ink-wash reveal sweep: at progress=0.0, bottom vertices glow cyan (B >> R); at 1.0, pure white
+        val buf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
+        chunk.setScanRevealProgress(0.05f)
+        chunk.writeColorBytes(buf)
+        val rEarly = buf.get(0).toInt() and 0xFF
+        val bEarly = buf.get(2).toInt() and 0xFF
+        assertTrue("Expected cyan tint at scan sweep frontier (b=$bEarly > r=$rEarly + 50)", bEarly > rEarly + 50)
+
+        buf.clear()
+        chunk.setScanRevealProgress(1.0f)
+        chunk.writeColorBytes(buf)
+        val rFinal = buf.get(0).toInt() and 0xFF
+        val bFinal = buf.get(2).toInt() and 0xFF
+        assertTrue("Expected settled paper white (r=$rFinal, b=$bFinal)", kotlin.math.abs(bFinal - rFinal) <= 10)
+    }
+
+    @Test
+    fun spatialTileSplitterAndGazeScanSimulatorRevealProgressivelyByGaze() {
+        // 4m x 4m room floor -> must split into multiple spatial tiles preserving total triangle count
+        val bigFloor = SubdividedMeshBuilder(SemanticCategory.FLOOR).apply {
+            addSubdividedQuad(
+                origin = Vec3f(-2f, 0f, 2f),
+                uAxis = Vec3f(4f, 0f, 0f),
+                vAxis = Vec3f(0f, 0f, -4f),
+                stepMeters = 0.4f,
+            )
+        }.build("big_floor", "Floor")
+        val tiles = SpatialTileSplitter.splitLargeChunkIfNeeded(bigFloor, tileSizeMeters = 1.45f)
+        assertTrue("Expected >= 4 spatial tiles, got ${tiles.size}", tiles.size >= 4)
+        assertEquals(bigFloor.triangleCount, tiles.sumOf { it.triangleCount })
+
+        // Stage two distinct objects: one in front (-Z), one to the right (+X)
+        val frontWall = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(Vec3f(-0.4f, 0.5f, -2.2f), Vec3f(0.8f, 0f, 0f), Vec3f(0f, 0.8f, 0f), 0.2f)
+        }.build("front_obj", "Front")
+        val rightWall = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(Vec3f(2.2f, 0.5f, -0.4f), Vec3f(0f, 0f, 0.8f), Vec3f(0f, 0.8f, 0f), 0.2f)
+        }.build("right_obj", "Right")
+
+        val sim = GazeScanSimulator(paceIntervalMs = 50L)
+        sim.stageChunk(frontWall)
+        sim.stageChunk(rightWall)
+        assertEquals(2, sim.pendingCount)
+
+        // Looking straight ahead (-Z) reveals ONLY front_obj; right_obj stays staged!
+        val eye = Vec3f(0f, 1.4f, 0f)
+        val frontBatch = sim.pollVisibleTiles(eye, Vec3f(0f, 0f, -1f), nowMs = 1000L, maxPerCall = 4)
+        assertEquals(1, frontBatch.size)
+        assertEquals("front_obj", frontBatch.first().id)
+        assertEquals(1, sim.pendingCount)
+
+        // Turning head right (+X) now reveals right_obj!
+        val rightBatch = sim.pollVisibleTiles(eye, Vec3f(1f, 0f, 0f), nowMs = 1100L, maxPerCall = 4)
+        assertEquals(1, rightBatch.size)
+        assertEquals("right_obj", rightBatch.first().id)
+        assertEquals(0, sim.pendingCount)
     }
 }
