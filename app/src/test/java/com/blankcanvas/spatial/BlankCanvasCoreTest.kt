@@ -23,6 +23,8 @@ import com.blankcanvas.spatial.core.paint.PaintSnapshotCodec
 import com.blankcanvas.spatial.core.paint.PaintableChunk
 import com.blankcanvas.spatial.core.paint.SpatialHashGrid
 import com.blankcanvas.spatial.core.paint.SurfacePaintBuffer
+import com.blankcanvas.spatial.core.paint.SurfaceProbeFn
+import com.blankcanvas.spatial.core.paint.SurfaceProbeHit
 import com.blankcanvas.spatial.core.paint.VertexPaintEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -343,5 +345,79 @@ class BlankCanvasCoreTest {
         val pastelRed = BlankCanvasPalette.customFromHueAndTone(0f, 1.0f)
         assertTrue((darkRed.argb and 0xFF0000) < (vividRed.argb and 0xFF0000))
         assertTrue((pastelRed.argb and 0xFF) > (vividRed.argb and 0xFF))
+    }
+
+    @Test
+    fun surfaceConformingEdgeClampingPreventsOverhangAndWallPenetration() {
+        val engine = VertexPaintEngine(Random(11))
+        // Floating tabletop: x in [0.0, 1.0], z in [-1.0, 0.0], y = 0.8m
+        val table = SubdividedMeshBuilder(SemanticCategory.TABLE).apply {
+            addSubdividedQuad(
+                origin = Vec3f(0f, 0.8f, 0f),
+                uAxis = Vec3f(1f, 0f, 0f),
+                vAxis = Vec3f(0f, 0f, -1f),
+                stepMeters = 0.25f,
+            )
+        }.build("floating_table", "Table")
+        // Perpendicular wall rising at x = 0.0 (concave corner with the tabletop)
+        val wall = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(
+                origin = Vec3f(0f, 0.8f, 0f),
+                uAxis = Vec3f(0f, 0f, -1f),
+                vAxis = Vec3f(0f, 1.0f, 0f),
+                stepMeters = 0.25f,
+            )
+        }.build("corner_wall", "Wall")
+        engine.upsertChunk(table)
+        engine.upsertChunk(wall)
+
+        val probe = SurfaceProbeFn { origin, dir, maxDist ->
+            engine.raycast(origin, dir, maxDistance = maxDist, minDistance = 0.001f)?.let {
+                SurfaceProbeHit(it.position, it.normal)
+            }
+        }
+        val buf = SurfacePaintBuffer(maxTriangles = 512, random = Random(3))
+        val cyan = PaintColor.fromArgb(BlankCanvasPalette.ELECTRIC_CYAN)
+        val eye = Vec3f(0.5f, 1.6f, 0.5f)
+
+        // 1. Stamp a huge 10cm brush only 2cm from the OPEN right table edge (x = 0.98m)
+        val trisEdge = buf.addPrecisionStroke(
+            hitPos = Vec3f(0.98f, 0.8f, -0.5f),
+            rawNormal = Vec3f(0f, 1f, 0f),
+            radiusMeters = 0.10f,
+            color = cyan,
+            owner = PaintOwner.PLAYER,
+            semanticCategory = SemanticCategory.TABLE,
+            viewOrigin = eye,
+            nowMs = 1000L,
+            probe = probe,
+        )
+        // 2-ring curved-surface conforming disc: 10 segments * 3 tris = 30 tris
+        assertEquals(30, trisEdge)
+
+        // Every vertex of that 10cm disc MUST be clamped <= 1.005m (zero 8cm overhang off the edge!)
+        for (v in 0 until trisEdge * 3) {
+            val vx = buf.positions[v * 3]
+            assertTrue("Overhang detected past open table edge x=1.0! Got vx=$vx", vx <= 1.005f)
+        }
+
+        // 2. Stamp a huge 10cm brush only 2cm from the CONCAVE perpendicular wall at x = 0.0m
+        val startTri = buf.activeTriangleCount
+        val trisCorner = buf.addPrecisionStroke(
+            hitPos = Vec3f(0.02f, 0.8f, -0.5f),
+            rawNormal = Vec3f(0f, 1f, 0f),
+            radiusMeters = 0.10f,
+            color = cyan,
+            owner = PaintOwner.PLAYER,
+            semanticCategory = SemanticCategory.TABLE,
+            viewOrigin = eye,
+            nowMs = 2000L,
+            probe = probe,
+        )
+        assertEquals(30, trisCorner)
+        for (v in (startTri * 3) until ((startTri + trisCorner) * 3)) {
+            val vx = buf.positions[v * 3]
+            assertTrue("Stroke penetrated behind concave corner wall x=0.0! Got vx=$vx", vx >= -0.005f)
+        }
     }
 }

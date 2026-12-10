@@ -32,6 +32,17 @@ import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.random.Random
 
+/** Lightweight raycast hit for surface-conforming brush projection and edge clamping. */
+data class SurfaceProbeHit(val position: Vec3f, val normal: Vec3f)
+
+/**
+ * Callback allowing [SurfacePaintBuffer] to project stroke rims onto the room mesh so brush discs,
+ * ribbons, and organic splats wrap around curves/corners and clamp cleanly at open edges (zero overhang).
+ */
+fun interface SurfaceProbeFn {
+    fun raycast(origin: Vec3f, direction: Vec3f, maxDistance: Float): SurfaceProbeHit?
+}
+
 /**
  * Pure Kotlin triangle ring-buffer backing [SurfacePaintCanvas] so ribbon strokes, Splatoon-style
  * organic ink splats, erasing, and deduplicated 3D surface coverage are 100% unit-testable.
@@ -71,6 +82,7 @@ class SurfacePaintBuffer(
 
     // Continuous drag state for smooth ribbon strokes
     private var lastStrokePos: Vec3f? = null
+    private var lastStrokeRawPos: Vec3f? = null
     private var lastStrokeNormal: Vec3f? = null
     private var lastStrokeColorArgb: Int = 0
     private var lastStrokeTimeMs: Long = 0L
@@ -100,6 +112,7 @@ class SurfacePaintBuffer(
         semanticCategory: SemanticCategory,
         viewOrigin: Vec3f,
         nowMs: Long = System.currentTimeMillis(),
+        probe: SurfaceProbeFn? = null,
     ): Int {
         val normal = orientNormalTowardView(hitPos, rawNormal, viewOrigin)
         val offset = nextMicroLayerOffset()
@@ -109,24 +122,26 @@ class SurfacePaintBuffer(
 
         var addedTris = 0
         val prevPos = lastStrokePos
+        val prevRaw = lastStrokeRawPos
         val prevNorm = lastStrokeNormal
         val isContinuation = prevPos != null &&
+            prevRaw != null &&
             prevNorm != null &&
             (nowMs - lastStrokeTimeMs) <= CONTINUOUS_STROKE_GAP_MS &&
             lastStrokeColorArgb == argb &&
             prevNorm.dot(normal) > 0.65f
 
         if (isContinuation) {
-            val delta = liftedPos - prevPos
+            val delta = liftedPos - prevPos!!
             val dist = delta.length()
             val minSegDist = (radiusMeters * 0.28f).coerceIn(0.0010f, 0.004f)
             if (dist in minSegDist..0.32f) {
                 val segDir = delta * (1f / dist)
-                val side = normal.cross(segDir).normalized() * radiusMeters
-                val p0 = prevPos - side
-                val p1 = prevPos + side
-                val p2 = liftedPos + side
-                val p3 = liftedPos - side
+                val sideDir = normal.cross(segDir).normalized()
+                val p0 = projectRimVertex(prevRaw!!, prevNorm!!, sideDir * -1f, radiusMeters, offset, viewOrigin, probe)
+                val p1 = projectRimVertex(prevRaw, prevNorm, sideDir, radiusMeters, offset, viewOrigin, probe)
+                val p2 = projectRimVertex(hitPos, normal, sideDir, radiusMeters, offset, viewOrigin, probe)
+                val p3 = projectRimVertex(hitPos, normal, sideDir * -1f, radiusMeters, offset, viewOrigin, probe)
                 val mid = (prevPos + liftedPos) * 0.5f
                 writeTriangle(p0, p1, p2, color, mid, radiusMeters + dist * 0.5f)
                 writeTriangle(p0, p2, p3, color, mid, radiusMeters + dist * 0.5f)
@@ -134,20 +149,26 @@ class SurfacePaintBuffer(
             }
         }
 
-        // Rounded circular cap at current tip
+        // Surface-conforming circular cap at current tip (clamps flush at table/wall edges)
         addedTris += writeFanDisc(
-            center = liftedPos,
+            rawCenter = hitPos,
+            liftedCenter = liftedPos,
+            normal = normal,
             uAxis = uAxis,
             vAxis = vAxis,
             radius = radiusMeters,
             segments = 10,
             organicWobble = 0f,
+            layerOffset = offset,
+            viewOrigin = viewOrigin,
             color = color,
+            probe = probe,
         )
 
         recordSurfaceCoverage(hitPos, uAxis, vAxis, radiusMeters, owner, semanticCategory.hudGroup)
 
         lastStrokePos = liftedPos
+        lastStrokeRawPos = hitPos
         lastStrokeNormal = normal
         lastStrokeColorArgb = argb
         lastStrokeTimeMs = nowMs
@@ -157,6 +178,8 @@ class SurfacePaintBuffer(
 
     /**
      * Stamps a Splatoon-inspired organic liquid ink blob with wavy edges + tiny satellite droplets.
+     * When [probe] is supplied, both the main splat and satellite drops conform to curves/corners
+     * and never float off open edges.
      */
     fun addOrganicSplat(
         hitPos: Vec3f,
@@ -168,6 +191,7 @@ class SurfacePaintBuffer(
         viewOrigin: Vec3f,
         includeSatelliteDrops: Boolean = true,
         recordCoverage: Boolean = true,
+        probe: SurfaceProbeFn? = null,
     ): Int {
         val normal = orientNormalTowardView(hitPos, rawNormal, viewOrigin)
         val offset = nextMicroLayerOffset()
@@ -175,13 +199,18 @@ class SurfacePaintBuffer(
         val (uAxis, vAxis) = buildTangentBasis(normal)
 
         var addedTris = writeFanDisc(
-            center = liftedPos,
+            rawCenter = hitPos,
+            liftedCenter = liftedPos,
+            normal = normal,
             uAxis = uAxis,
             vAxis = vAxis,
             radius = radiusMeters,
             segments = 14,
             organicWobble = 0.24f,
+            layerOffset = offset,
+            viewOrigin = viewOrigin,
             color = color,
+            probe = probe,
         )
 
         if (includeSatelliteDrops) {
@@ -190,17 +219,33 @@ class SurfacePaintBuffer(
                 val angle = random.nextFloat() * (PI.toFloat() * 2f)
                 val dist = radiusMeters * (1.12f + random.nextFloat() * 0.45f)
                 val dropRadius = radiusMeters * (0.16f + random.nextFloat() * 0.14f)
-                val dropCenter = liftedPos +
-                    uAxis * (cos(angle) * dist) +
-                    vAxis * (sin(angle) * dist)
+                val radialDir = (uAxis * cos(angle) + vAxis * sin(angle)).normalized()
+                val dropRaw: Vec3f
+                val dropNorm: Vec3f
+                if (probe != null) {
+                    val probed = probePointOnSurface(hitPos, normal, radialDir, dist, viewOrigin, probe)
+                        ?: continue // Skip satellite drops that would float past an open edge!
+                    dropRaw = probed.position
+                    dropNorm = probed.normal
+                } else {
+                    dropRaw = hitPos + radialDir * dist
+                    dropNorm = normal
+                }
+                val dropLifted = dropRaw + dropNorm * offset
+                val (du, dv) = buildTangentBasis(dropNorm)
                 addedTris += writeFanDisc(
-                    center = dropCenter,
-                    uAxis = uAxis,
-                    vAxis = vAxis,
+                    rawCenter = dropRaw,
+                    liftedCenter = dropLifted,
+                    normal = dropNorm,
+                    uAxis = du,
+                    vAxis = dv,
                     radius = dropRadius,
                     segments = 7,
                     organicWobble = 0.15f,
+                    layerOffset = offset,
+                    viewOrigin = viewOrigin,
                     color = color,
+                    probe = probe,
                 )
             }
         }
@@ -210,6 +255,7 @@ class SurfacePaintBuffer(
         }
         // Break precision ribbon chain on scatter/bomb splats
         lastStrokePos = null
+        lastStrokeRawPos = null
         isDirty = true
         return addedTris
     }
@@ -264,6 +310,7 @@ class SurfacePaintBuffer(
 
     fun breakStrokeChain() {
         lastStrokePos = null
+        lastStrokeRawPos = null
     }
 
     fun clearAll() {
@@ -277,6 +324,7 @@ class SurfacePaintBuffer(
         layerCounter = 0
         activeTriangleCount = 0
         lastStrokePos = null
+        lastStrokeRawPos = null
         lastStrokeNormal = null
         isDirty = true
     }
@@ -296,13 +344,18 @@ class SurfacePaintBuffer(
     }
 
     private fun writeFanDisc(
-        center: Vec3f,
+        rawCenter: Vec3f,
+        liftedCenter: Vec3f,
+        normal: Vec3f,
         uAxis: Vec3f,
         vAxis: Vec3f,
         radius: Float,
         segments: Int,
         organicWobble: Float,
+        layerOffset: Float,
+        viewOrigin: Vec3f,
         color: PaintColor,
+        probe: SurfaceProbeFn?,
     ): Int {
         val twoPi = (PI * 2.0).toFloat()
         val phase1 = if (organicWobble > 0f) random.nextFloat() * twoPi else 0f
@@ -310,8 +363,10 @@ class SurfacePaintBuffer(
         val lobeFreq1 = if (random.nextBoolean()) 3f else 4f
         val lobeFreq2 = 5f
 
-        var prevRim: Vec3f? = null
-        var firstRim: Vec3f? = null
+        val useInnerRing = probe != null && radius >= 0.028f && segments >= 8
+        val outerRims = ArrayList<Vec3f>(segments)
+        val innerRims = if (useInnerRing) ArrayList<Vec3f>(segments) else null
+
         for (s in 0 until segments) {
             val angle = twoPi * s / segments
             val rScale = if (organicWobble > 0f) {
@@ -321,17 +376,123 @@ class SurfacePaintBuffer(
                 1f
             }
             val r = radius * rScale.coerceAtLeast(0.45f)
-            val rim = center + uAxis * (cos(angle) * r) + vAxis * (sin(angle) * r)
-            if (firstRim == null) firstRim = rim
-            if (prevRim != null) {
-                writeTriangle(center, prevRim, rim, color, center, radius)
+            val radialDir = (uAxis * cos(angle) + vAxis * sin(angle)).normalized()
+            val outer = projectRimVertex(
+                centerRaw = rawCenter,
+                centerNormal = normal,
+                radialDir = radialDir,
+                targetRadius = r,
+                layerOffset = layerOffset,
+                viewOrigin = viewOrigin,
+                probe = probe,
+            )
+            outerRims.add(outer)
+            if (innerRims != null) {
+                val inner = projectRimVertex(
+                    centerRaw = rawCenter,
+                    centerNormal = normal,
+                    radialDir = radialDir,
+                    targetRadius = r * 0.50f,
+                    layerOffset = layerOffset + 0.0005f,
+                    viewOrigin = viewOrigin,
+                    probe = probe,
+                )
+                innerRims.add(inner)
             }
-            prevRim = rim
         }
-        if (prevRim != null && firstRim != null) {
-            writeTriangle(center, prevRim, firstRim, color, center, radius)
+
+        var written = 0
+        if (innerRims != null) {
+            for (s in 0 until segments) {
+                val next = (s + 1) % segments
+                val i0 = innerRims[s]
+                val i1 = innerRims[next]
+                val o0 = outerRims[s]
+                val o1 = outerRims[next]
+                writeTriangle(liftedCenter, i0, i1, color, liftedCenter, radius * 0.5f)
+                writeTriangle(i0, o0, o1, color, liftedCenter, radius)
+                writeTriangle(i0, o1, i1, color, liftedCenter, radius)
+                written += 3
+            }
+        } else {
+            for (s in 0 until segments) {
+                val next = (s + 1) % segments
+                writeTriangle(liftedCenter, outerRims[s], outerRims[next], color, liftedCenter, radius)
+                written++
+            }
         }
-        return segments
+        return written
+    }
+
+    /**
+     * Projects an ideal tangent-plane rim point onto the real 3D room mesh:
+     * 1. Lateral obstacle check prevents penetrating concave corners (e.g. floor meeting a wall).
+     * 2. Short inward surface probe snaps the rim onto flat or curved/convex surfaces.
+     * 3. If the rim overhangs past an open edge into thin air (e.g. table/chair/curtain edge),
+     *    4-step binary search clamps it cleanly right onto the physical edge (zero floating paint!).
+     */
+    private fun projectRimVertex(
+        centerRaw: Vec3f,
+        centerNormal: Vec3f,
+        radialDir: Vec3f,
+        targetRadius: Float,
+        layerOffset: Float,
+        viewOrigin: Vec3f,
+        probe: SurfaceProbeFn?,
+    ): Vec3f {
+        if (probe == null || targetRadius < 0.002f) {
+            return centerRaw + centerNormal * layerOffset + radialDir * targetRadius
+        }
+
+        // 1. Concave corner / perpendicular wall check along the surface tangent
+        val lateralOrigin = centerRaw + centerNormal * (layerOffset + 0.006f)
+        val lateralHit = probe.raycast(lateralOrigin, radialDir, targetRadius)
+        if (lateralHit != null) {
+            val latNorm = orientNormalTowardView(lateralHit.position, lateralHit.normal, viewOrigin)
+            return lateralHit.position + latNorm * layerOffset
+        }
+
+        // 2. Fast path: test full radius on the surface (flat or convex curve)
+        probePointOnSurface(centerRaw, centerNormal, radialDir, targetRadius, viewOrigin, probe)?.let { hit ->
+            return hit.position + hit.normal * layerOffset
+        }
+
+        // 3. Overhang detected! Binary-search 4 steps between center (on surface) and rim (off edge)
+        var lo = 0f
+        var hi = targetRadius
+        var bestPos = centerRaw + centerNormal * layerOffset
+        repeat(EDGE_BINARY_SEARCH_STEPS) {
+            val mid = (lo + hi) * 0.5f
+            val hit = probePointOnSurface(centerRaw, centerNormal, radialDir, mid, viewOrigin, probe)
+            if (hit != null) {
+                bestPos = hit.position + hit.normal * layerOffset
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return bestPos
+    }
+
+    /**
+     * Casts a short inward probe from `centerRaw + radialDir * dist + centerNormal * probeBack`
+     * along `-centerNormal` to verify surface existence without snapping to distant background walls.
+     */
+    private fun probePointOnSurface(
+        centerRaw: Vec3f,
+        centerNormal: Vec3f,
+        radialDir: Vec3f,
+        dist: Float,
+        viewOrigin: Vec3f,
+        probe: SurfaceProbeFn,
+    ): SurfaceProbeHit? {
+        val probeBack = (dist * 0.45f).coerceIn(0.012f, 0.045f)
+        val probeDepth = (dist * 0.65f).coerceIn(0.018f, 0.065f)
+        val origin = centerRaw + radialDir * dist + centerNormal * probeBack
+        val hit = probe.raycast(origin, centerNormal * -1f, probeBack + probeDepth) ?: return null
+        val oriented = orientNormalTowardView(hit.position, hit.normal, viewOrigin)
+        if (oriented.dot(centerNormal) < 0.25f) return null
+        return SurfaceProbeHit(hit.position, oriented)
     }
 
     private fun writeTriangle(
@@ -469,6 +630,7 @@ class SurfacePaintBuffer(
         private const val CONTINUOUS_STROKE_GAP_MS = 180L
         private const val COVERAGE_CELL_SIZE = 0.06f
         private const val COVERAGE_CELL_AREA_SQM = COVERAGE_CELL_SIZE * COVERAGE_CELL_SIZE
+        private const val EDGE_BINARY_SEARCH_STEPS = 4
 
         fun orientNormalTowardView(hitPos: Vec3f, rawNormal: Vec3f, viewOrigin: Vec3f): Vec3f {
             val n = rawNormal.normalized()

@@ -269,7 +269,12 @@ class VertexPaintEngine(
      * Exact Möller–Trumbore raycast against all loaded spatial chunks.
      * Used for continuous aim spraying (emulator + HMD/controller ray) and AI surface projection.
      */
-    fun raycast(origin: Vec3f, direction: Vec3f, maxDistance: Float = 12f): MeshRaycastHit? =
+    fun raycast(
+        origin: Vec3f,
+        direction: Vec3f,
+        maxDistance: Float = 12f,
+        minDistance: Float = 0.05f,
+    ): MeshRaycastHit? =
         synchronized(lock) {
             val dir = direction.normalized()
             var bestDist = maxDistance
@@ -312,7 +317,7 @@ class VertexPaintEngine(
                             val v = f * (dir.x * qx + dir.y * qy + dir.z * qz)
                             if (v >= 0f && u + v <= 1f) {
                                 val dist = f * (e2x * qx + e2y * qy + e2z * qz)
-                                if (dist in 0.05f..bestDist) {
+                                if (dist in minDistance..bestDist) {
                                     bestDist = dist
                                     val hitPos = Vec3f(
                                         origin.x + dir.x * dist,

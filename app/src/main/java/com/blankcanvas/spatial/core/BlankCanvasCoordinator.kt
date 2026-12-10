@@ -35,6 +35,8 @@ import com.blankcanvas.spatial.core.paint.PaintSnapshotStorage
 import com.blankcanvas.spatial.core.paint.PaletteColor
 import com.blankcanvas.spatial.core.paint.SurfacePaintBuffer
 import com.blankcanvas.spatial.core.paint.SurfacePaintCanvas
+import com.blankcanvas.spatial.core.paint.SurfaceProbeFn
+import com.blankcanvas.spatial.core.paint.SurfaceProbeHit
 import com.blankcanvas.spatial.core.paint.TeamColorPreset
 import com.blankcanvas.spatial.core.paint.VertexPaintEngine
 import com.pico.spatial.core.ecs.Entity
@@ -150,6 +152,12 @@ object BlankCanvasCoordinator {
     private var lastTriggerSprayMs: Long = 0L
     private var wasTriggerHeld: Boolean = false
     private val sprayRandom = Random.Default
+
+    private val surfaceProbe = SurfaceProbeFn { origin, dir, maxDist ->
+        paintEngine.raycast(origin, dir, maxDistance = maxDist, minDistance = 0.001f)?.let {
+            SurfaceProbeHit(it.position, it.normal)
+        }
+    }
 
     private val _isAudioMuted = MutableStateFlow(false)
     val isAudioMuted: StateFlow<Boolean> = _isAudioMuted.asStateFlow()
@@ -594,6 +602,7 @@ object BlankCanvasCoordinator {
                     owner = owner,
                     semanticCategory = semanticCategory,
                     viewOrigin = rayOrigin,
+                    probe = surfaceProbe,
                 )
                 splashFx.emitSplash(hitPos, orientedNormal, color, count = 4)
                 soundManager.playAt(SpatialSoundManager.SoundEffect.SPRAY, hitPos, 0.72f)
@@ -608,6 +617,7 @@ object BlankCanvasCoordinator {
                     semanticCategory = semanticCategory,
                     viewOrigin = rayOrigin,
                     includeSatelliteDrops = true,
+                    probe = surfaceProbe,
                 )
                 stampMultiRayCornerWrap(
                     rayOrigin = rayOrigin,
@@ -631,6 +641,7 @@ object BlankCanvasCoordinator {
                     semanticCategory = semanticCategory,
                     viewOrigin = rayOrigin,
                     includeSatelliteDrops = true,
+                    probe = surfaceProbe,
                 )
                 stampMultiRayCornerWrap(
                     rayOrigin = rayOrigin,
@@ -679,6 +690,7 @@ object BlankCanvasCoordinator {
                 semanticCategory = subHit.semanticCategory,
                 viewOrigin = rayOrigin,
                 includeSatelliteDrops = false,
+                probe = surfaceProbe,
             )
         }
     }
@@ -833,6 +845,7 @@ object BlankCanvasCoordinator {
                         viewOrigin = latestEyeOrigin,
                         includeSatelliteDrops = true,
                         recordCoverage = false,
+                        probe = surfaceProbe,
                     )
                     splashFx.emitSplash(splashPos, Vec3f.UP, aiColor, count = 6)
                     soundManager.playAt(SpatialSoundManager.SoundEffect.POP, splashPos, 0.55f)
