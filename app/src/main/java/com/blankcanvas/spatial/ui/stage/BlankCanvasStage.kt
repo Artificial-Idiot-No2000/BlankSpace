@@ -589,6 +589,7 @@ fun BlankCanvasStage() {
             worldRootEntity.addChild(BlankCanvasCoordinator.aiSpiritSystem.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.splashFx.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.scanWaveFx.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.worldAtmosphereFx.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.paintGun.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.spatialPalette3D.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.soundManager.rootEntity)

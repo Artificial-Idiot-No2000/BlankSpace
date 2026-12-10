@@ -1,13 +1,22 @@
 package com.blankcanvas.spatial.core.mesh
 
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
 /**
- * Unified Style Descriptor built on top of BlankCanvas's single internal scanned scene
- * representation ([SpatialMeshChunkData]: positions, normals, extracted [contourEdges],
- * [vertexSemantics], and [sourceGroupId]).
+ * Unified 4-World Spatial Art Direction Engine built on BlankCanvas's single internal scanned scene
+ * representation ([SpatialMeshChunkData]: positions, normals, [contourEdges], [vertexSemantics], [sourceGroupId]).
  *
- * Every visual style — and the dedicated Holographic Scan Veil mode — consumes the EXACT SAME
- * unified geometry and contour edges, guaranteeing that high quality during scanning translates
- * 1:1 into every target creative style without re-scanning or re-meshing.
+ * Every world transforms the SAME scanned room with genuinely distinct:
+ * - Semantic material color-blocking & spatial lighting models
+ * - Procedural world-space surface light/pattern projection (window sunbeams, hull vertical lighting, wood tiles)
+ * - Optional batched 3D architectural geometry overlays (3D LEGO studs, toy brick seams, Sci-Fi bulkhead seams)
+ * - Dedicated 3D ambient atmosphere particles (drifting golden sun-dust, rising cyan holo-motes, pastel toy cubes)
  */
 enum class WorldVisualStyle(
     val id: String,
@@ -16,13 +25,6 @@ enum class WorldVisualStyle(
     val subtitleZh: String,
     val previewAccentArgb: Int,
     val previewBgArgb: Int,
-    // Base unpainted surface RGB [0..1]
-    val surfaceR: Float,
-    val surfaceG: Float,
-    val surfaceB: Float,
-    // Directional plaster/sculptural shading base & contrast amplitude
-    val shadeBase: Float,
-    val shadeContrast: Float,
     // Crisp architectural contour line RGB [0..1]
     val contourR: Float,
     val contourG: Float,
@@ -31,22 +33,21 @@ enum class WorldVisualStyle(
     val silhouetteR: Float,
     val silhouetteG: Float,
     val silhouetteB: Float,
-    // Optional subtle semantic tint modulation on unpainted surfaces (e.g. floor slightly darker)
-    val floorDarkenFactor: Float = 1.0f,
-    val ceilingLightenFactor: Float = 1.0f,
+    // Optional architectural panel/brick seam overlay (null = disabled)
+    val accentGridSpacingMeters: Float = 0f,
+    val accentGridR: Float = 0f,
+    val accentGridG: Float = 0f,
+    val accentGridB: Float = 0f,
+    val accentGridAlpha: Float = 0f,
+    val enableToyStuds: Boolean = false,
 ) {
     PURE_WHITE_INK(
         id = "pure_white_ink",
         nameZh = "纯白墨线",
         shortNameZh = "纯白墨线",
-        subtitleZh = "经典画室白模 · 锐利墨线",
-        previewAccentArgb = 0xFF0F172A.toInt(),
+        subtitleZh = "美术馆纯白石膏 · 锐利墨线",
+        previewAccentArgb = 0xFF00D2FF.toInt(),
         previewBgArgb = 0xFFF8FAFC.toInt(),
-        surfaceR = 0.988f,
-        surfaceG = 0.994f,
-        surfaceB = 1.000f,
-        shadeBase = 0.925f,
-        shadeContrast = 0.075f,
         contourR = 0.06f,
         contourG = 0.08f,
         contourB = 0.12f,
@@ -55,90 +56,232 @@ enum class WorldVisualStyle(
         silhouetteB = 0.11f,
     ),
 
-    ARCHITECT_BLUEPRINT(
-        id = "architect_blueprint",
-        nameZh = "建筑蓝图",
-        shortNameZh = "建筑蓝图",
-        subtitleZh = "普鲁士工程蓝 · 发光制图线",
-        previewAccentArgb = 0xFF67E8F9.toInt(),
-        previewBgArgb = 0xFF0E2952.toInt(),
-        surfaceR = 0.075f,
-        surfaceG = 0.195f,
-        surfaceB = 0.385f,
-        shadeBase = 0.88f,
-        shadeContrast = 0.16f,
-        contourR = 0.74f,
-        contourG = 0.96f,
-        contourB = 1.00f,
-        silhouetteR = 0.45f,
-        silhouetteG = 0.86f,
-        silhouetteB = 1.00f,
-        floorDarkenFactor = 0.86f,
-        ceilingLightenFactor = 1.08f,
+    TOY_BRICK(
+        id = "toy_brick",
+        nameZh = "积木玩具",
+        shortNameZh = "积木玩具",
+        subtitleZh = "乐高分色积木 · 3D凸点与砖缝",
+        previewAccentArgb = 0xFFFB7185.toInt(),
+        previewBgArgb = 0xFFFFF7ED.toInt(),
+        contourR = 0.34f,
+        contourG = 0.24f,
+        contourB = 0.19f,
+        silhouetteR = 0.30f,
+        silhouetteG = 0.20f,
+        silhouetteB = 0.16f,
+        accentGridSpacingMeters = 0.24f,
+        accentGridR = 0.44f,
+        accentGridG = 0.34f,
+        accentGridB = 0.27f,
+        accentGridAlpha = 0.38f,
+        enableToyStuds = true,
     ),
 
-    CYBER_NEON(
-        id = "cyber_neon",
-        nameZh = "赛博暗夜",
-        shortNameZh = "赛博暗夜",
-        subtitleZh = "黑曜暗室 · 电光霓虹轮廓",
-        previewAccentArgb = 0xFF00E5FF.toInt(),
-        previewBgArgb = 0xFF0B1020.toInt(),
-        surfaceR = 0.045f,
-        surfaceG = 0.058f,
-        surfaceB = 0.098f,
-        shadeBase = 0.86f,
-        shadeContrast = 0.22f,
-        contourR = 0.08f,
-        contourG = 0.96f,
-        contourB = 1.00f,
-        silhouetteR = 0.56f,
-        silhouetteG = 0.34f,
-        silhouetteB = 1.00f,
-        floorDarkenFactor = 0.80f,
-        ceilingLightenFactor = 1.06f,
+    GOLDEN_AFTERNOON(
+        id = "golden_afternoon",
+        nameZh = "午后暖阳",
+        shortNameZh = "午后暖阳",
+        subtitleZh = "四点半窗格日光 · 紫蓝冷影浮尘",
+        previewAccentArgb = 0xFFF59E0B.toInt(),
+        previewBgArgb = 0xFFFFF4DC.toInt(),
+        contourR = 0.29f,
+        contourG = 0.20f,
+        contourB = 0.15f,
+        silhouetteR = 0.25f,
+        silhouetteG = 0.17f,
+        silhouetteB = 0.14f,
     ),
 
-    WARM_CLAY_SKETCH(
-        id = "warm_clay_sketch",
-        nameZh = "暖陶素描",
-        shortNameZh = "暖陶素描",
-        subtitleZh = "羊皮纸暖陶 · 炭笔手绘感",
-        previewAccentArgb = 0xFF92400E.toInt(),
-        previewBgArgb = 0xFFF2E6D4.toInt(),
-        surfaceR = 0.945f,
-        surfaceG = 0.892f,
-        surfaceB = 0.808f,
-        shadeBase = 0.905f,
-        shadeContrast = 0.105f,
-        contourR = 0.23f,
-        contourG = 0.15f,
-        contourB = 0.10f,
-        silhouetteR = 0.20f,
-        silhouetteG = 0.12f,
-        silhouetteB = 0.08f,
-        floorDarkenFactor = 0.94f,
-        ceilingLightenFactor = 1.03f,
+    SCIFI_DECK(
+        id = "scifi_deck",
+        nameZh = "星际科幻",
+        shortNameZh = "星际科幻",
+        subtitleZh = "航天钛银舱壁 · 装甲缝线全息舱",
+        previewAccentArgb = 0xFF38BDF8.toInt(),
+        previewBgArgb = 0xFF141E30.toInt(),
+        contourR = 0.28f,
+        contourG = 0.90f,
+        contourB = 1.00f,
+        silhouetteR = 0.16f,
+        silhouetteG = 0.72f,
+        silhouetteB = 0.98f,
+        accentGridSpacingMeters = 0.85f,
+        accentGridR = 0.20f,
+        accentGridG = 0.84f,
+        accentGridB = 1.00f,
+        accentGridAlpha = 0.40f,
     );
 
-    /** Computes stylized unpainted surface RGB bytes `[0..255]` for a vertex normal & semantic category. */
+    /**
+     * Computes world-space stylized unpainted vertex RGB bytes `[0..255]` using full 3D position,
+     * surface normal, semantic category, and discrete object group hash.
+     */
     fun shadeUnpaintedVertex(
+        px: Float,
+        py: Float,
+        pz: Float,
+        nx: Float,
+        ny: Float,
+        nz: Float,
+        category: SemanticCategory,
+        groupHash: Int = 0,
+    ): Triple<Int, Int, Int> = when (this) {
+        PURE_WHITE_INK -> shadePureWhiteInk(nx, ny, nz)
+        TOY_BRICK -> shadeToyBrick(px, py, pz, nx, ny, nz, category, groupHash)
+        GOLDEN_AFTERNOON -> shadeGoldenAfternoon(px, py, pz, nx, ny, nz, category)
+        SCIFI_DECK -> shadeSciFiDeck(px, py, pz, nx, ny, nz, category, groupHash)
+    }
+
+    /** Returns a matching base RGB `[0..1]` for 3D LEGO studs placed on a surface of this category/group. */
+    fun toyStudColorFor(category: SemanticCategory, groupHash: Int): Triple<Float, Float, Float> =
+        pickToyMaterialColor(category, groupHash)
+
+    private fun shadePureWhiteInk(nx: Float, ny: Float, nz: Float): Triple<Int, Int, Int> {
+        val ndotl = (nx * 0.35f + ny * 0.85f + nz * 0.40f).coerceIn(-1f, 1f)
+        val shade = 0.925f + ndotl * 0.075f
+        return toRgbBytes(0.988f * shade, 0.994f * shade, 1.000f * shade)
+    }
+
+    /**
+     * Toy Brick / LEGO Studio shading:
+     * - Cheerful Scandinavian pastel-matte color-blocking per semantic category & furniture group
+     * - Subtle modular brick-tile luminance modulation on floors/walls
+     * - Molded ABS plastic studio key light + soft glossy specular highlight
+     */
+    private fun shadeToyBrick(
+        px: Float,
+        py: Float,
+        pz: Float,
+        nx: Float,
+        ny: Float,
+        nz: Float,
+        category: SemanticCategory,
+        groupHash: Int,
+    ): Triple<Int, Int, Int> {
+        val (baseR, baseG, baseB) = pickToyMaterialColor(category, groupHash)
+        // Bright playful top-left studio toy-box lighting + subtle plastic highlight
+        val key = (nx * -0.32f + ny * 0.86f + nz * 0.38f).coerceIn(-1f, 1f)
+        val diffuse = 0.82f + key * 0.16f
+        val plasticSheen = key.coerceAtLeast(0f).pow(6f) * 0.11f
+
+        // Subtle checkerboard wooden-block modulation on floors so large rooms read as modular tiles
+        val tileMod = if (category == SemanticCategory.FLOOR) {
+            val tx = floor(px / 0.48f).toInt()
+            val tz = floor(pz / 0.48f).toInt()
+            if (((tx + tz) and 1) == 0) 1.02f else 0.95f
+        } else {
+            1.0f
+        }
+
+        val r = (baseR * diffuse * tileMod + plasticSheen).coerceIn(0f, 1f)
+        val g = (baseG * diffuse * tileMod + plasticSheen).coerceIn(0f, 1f)
+        val b = (baseB * diffuse * tileMod + plasticSheen).coerceIn(0f, 1f)
+        return toRgbBytes(r, g, b)
+    }
+
+    /**
+     * Golden Afternoon (4:30 PM Ghibli / Makoto Shinkai) shading:
+     * - Warm directional golden sunlight vs dreamy cool lavender-periwinkle sky shadow bounce
+     * - Projected diagonal sunlit window-pane light dapples across floors, beds, and walls!
+     */
+    private fun shadeGoldenAfternoon(
+        px: Float,
+        py: Float,
+        pz: Float,
         nx: Float,
         ny: Float,
         nz: Float,
         category: SemanticCategory,
     ): Triple<Int, Int, Int> {
-        val ndotl = (nx * 0.35f + ny * 0.85f + nz * 0.40f).coerceIn(-1f, 1f)
-        val semFactor = when (category) {
-            SemanticCategory.FLOOR -> floorDarkenFactor
-            SemanticCategory.CEILING -> ceilingLightenFactor
-            else -> 1.0f
+        // 4:30 PM Golden Hour Sun streaming diagonally across the room
+        val sunX = 0.66f; val sunY = 0.50f; val sunZ = -0.56f
+        val ndotsun = (nx * sunX + ny * sunY + nz * sunZ)
+        val sunFactor = ((ndotsun + 0.30f) / 1.30f).coerceIn(0f, 1f)
+
+        // Crisp Makoto Shinkai / Ghibli diagonal sunlit window-pane light bands across walls, bench & floor
+        val beamU = px * 0.72f + pz * 0.69f - py * 0.55f
+        val beamV = py * 0.85f + (px * 0.35f - pz * 0.40f) * 0.50f
+        val stripeWave = 0.5f + 0.5f * cos(beamU * (2.0 * PI / 0.68).toFloat())
+        val mullionWave = 0.5f + 0.5f * cos(beamV * (2.0 * PI / 1.05).toFloat())
+        val windowPatch = smoothStep(0.42f, 0.72f, stripeWave) * smoothStep(0.18f, 0.46f, mullionWave)
+        val directSunBeam = (sunFactor * 0.42f + windowPatch * (0.35f + sunFactor * 0.65f)).coerceIn(0f, 1f)
+
+        // Rich warm-home semantic base albedo (sun-baked plaster, terracotta-oak floor, warm linen)
+        val (albedoR, albedoG, albedoB) = when (category) {
+            SemanticCategory.FLOOR -> Triple(0.88f, 0.68f, 0.46f) // Sun-warmed honey-terracotta wood
+            SemanticCategory.CEILING -> Triple(0.95f, 0.89f, 0.78f) // Warm golden-bounced ceiling
+            SemanticCategory.WALL -> Triple(0.96f, 0.88f, 0.74f) // Sunlit Mediterranean cream wall
+            else -> Triple(0.95f, 0.83f, 0.67f) // Warm apricot-linen furniture
         }
-        val shade = (shadeBase + ndotl * shadeContrast) * semFactor
-        val r = (surfaceR * shade * 255f).toInt().coerceIn(0, 255)
-        val g = (surfaceG * shade * 255f).toInt().coerceIn(0, 255)
-        val b = (surfaceB * shade * 255f).toInt().coerceIn(0, 255)
-        return Triple(r, g, b)
+
+        // Dramatic Ghibli warm-vs-cool contrast: dreamy lavender-periwinkle sky shadow vs honey-amber sunlight
+        val shadowR = 0.60f; val shadowG = 0.64f; val shadowB = 0.82f
+        val litR = 1.08f; val litG = 0.91f; val litB = 0.64f
+
+        val lightR = shadowR + (litR - shadowR) * directSunBeam
+        val lightG = shadowG + (litG - shadowG) * directSunBeam
+        val lightB = shadowB + (litB - shadowB) * directSunBeam
+
+        // Radiant golden-hour bloom inside bright diagonal window-beam pools
+        val bloom = windowPatch * (0.20f + sunFactor * 0.14f)
+        val r = (albedoR * lightR + bloom * 1.00f).coerceIn(0f, 1f)
+        val g = (albedoG * lightG + bloom * 0.78f).coerceIn(0f, 1f)
+        val b = (albedoB * lightB + bloom * 0.30f).coerceIn(0f, 1f)
+        return toRgbBytes(r, g, b)
+    }
+
+    /**
+     * Sci-Fi Aerospace Observation Deck shading:
+     * - Multi-zone titanium-ceramic hull architecture (gunmetal armored deck, satin titanium walls
+     *   with cool overhead cabin strip-light gradient, bright skylight ceiling, brushed silver-cyan furniture)
+     * - Crisp metallic top-light & Fresnel-style specular rim so furniture reads as machined hardware!
+     */
+    private fun shadeSciFiDeck(
+        px: Float,
+        py: Float,
+        pz: Float,
+        nx: Float,
+        ny: Float,
+        nz: Float,
+        category: SemanticCategory,
+        groupHash: Int,
+    ): Triple<Int, Int, Int> {
+        val heightFactor = ((py - 0.15f) / 2.6f).coerceIn(0f, 1f)
+        val topLight = (nx * 0.22f + ny * 0.90f + nz * 0.36f).coerceIn(-1f, 1f)
+        val metalSpec = topLight.coerceAtLeast(0f).pow(4f) * 0.26f
+        val rimGlow = (1f - abs(ny)).pow(2f) * 0.10f
+
+        val (baseR, baseG, baseB) = when (category) {
+            SemanticCategory.FLOOR -> {
+                // Armored gunmetal titanium deck with subtle recessed deck bay tiles
+                val bay = ((floor(px / 0.85f).toInt() + floor(pz / 0.85f).toInt()) and 1)
+                if (bay == 0) Triple(0.09f, 0.13f, 0.21f) else Triple(0.115f, 0.165f, 0.255f)
+            }
+            SemanticCategory.CEILING -> {
+                // Luminous frosted aerospace skylight ceiling panels
+                val panel = 0.86f + 0.14f * cos(px * 3.2f) * cos(pz * 3.2f)
+                Triple(0.36f * panel, 0.50f * panel, 0.66f * panel)
+            }
+            SemanticCategory.WALL -> {
+                // Satin ceramic-titanium bulkhead brightening gently toward ceiling light-strips
+                val strip = 0.72f + heightFactor * 0.42f
+                Triple(0.15f * strip, 0.21f * strip, 0.31f * strip)
+            }
+            else -> {
+                // Machined brushed aerospace alloy furniture modules (distinct silver-slate & cool indigo accents)
+                if ((groupHash and 1) == 0) {
+                    Triple(0.46f, 0.56f, 0.69f) // Brushed satin titanium-silver
+                } else {
+                    Triple(0.28f, 0.42f, 0.58f) // Anodized aerospace slate-blue
+                }
+            }
+        }
+
+        val diffuse = 0.76f + topLight * 0.24f
+        val r = (baseR * diffuse + metalSpec * 0.65f + rimGlow * 0.12f).coerceIn(0f, 1f)
+        val g = (baseG * diffuse + metalSpec * 0.94f + rimGlow * 0.78f).coerceIn(0f, 1f)
+        val b = (baseB * diffuse + metalSpec * 1.00f + rimGlow * 1.00f).coerceIn(0f, 1f)
+        return toRgbBytes(r, g, b)
     }
 
     companion object {
@@ -146,8 +289,7 @@ enum class WorldVisualStyle(
          * Dedicated Holo-LiDAR Architectural Scan specification used during active room scanning:
          * - Crystalline translucent sapphire-cyan glass veil (34% opacity) contrasts unmistakably
          *   against warm real-world passthrough while keeping furniture & obstacles crystal clear.
-         * - Luminous electric-cyan architectural contours + 0.5m orthogonal architectural laser grid
-         *   (reusing the EXACT same unified geometry & `contourEdges` as all 4 target styles!).
+         * - Luminous electric-cyan architectural contours + 0.5m orthogonal architectural laser grid.
          */
         const val SCAN_VEIL_ALPHA = 0.34f
         const val SCAN_VEIL_R = 0.14f
@@ -160,6 +302,40 @@ enum class WorldVisualStyle(
         const val SCAN_GRID_G = 0.92f
         const val SCAN_GRID_B = 1.00f
         const val SCAN_GRID_ALPHA = 0.72f
+
+        // Curated Scandinavian LEGO / Designer Toy pastel-matte furniture block colors
+        private val TOY_FURNITURE_PALETTE = arrayOf(
+            Triple(0.56f, 0.84f, 0.98f), // Sky Brick Blue
+            Triple(0.99f, 0.66f, 0.71f), // Coral Toy Pink
+            Triple(0.54f, 0.90f, 0.75f), // Mint Matcha Green
+            Triple(0.99f, 0.86f, 0.44f), // Buttercup LEGO Yellow
+            Triple(0.79f, 0.72f, 0.98f), // Soft Lavender Block
+            Triple(0.99f, 0.76f, 0.52f), // Peach Tangerine Block
+        )
+
+        fun pickToyMaterialColor(category: SemanticCategory, groupHash: Int): Triple<Float, Float, Float> =
+            when (category) {
+                SemanticCategory.WALL -> Triple(0.99f, 0.97f, 0.92f) // Warm creamy LEGO brick wall
+                SemanticCategory.CEILING -> Triple(0.99f, 0.99f, 1.00f) // Bright milk-white cloud ceiling
+                SemanticCategory.FLOOR -> Triple(0.95f, 0.86f, 0.69f) // Honey-birch wooden playroom floor
+                SemanticCategory.TABLE -> Triple(0.99f, 0.85f, 0.45f) // Buttercup yellow desk block
+                SemanticCategory.SOFA -> Triple(0.56f, 0.84f, 0.98f) // Sky blue sofa block
+                SemanticCategory.CHAIR -> Triple(0.99f, 0.66f, 0.71f) // Coral pink chair block
+                SemanticCategory.CABINET -> Triple(0.54f, 0.90f, 0.75f) // Mint cabinet block
+                SemanticCategory.LAMP -> Triple(0.99f, 0.76f, 0.52f) // Peach lamp block
+                else -> TOY_FURNITURE_PALETTE[(groupHash and 0x7FFFFFFF) % TOY_FURNITURE_PALETTE.size]
+            }
+
+        private fun smoothStep(edge0: Float, edge1: Float, x: Float): Float {
+            val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+
+        private fun toRgbBytes(r: Float, g: Float, b: Float): Triple<Int, Int, Int> = Triple(
+            (r * 255f).toInt().coerceIn(0, 255),
+            (g * 255f).toInt().coerceIn(0, 255),
+            (b * 255f).toInt().coerceIn(0, 255),
+        )
 
         fun fromId(id: String?): WorldVisualStyle =
             entries.firstOrNull { it.id == id } ?: PURE_WHITE_INK

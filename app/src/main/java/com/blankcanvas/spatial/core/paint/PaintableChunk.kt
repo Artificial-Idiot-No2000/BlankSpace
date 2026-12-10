@@ -341,10 +341,14 @@ class PaintableChunk(
         val minY = boundsMin.y
         val invHeight = 1f / (boundsMax.y - minY).coerceAtLeast(0.15f)
 
+        val groupHash = (data.sourceGroupId.hashCode() * 31) xor id.hashCode()
         for (v in 0 until vertexCount) {
             val cBase = v * 4
             if (owners[v] == PaintOwner.UNPAINTED && v * 3 + 2 < normals.size) {
                 val nBase = v * 3
+                val px = positions[nBase]
+                val py = positions[nBase + 1]
+                val pz = positions[nBase + 2]
                 val nx = normals[nBase]
                 val ny = normals[nBase + 1]
                 val nz = normals[nBase + 2]
@@ -361,7 +365,7 @@ class PaintableChunk(
                     bf = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.SCAN_VEIL_B * sheen * 255f
                 } else {
                     val cat = if (v < semantics.size) semantics[v] else primaryCategory
-                    val (sr, sg, sb) = style.shadeUnpaintedVertex(nx, ny, nz, cat)
+                    val (sr, sg, sb) = style.shadeUnpaintedVertex(px, py, pz, nx, ny, nz, cat, groupHash)
                     rf = sr.toFloat()
                     gf = sg.toFloat()
                     bf = sb.toFloat()

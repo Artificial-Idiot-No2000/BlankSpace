@@ -82,7 +82,12 @@ class WhiteOutlineRenderer {
         val silhouetteMesh: MeshResource?,
         val collisionMesh: MeshResource?,
         val chunks: List<PaintableChunk>,
+        val bounds: BoundingBox,
         var silhouetteAttached: Boolean = true,
+        var styleAccentEntity: ModelEntity? = null,
+        var styleAccentMesh: MeshResource? = null,
+        var toyStudsEntity: ModelEntity? = null,
+        var toyStudsMesh: MeshResource? = null,
     )
 
     private val renderedChunks = LinkedHashMap<String, RenderedChunk>()
@@ -93,6 +98,8 @@ class WhiteOutlineRenderer {
     private var sharedOutlineMaterial: UnlitMaterial? = null
     private var sharedSilhouetteMaterial: UnlitMaterial? = null
     private var sharedScanGridMaterial: UnlitMaterial? = null
+    private var sharedStyleAccentMaterial: UnlitMaterial? = null
+    private var sharedToyStudsMaterial: UnlitMaterial? = null
     private var currentOpacityMode: CanvasOpacityMode = CanvasOpacityMode.IMMERSIVE
     private var currentWorldStyle: WorldVisualStyle = WorldVisualStyle.PURE_WHITE_INK
     private var scanningPreviewActive: Boolean = false
@@ -109,6 +116,7 @@ class WhiteOutlineRenderer {
         applyActiveStyleToLineAndSilhouetteMaterials()
         chunks.forEach { it.markDirty() }
         syncDirtyChunks(chunks)
+        rebuildStyleOverlaysForBakedBatch()
     }
 
     /**
@@ -874,8 +882,10 @@ class WhiteOutlineRenderer {
                 silhouetteMesh = silhouetteMesh,
                 collisionMesh = collisionMesh,
                 chunks = valid,
+                bounds = bounds,
                 silhouetteAttached = silhouetteEntity != null && silOpaqueNow,
             )
+            rebuildStyleOverlaysForBakedBatch()
             Log.i(
                 TAG,
                 "Baked ${valid.size} chunks into 3-Draw-Call room batch (verts=$totalFillVerts, outlineIdx=$totalOutlineIndices, silVerts=$totalSilVerts)",
@@ -938,7 +948,254 @@ class WhiteOutlineRenderer {
         runCatching { batch.fillMesh.close() }
         runCatching { batch.outlineMesh?.close() }
         runCatching { batch.silhouetteMesh?.close() }
+        runCatching { batch.styleAccentMesh?.close() }
+        runCatching { batch.toyStudsMesh?.close() }
         runCatching { batch.collisionMesh?.close() }
+    }
+
+    /**
+     * Rebuilds single-Draw-Call style-specific 3D architectural overlays on the locked room batch:
+     * - [WorldVisualStyle.TOY_BRICK]: 3D raised LEGO cylindrical studs on horizontal furniture + 0.24m brick seams
+     * - [WorldVisualStyle.SCIFI_DECK]: wide 0.85m aerospace bulkhead panel seams
+     * - [WorldVisualStyle.PURE_WHITE_INK] / [WorldVisualStyle.GOLDEN_AFTERNOON]: clean zero overlay
+     */
+    private fun rebuildStyleOverlaysForBakedBatch() {
+        val batch = bakedBatch ?: return
+        batch.styleAccentEntity?.let { ent ->
+            runCatching { batch.containerEntity.removeChild(ent); ent.destroy() }
+        }
+        batch.styleAccentEntity = null
+        batch.styleAccentMesh?.let { runCatching { it.close() } }
+        batch.styleAccentMesh = null
+
+        batch.toyStudsEntity?.let { ent ->
+            runCatching { batch.containerEntity.removeChild(ent); ent.destroy() }
+        }
+        batch.toyStudsEntity = null
+        batch.toyStudsMesh?.let { runCatching { it.close() } }
+        batch.toyStudsMesh = null
+
+        val style = currentWorldStyle
+        if (scanningPreviewActive) return
+
+        // 1. Optional style architectural panel / brick seam lines (1 Draw Call)
+        if (style.accentGridSpacingMeters > 0.05f && style.accentGridAlpha > 0.01f) {
+            runCatching {
+                val accentMesh = buildMergedStyleAccentLinesMesh(
+                    chunks = batch.chunks,
+                    bounds = batch.bounds,
+                    spacingMeters = style.accentGridSpacingMeters,
+                )
+                if (accentMesh != null) {
+                    val mat = getOrCreateStyleAccentMaterial().apply {
+                        setBaseColor(Color4(style.accentGridR, style.accentGridG, style.accentGridB, style.accentGridAlpha))
+                        setOpacity(style.accentGridAlpha)
+                    }
+                    val ent = ModelEntity(accentMesh, mat).apply { setName("BakedStyleAccentLines") }
+                    batch.containerEntity.addChild(ent)
+                    batch.styleAccentMesh = accentMesh
+                    batch.styleAccentEntity = ent
+                }
+            }.onFailure { Log.w(TAG, "Failed to build style accent lines: ${it.message}") }
+        }
+
+        // 2. Optional 3D raised LEGO cylindrical studs for Toy Brick Studio (1 Draw Call!)
+        if (style.enableToyStuds) {
+            runCatching {
+                val studsMesh = buildToyBrickStudsMesh(batch.chunks, batch.bounds, style)
+                if (studsMesh != null) {
+                    val mat = getOrCreateToyStudsMaterial()
+                    val ent = ModelEntity(studsMesh, mat).apply { setName("BakedToyBrickStuds") }
+                    batch.containerEntity.addChild(ent)
+                    batch.toyStudsMesh = studsMesh
+                    batch.toyStudsEntity = ent
+                }
+            }.onFailure { Log.w(TAG, "Failed to build 3D Toy Brick studs: ${it.message}") }
+        }
+    }
+
+    private fun getOrCreateStyleAccentMaterial(): UnlitMaterial {
+        val existing = sharedStyleAccentMaterial
+        if (existing != null) return existing
+        return UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(0.3f, 0.85f, 1.0f, 0.4f))
+            setOpacity(0.4f)
+            setPolygonFillMode(PolygonFillMode.LINE)
+            setCullingMode(MaterialCullingMode.NONE)
+            setApplyToneMapping(false)
+            setDepthWrite(false)
+            toGlobal()
+        }.also { sharedStyleAccentMaterial = it }
+    }
+
+    private fun getOrCreateToyStudsMaterial(): UnlitMaterial {
+        val existing = sharedToyStudsMaterial
+        if (existing != null) return existing
+        return UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4.WHITE)
+            setPolygonFillMode(PolygonFillMode.FILL)
+            setCullingMode(MaterialCullingMode.BACK)
+            setApplyToneMapping(false)
+            toGlobal()
+        }.also { sharedToyStudsMaterial = it }
+    }
+
+    private fun buildMergedStyleAccentLinesMesh(
+        chunks: List<PaintableChunk>,
+        bounds: BoundingBox,
+        spacingMeters: Float,
+    ): MeshResource? {
+        val perChunkCap = (2200 / chunks.size.coerceAtLeast(1)).coerceIn(24, 180)
+        val collected = ArrayList<FloatArray>(chunks.size)
+        var totalFloats = 0
+        for (c in chunks) {
+            val segs = extractOrthogonalScanGridLines(c.data, spacingMeters = spacingMeters, maxSegments = perChunkCap)
+            if (segs.size >= 6) {
+                collected.add(segs)
+                totalFloats += segs.size
+            }
+        }
+        val vertCount = totalFloats / 3
+        if (vertCount < 2) return null
+
+        val desc = RawMeshDescriptorBuilder().use { b ->
+            b
+                .streamLayout(RawMeshStreamLayout(0, 0, 16))
+                .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.POSITION, MeshVertexAttributeType.FLOAT3, false, 0, 0))
+                .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.COLOR, MeshVertexAttributeType.UBYTE4, true, 12, 0))
+                .vertexCount(vertCount)
+                .indexCount(vertCount)
+                .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                .isDynamic(false)
+                .boundingBox(bounds)
+                .addSubMesh(0, vertCount, 0, "style_accent_sub", PrimitiveType.LINES)
+                .build()
+        }
+        val raw = RawMesh.create(desc)
+        raw.populateVertexBuffer(0) { buffer ->
+            buffer.order(ByteOrder.nativeOrder())
+            for (segs in collected) {
+                var i = 0
+                while (i + 2 < segs.size) {
+                    buffer.putFloat(segs[i])
+                    buffer.putFloat(segs[i + 1])
+                    buffer.putFloat(segs[i + 2])
+                    buffer.putInt(-1)
+                    i += 3
+                }
+            }
+            true
+        }
+        raw.populateIndicesBuffer { buffer ->
+            buffer.order(ByteOrder.nativeOrder())
+            for (v in 0 until vertCount) buffer.putInt(v)
+            true
+        }
+        return MeshResource.createWithRawMesh(raw, "baked_style_accent_lines")
+    }
+
+    /**
+     * Stamps hundreds of studio-shaded 3D raised LEGO cylindrical studs onto scanned horizontal
+     * furniture tops (tabletops, window seats, bed platforms, stools, shelves) in ONE Draw Call!
+     */
+    private fun buildToyBrickStudsMesh(
+        chunks: List<PaintableChunk>,
+        bounds: BoundingBox,
+        style: WorldVisualStyle,
+    ): MeshResource? {
+        val placements = collectToyStudPlacements(chunks, style)
+        if (placements.isEmpty()) return null
+
+        val sides = 8
+        // Per stud: 1 top center + 8 top rim + 8 side-top + 8 side-bot = 25 verts; 8 top tris + 16 side tris = 24 tris (72 indices)
+        val vertsPerStud = 1 + sides * 3
+        val idxPerStud = sides * 9
+        val totalVerts = placements.size * vertsPerStud
+        val totalIndices = placements.size * idxPerStud
+
+        val desc = RawMeshDescriptorBuilder().use { b ->
+            b
+                .streamLayout(RawMeshStreamLayout(0, 0, 16))
+                .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.POSITION, MeshVertexAttributeType.FLOAT3, false, 0, 0))
+                .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.COLOR, MeshVertexAttributeType.UBYTE4, true, 12, 0))
+                .vertexCount(totalVerts)
+                .indexCount(totalIndices)
+                .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                .isDynamic(false)
+                .boundingBox(bounds)
+                .addSubMesh(0, totalIndices, 0, "toy_studs_sub", PrimitiveType.TRIANGLES)
+                .build()
+        }
+
+        val cosT = FloatArray(sides) { i -> kotlin.math.cos(2.0 * kotlin.math.PI * i / sides).toFloat() }
+        val sinT = FloatArray(sides) { i -> kotlin.math.sin(2.0 * kotlin.math.PI * i / sides).toFloat() }
+        val studR = 0.025f
+        val studH = 0.016f
+
+        val raw = RawMesh.create(desc)
+        raw.populateVertexBuffer(0) { buffer ->
+            buffer.order(ByteOrder.nativeOrder())
+            for (p in placements) {
+                // Bright glossy top cap
+                val topR = ((p.r * 1.06f).coerceIn(0f, 1f) * 255f).toInt().toByte()
+                val topG = ((p.g * 1.06f).coerceIn(0f, 1f) * 255f).toInt().toByte()
+                val topB = ((p.b * 1.06f).coerceIn(0f, 1f) * 255f).toInt().toByte()
+                buffer.putFloat(p.x); buffer.putFloat(p.y + studH); buffer.putFloat(p.z)
+                buffer.put(topR); buffer.put(topG); buffer.put(topB); buffer.put(255.toByte())
+
+                for (s in 0 until sides) {
+                    buffer.putFloat(p.x + cosT[s] * studR)
+                    buffer.putFloat(p.y + studH)
+                    buffer.putFloat(p.z + sinT[s] * studR)
+                    buffer.put(topR); buffer.put(topG); buffer.put(topB); buffer.put(255.toByte())
+                }
+                // Shaded cylindrical sides for crisp 3D toy stud depth
+                for (s in 0 until sides) {
+                    val sideLight = (0.70f + 0.24f * (cosT[s] * -0.4f + sinT[s] * 0.6f)).coerceIn(0.55f, 1f)
+                    val sr = ((p.r * sideLight).coerceIn(0f, 1f) * 255f).toInt().toByte()
+                    val sg = ((p.g * sideLight).coerceIn(0f, 1f) * 255f).toInt().toByte()
+                    val sb = ((p.b * sideLight).coerceIn(0f, 1f) * 255f).toInt().toByte()
+
+                    buffer.putFloat(p.x + cosT[s] * studR)
+                    buffer.putFloat(p.y + studH)
+                    buffer.putFloat(p.z + sinT[s] * studR)
+                    buffer.put(sr); buffer.put(sg); buffer.put(sb); buffer.put(255.toByte())
+
+                    buffer.putFloat(p.x + cosT[s] * studR)
+                    buffer.putFloat(p.y - 0.002f)
+                    buffer.putFloat(p.z + sinT[s] * studR)
+                    buffer.put((sr.toInt() and 0xFF).let { (it * 0.85f).toInt().toByte() })
+                    buffer.put((sg.toInt() and 0xFF).let { (it * 0.85f).toInt().toByte() })
+                    buffer.put((sb.toInt() and 0xFF).let { (it * 0.85f).toInt().toByte() })
+                    buffer.put(255.toByte())
+                }
+            }
+            true
+        }
+        raw.populateIndicesBuffer { buffer ->
+            buffer.order(ByteOrder.nativeOrder())
+            for (idx in placements.indices) {
+                val base = idx * vertsPerStud
+                val rimBase = base + 1
+                val sideBase = base + 1 + sides
+                for (s in 0 until sides) {
+                    val next = (s + 1) % sides
+                    // Top cap fan (CCW looking from +Y)
+                    buffer.putInt(base)
+                    buffer.putInt(rimBase + next)
+                    buffer.putInt(rimBase + s)
+                    // Side wall quad
+                    val st0 = sideBase + s * 2
+                    val sb0 = st0 + 1
+                    val st1 = sideBase + next * 2
+                    val sb1 = st1 + 1
+                    buffer.putInt(st0); buffer.putInt(st1); buffer.putInt(sb0)
+                    buffer.putInt(st1); buffer.putInt(sb1); buffer.putInt(sb0)
+                }
+            }
+            true
+        }
+        return MeshResource.createWithRawMesh(raw, "baked_toy_brick_studs")
     }
 
     fun removeChunk(chunkId: String) {
@@ -965,6 +1222,8 @@ class WhiteOutlineRenderer {
         sharedOutlineMaterial = null
         sharedSilhouetteMaterial = null
         sharedScanGridMaterial = null
+        sharedStyleAccentMaterial = null
+        sharedToyStudsMaterial = null
     }
 
     private fun buildDynamicFillMesh(chunk: PaintableChunk): MeshResource {
@@ -1361,6 +1620,77 @@ class WhiteOutlineRenderer {
         const val COLLISION_GROUP_CANVAS: UInt = 2u
         const val COLLISION_GROUP_SPIRIT: UInt = 4u
         const val COLLISION_GROUP_RAY: UInt = 8u
+
+        data class ToyStudPlacement(
+            val x: Float,
+            val y: Float,
+            val z: Float,
+            val r: Float,
+            val g: Float,
+            val b: Float,
+        )
+
+        /**
+         * Pure-Kotlin placement extractor finding upward-facing horizontal furniture tops (`0.18m..1.55m`)
+         * snapped onto a clean `0.14m` LEGO stud grid (deduplicated & capped at `maxStuds`).
+         */
+        fun collectToyStudPlacements(
+            chunks: List<PaintableChunk>,
+            style: WorldVisualStyle = WorldVisualStyle.TOY_BRICK,
+            spacingMeters: Float = 0.14f,
+            maxStuds: Int = 680,
+        ): List<ToyStudPlacement> {
+            val result = ArrayList<ToyStudPlacement>(256)
+            val occupied = HashSet<Long>(512)
+            for (chunk in chunks) {
+                if (result.size >= maxStuds) break
+                val data = chunk.data
+                val pos = data.positions
+                val idx = data.indices
+                val sem = data.vertexSemantics
+                val groupHash = (data.sourceGroupId.hashCode() * 31) xor chunk.id.hashCode()
+                val triCount = idx.size / 3
+                var t = 0
+                while (t < triCount && result.size < maxStuds) {
+                    val base = t * 3
+                    val v0 = idx[base]; val v1 = idx[base + 1]; val v2 = idx[base + 2]
+                    val i0 = v0 * 3; val i1 = v1 * 3; val i2 = v2 * 3
+                    if (i0 + 2 < pos.size && i1 + 2 < pos.size && i2 + 2 < pos.size) {
+                        val ax = pos[i0]; val ay = pos[i0 + 1]; val az = pos[i0 + 2]
+                        val bx = pos[i1]; val by = pos[i1 + 1]; val bz = pos[i1 + 2]
+                        val cx = pos[i2]; val cy = pos[i2 + 1]; val cz = pos[i2 + 2]
+                        val my = (ay + by + cy) / 3f
+                        if (my in 0.18f..1.55f) {
+                            val ux = bx - ax; val uy = by - ay; val uz = bz - az
+                            val vx = cx - ax; val vy = cy - ay; val vz = cz - az
+                            val fnx = uy * vz - uz * vy
+                            val fny = uz * vx - ux * vz
+                            val fnz = ux * vy - uy * vx
+                            val len = kotlin.math.sqrt(fnx * fnx + fny * fny + fnz * fnz)
+                            if (len > 2e-4f && (fny / len) > 0.88f) {
+                                val mx = (ax + bx + cx) / 3f
+                                val mz = (az + bz + cz) / 3f
+                                val gx = kotlin.math.floor(mx / spacingMeters).toInt()
+                                val gy = kotlin.math.floor(my / 0.12f).toInt()
+                                val gz = kotlin.math.floor(mz / spacingMeters).toInt()
+                                val key = ((gx.toLong() and 0xFFFFFL) shl 40) or
+                                    ((gy.toLong() and 0xFFFFFL) shl 20) or
+                                    (gz.toLong() and 0xFFFFFL)
+                                if (occupied.add(key)) {
+                                    val cat = if (v0 < sem.size) sem[v0] else chunk.primaryCategory
+                                    if (cat != SemanticCategory.CEILING && cat != SemanticCategory.WALL) {
+                                        val (sr, sg, sb) = style.toyStudColorFor(cat, groupHash)
+                                        result.add(ToyStudPlacement(mx, my, mz, sr, sg, sb))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    t++
+                }
+            }
+            return result
+        }
 
         /**
          * Pure-Kotlin architectural plane-slicer generating crisp orthogonal world-space laser grid

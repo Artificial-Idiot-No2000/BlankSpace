@@ -12,6 +12,7 @@ import com.blankcanvas.spatial.core.battle.BattleStateMachine
 import com.blankcanvas.spatial.core.battle.BattleUiState
 import com.blankcanvas.spatial.core.fx.PaintSplashSystem
 import com.blankcanvas.spatial.core.fx.SpatialScanWaveEffect
+import com.blankcanvas.spatial.core.fx.WorldAtmosphereFx
 import com.blankcanvas.spatial.core.gun.GunHoldSource
 import com.blankcanvas.spatial.core.gun.PaintGunController
 import com.blankcanvas.spatial.core.mesh.CanvasOpacityMode
@@ -174,6 +175,7 @@ object BlankCanvasCoordinator {
     val aiSpiritSystem: AISpiritSystem by lazy { AISpiritSystem(paintEngine) }
     val splashFx: PaintSplashSystem by lazy { PaintSplashSystem() }
     val scanWaveFx: SpatialScanWaveEffect by lazy { SpatialScanWaveEffect() }
+    val worldAtmosphereFx: WorldAtmosphereFx by lazy { WorldAtmosphereFx() }
     val paintGun: PaintGunController by lazy { PaintGunController() }
     val spatialPalette3D: SpatialPalette3D by lazy { SpatialPalette3D() }
     val soundManager: SpatialSoundManager by lazy { SpatialSoundManager() }
@@ -369,6 +371,7 @@ object BlankCanvasCoordinator {
         surfaceCanvas.setCanvasOpacityMode(_canvasOpacityMode.value)
         splashFx.initialize()
         scanWaveFx.initialize()
+        worldAtmosphereFx.initialize()
         paintGun.initialize()
         spatialPalette3D.initialize()
         spatialPalette3D.setActiveColor(_selectedColor.value)
@@ -562,6 +565,7 @@ object BlankCanvasCoordinator {
         }
         renderer.setScanningPreviewActive(false)
         renderer.bakeLockedRoomBatch(paintEngine.snapshotChunks())
+        worldAtmosphereFx.setStyle(_worldVisualStyle.value, enabled = true)
         paintGun.setVisible(true)
         scanWaveFx.triggerLockCompleteWave(latestEyeOrigin)
         soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, latestEyeOrigin + latestEyeForward * 1.2f, 0.85f)
@@ -578,6 +582,7 @@ object BlankCanvasCoordinator {
         }
         _isSpaceLocked.value = false
         setSpatialPalette3DVisible(false)
+        worldAtmosphereFx.setStyle(_worldVisualStyle.value, enabled = false)
         scanGuideTracker.markResumed()
         renderer.setScanningPreviewActive(true)
         paintGun.setVisible(false)
@@ -638,8 +643,9 @@ object BlankCanvasCoordinator {
         if (_worldVisualStyle.value == style) return
         _worldVisualStyle.value = style
         renderer.setWorldVisualStyle(style, paintEngine.snapshotChunks())
+        worldAtmosphereFx.setStyle(style, enabled = _isSpaceLocked.value)
         soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.9f, 0.55f)
-        _statusBanner.value = "空间风格已切换：${style.nameZh}（保留全部笔迹）"
+        _statusBanner.value = "空间世界已切换：${style.nameZh}（保留全部笔迹）"
     }
 
     fun toggleSpatialPalette3D() {
@@ -1611,6 +1617,11 @@ object BlankCanvasCoordinator {
             userOrigin = latestEyeOrigin,
             sectorCoverage = _scanGuideState.value.sectorCoverage,
         )
+        worldAtmosphereFx.update(
+            dt = dt,
+            userOrigin = latestEyeOrigin,
+            enabled = _isSpaceLocked.value && !scanningActive,
+        )
         renderer.updateVisualTransitions(dt)
 
         if (scanningActive) {
@@ -1732,6 +1743,7 @@ object BlankCanvasCoordinator {
         activeMeshSource?.stop()
         aiSpiritSystem.clearSpirits()
         spatialPalette3D.destroy()
+        worldAtmosphereFx.destroy()
         renderer.clearAll()
         surfaceCanvas.clearAll()
         soundManager.release()

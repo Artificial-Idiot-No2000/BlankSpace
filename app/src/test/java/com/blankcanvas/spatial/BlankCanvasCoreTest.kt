@@ -750,34 +750,44 @@ class BlankCanvasCoreTest {
 
     @Test
     fun unifiedWorldVisualStylesAndHolographicScanVeilWork() {
-        // 1. Exactly 4 built-in styles sharing the unified scanned scene representation
+        // 1. Exactly 4 radically distinct built-in worlds sharing the unified scanned scene representation
         assertEquals(4, WorldVisualStyle.entries.size)
-        val distinctSurfaces = WorldVisualStyle.entries.map { Triple(it.surfaceR, it.surfaceG, it.surfaceB) }.toSet()
         val distinctContours = WorldVisualStyle.entries.map { Triple(it.contourR, it.contourG, it.contourB) }.toSet()
-        assertEquals(4, distinctSurfaces.size)
         assertEquals(4, distinctContours.size)
+        assertTrue(WorldVisualStyle.TOY_BRICK.enableToyStuds)
+        assertFalse(WorldVisualStyle.PURE_WHITE_INK.enableToyStuds)
 
-        // 2. Holographic glass veil scan mode is translucent (< 0.35 alpha) and bright cyan-tinted
-        assertTrue(WorldVisualStyle.SCAN_VEIL_ALPHA in 0.15f..0.35f)
+        // 2. Holographic glass veil scan mode is translucent and cyan-tinted
+        assertTrue(WorldVisualStyle.SCAN_VEIL_ALPHA in 0.20f..0.42f)
         assertTrue("Scan veil must be cool cyan-tinted (b >= r)", WorldVisualStyle.SCAN_VEIL_B >= WorldVisualStyle.SCAN_VEIL_R)
-        assertTrue("Scan veil must be bright enough to read geometry", WorldVisualStyle.SCAN_VEIL_G > 0.7f)
+        assertTrue("Scan veil must be bright enough to read geometry", WorldVisualStyle.SCAN_VEIL_G > 0.65f)
 
-        // 3. PaintableChunk color byte output changes across styles while preserving painted vertex colors
-        val chunk = PaintableChunk(MockRoomMeshSource.buildDefaultStudioRoom().first())
+        // 3. PaintableChunk color byte output genuinely differentiates all 4 worlds (lighting + semantic color-blocking)
+        val mockChunks = MockRoomMeshSource.buildDefaultStudioRoom().map { PaintableChunk(it) }
+        val chunk = mockChunks.first()
         val whiteBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
-        val neonBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
+        val scifiBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
         val veilBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
         chunk.writeColorBytes(whiteBuf, WorldVisualStyle.PURE_WHITE_INK, scanVeilMode = false)
-        chunk.writeColorBytes(neonBuf, WorldVisualStyle.CYBER_NEON, scanVeilMode = false)
+        chunk.writeColorBytes(scifiBuf, WorldVisualStyle.SCIFI_DECK, scanVeilMode = false)
         chunk.writeColorBytes(veilBuf, WorldVisualStyle.PURE_WHITE_INK, scanVeilMode = true)
         assertTrue(
-            "Pure White surface luminance should be much brighter than Cyber Neon dark void",
-            (whiteBuf.get(0).toInt() and 0xFF) > (neonBuf.get(0).toInt() and 0xFF) + 120,
+            "Pure White surface luminance should be brighter than Sci-Fi Deck titanium hull",
+            (whiteBuf.get(0).toInt() and 0xFF) > (scifiBuf.get(0).toInt() and 0xFF) + 60,
         )
         assertTrue(
             "Holographic scan veil should be cyan-dominant (B > R)",
             (veilBuf.get(2).toInt() and 0xFF) > (veilBuf.get(0).toInt() and 0xFF),
         )
+
+        // Toy Brick assigns distinct playful colors to furniture vs floor/walls & places 3D LEGO studs on tabletops!
+        val studs = WhiteOutlineRenderer.collectToyStudPlacements(mockChunks, WorldVisualStyle.TOY_BRICK)
+        assertTrue("Expected 3D LEGO studs on horizontal studio furniture tops, got ${studs.size}", studs.size >= 10)
+
+        // Golden Afternoon produces warm sunlit vs cool sky-shadow contrast depending on surface orientation
+        val sunLit = WorldVisualStyle.GOLDEN_AFTERNOON.shadeUnpaintedVertex(0f, 1f, 0f, 0.7f, 0.5f, -0.5f, SemanticCategory.WALL)
+        val skyShadow = WorldVisualStyle.GOLDEN_AFTERNOON.shadeUnpaintedVertex(0f, 1f, 0f, -0.7f, -0.3f, 0.6f, SemanticCategory.WALL)
+        assertTrue("Sunlit golden wall must be warmer (R > B) than sky-shadow wall", (sunLit.first - sunLit.third) > (skyShadow.first - skyShadow.third) + 25)
 
         // 4. Orthogonal Holo-LiDAR 0.5m scan grid slicer emits pure horizontal/vertical segments (zero diagonal noise)
         val flatWall = SubdividedMeshBuilder(SemanticCategory.WALL).apply {

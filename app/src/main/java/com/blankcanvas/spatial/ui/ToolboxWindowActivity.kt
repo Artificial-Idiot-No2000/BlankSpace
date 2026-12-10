@@ -183,11 +183,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                 GlassSegmentPill(
                                     label = style.shortNameZh,
                                     selected = worldVisualStyle == style,
-                                    accentColor = when (style) {
-                                        WorldVisualStyle.PURE_WHITE_INK -> CloudCrystalTokens.AccentCyan
-                                        WorldVisualStyle.WARM_CLAY_SKETCH -> Color(0xFFF59E0B)
-                                        else -> Color(style.previewAccentArgb)
-                                    },
+                                    accentColor = Color(style.previewAccentArgb),
                                     onClick = { BlankCanvasCoordinator.selectWorldVisualStyle(style) },
                                     modifier = Modifier.weight(1f),
                                 )
