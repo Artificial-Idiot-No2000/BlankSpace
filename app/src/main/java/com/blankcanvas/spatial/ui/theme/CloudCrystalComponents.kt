@@ -3,8 +3,11 @@ package com.blankcanvas.spatial.ui.theme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -12,16 +15,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -183,19 +195,20 @@ fun ColorSwatchChip(
     color: Color,
     selected: Boolean,
     isEraser: Boolean = false,
+    chipSize: Dp = 36.dp,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(chipSize)
             .clip(CircleShape)
             .spatialHoverEffect()
             .border(
-                width = if (selected) 3.dp else 1.dp,
+                width = if (selected) 2.5.dp else 1.dp,
                 color = if (selected) CloudCrystalTokens.SelectedBorder else CloudCrystalTokens.CardBorder,
                 shape = CircleShape,
             )
-            .padding(4.dp)
+            .padding(3.dp)
             .clip(CircleShape)
             .background(color)
             .clickable(onClick = onClick),
@@ -203,12 +216,103 @@ fun ColorSwatchChip(
     ) {
         if (isEraser) {
             Text(
-                text = "白",
-                fontSize = 12.sp,
+                text = "擦",
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF1E2430),
             )
         }
+    }
+}
+
+/**
+ * Tactile horizontal slider supporting both direct tap-to-jump and smooth drag across
+ * spatial pointer / mouse / controller ray.
+ * When [gradientColors] is provided, renders a full-width gradient bar (e.g. Hue or Tone picker);
+ * otherwise renders an active-fill bar tinted with [accentColor].
+ */
+@Composable
+fun GlassTrackSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    accentColor: Color = CloudCrystalTokens.AccentCyan,
+    thumbColor: Color = accentColor,
+    gradientColors: List<Color>? = null,
+    trackHeight: Dp = 10.dp,
+    thumbSize: Dp = 20.dp,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = value.coerceIn(0f, 1f)
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    var trackWidthPx by remember { mutableFloatStateOf(1f) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(thumbSize + 6.dp)
+            .onSizeChanged { size ->
+                if (size.width > 0) trackWidthPx = size.width.toFloat()
+            }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val ratio = (offset.x / trackWidthPx).coerceIn(0f, 1f)
+                    latestOnChange(ratio)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val ratio = (change.position.x / trackWidthPx).coerceIn(0f, 1f)
+                    latestOnChange(ratio)
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val totalWidth = maxWidth
+        val trackShape = RoundedCornerShape(trackHeight / 2)
+        val travelWidth = (totalWidth - thumbSize).coerceAtLeast(0.dp)
+
+        // Track background
+        if (gradientColors != null && gradientColors.size >= 2) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+                    .clip(trackShape)
+                    .background(Brush.horizontalGradient(gradientColors))
+                    .border(1.dp, CloudCrystalTokens.CardBorder, trackShape),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+                    .clip(trackShape)
+                    .background(CloudCrystalTokens.UnselectedPillFill)
+                    .border(1.dp, CloudCrystalTokens.CardBorder, trackShape),
+            ) {
+                val fillWidth = totalWidth * clamped
+                if (clamped > 0.005f) {
+                    Box(
+                        modifier = Modifier
+                            .width(fillWidth)
+                            .fillMaxHeight()
+                            .clip(trackShape)
+                            .background(accentColor.copy(alpha = 0.92f)),
+                    )
+                }
+            }
+        }
+
+        // Thumb
+        Box(
+            modifier = Modifier
+                .offset(x = travelWidth * clamped)
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(thumbColor)
+                .border(2.5.dp, CloudCrystalTokens.SelectedBorder, CircleShape),
+        )
     }
 }
 

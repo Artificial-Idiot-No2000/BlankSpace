@@ -263,6 +263,10 @@ fun BlankCanvasStage() {
                     }
                 }
 
+                hmdProvider.latestData?.hmdPose?.position?.let { eye ->
+                    BlankCanvasCoordinator.latestEyeOrigin = Vec3f(eye.x, eye.y, eye.z)
+                }
+
                 val ctrlData = controllerProvider.latestData
                 val ctrlAction = latestControllerAction.get()
                 val rightCtrl = ctrlData?.right
@@ -370,8 +374,10 @@ fun BlankCanvasStage() {
                     targetedToEntity = TargetEntity.any(),
                 ) { pointers ->
                     var consumed = false
+                    var anyPressed = false
                     for (pointer in pointers) {
                         if (!pointer.pressed) continue
+                        anyPressed = true
                         val content = spatialViewContent
                         val hitWorld = if (content != null) {
                             runCatching {
@@ -399,6 +405,9 @@ fun BlankCanvasStage() {
                             BlankCanvasCoordinator.sprayAlongRay()
                             consumed = true
                         }
+                    }
+                    if (!anyPressed) {
+                        BlankCanvasCoordinator.breakFineStrokeChain()
                     }
                     consumed
                 }
@@ -434,6 +443,7 @@ fun BlankCanvasStage() {
                     } else {
                         BlankCanvasCoordinator.sprayAlongRay()
                     }
+                    BlankCanvasCoordinator.breakFineStrokeChain()
                 }
             },
         initial = { content, attachments ->
@@ -451,6 +461,7 @@ fun BlankCanvasStage() {
                 Log.i(TAG, "Initial OpenXR worldRoot: pos=$worldOriginPos rot=$worldOriginRot")
             }
             worldRootEntity.addChild(BlankCanvasCoordinator.renderer.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.surfaceCanvas.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.aiSpiritSystem.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.splashFx.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.scanWaveFx.rootEntity)

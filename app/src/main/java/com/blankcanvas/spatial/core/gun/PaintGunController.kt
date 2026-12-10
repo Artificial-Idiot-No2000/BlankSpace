@@ -316,17 +316,19 @@ class PaintGunController {
 
         val reticleT = reticleRoot.components[TransformComponent::class.java]
         if (hitPoint != null && reticleT != null) {
-            val normal = (hitNormal ?: (aimDirection * -1f)).normalized()
+            val rawNorm = (hitNormal ?: (aimDirection * -1f)).normalized()
+            val normal = if (rawNorm.dot(muzzleOrigin - hitPoint) < 0f) rawNorm * -1f else rawNorm
             val offsetPos = hitPoint + normal * 0.008f
             reticleT.position = Vector3(offsetPos.x, offsetPos.y, offsetPos.z)
             reticleT.setQuaternion(quatFromZToNormal(normal))
 
-            val ringRadius = brushRadiusMeters.coerceIn(0.045f, 0.24f)
+            val ringRadius = brushRadiusMeters.coerceIn(0.005f, 0.24f)
             reticleRingEntity?.components?.get(TransformComponent::class.java)?.apply {
                 setScaleVector(Vector3(ringRadius, ringRadius, ringRadius))
             }
+            val dotScale = (ringRadius * 0.16f / 0.010f).coerceIn(0.18f, 1.0f)
             reticleDotEntity?.components?.get(TransformComponent::class.java)?.apply {
-                setScaleVector(Vector3(1f, 1f, 1f))
+                setScaleVector(Vector3(dotScale, dotScale, dotScale))
             }
         } else if (reticleT != null) {
             reticleT.position = Vector3(0f, -10f, 0f)
