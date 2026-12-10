@@ -259,6 +259,13 @@ object BlankCanvasCoordinator {
     private var uiSuppressSprayUntilMs: Long = 0L
     @Volatile
     private var lastSpatialPointerMs: Long = 0L
+    @Volatile
+    private var isSpatialPointerHeld: Boolean = false
+    @Volatile
+    private var activeSpatialPointerHitPos: Vec3f? = null
+    @Volatile
+    private var activeSpatialPointerTarget: Entity? = null
+    private var lastSpatialHoldSprayMs: Long = 0L
     private val hoveredUiSurfaces = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val sprayRandom = Random.Default
 
@@ -687,6 +694,25 @@ object BlankCanvasCoordinator {
     /** Marks that SpatialView's own pointer/tap handler already painted this press (prevents duplicate muzzle fire). */
     fun markSpatialPointerConsumed(nowMs: Long = java.lang.System.currentTimeMillis()) {
         lastSpatialPointerMs = nowMs
+    }
+
+    /** Tracks an active press-and-hold on SpatialView so continuous spraying fires smoothly at the cursor point. */
+    fun updateActiveSpatialPointerHold(
+        hitPos: Vec3f,
+        targetEntity: Entity?,
+        nowMs: Long = java.lang.System.currentTimeMillis(),
+    ) {
+        isSpatialPointerHeld = true
+        activeSpatialPointerHitPos = hitPos
+        activeSpatialPointerTarget = targetEntity
+        lastSpatialPointerMs = nowMs
+        lastSpatialHoldSprayMs = nowMs
+    }
+
+    fun clearActiveSpatialPointerHold() {
+        isSpatialPointerHeld = false
+        activeSpatialPointerHitPos = null
+        activeSpatialPointerTarget = null
     }
 
     fun isUiPointerActive(nowMs: Long = java.lang.System.currentTimeMillis()): Boolean =
@@ -1242,7 +1268,10 @@ object BlankCanvasCoordinator {
                 sprayAlongRay(paintGun.muzzleOrigin, paintGun.aimDirection)
             }
         } else if (!isTriggerHeld && wasTriggerHeld) {
-            if (!wasSuppressedBeforeRelease) {
+            if (isSpatialPointerHeld) {
+                clearActiveSpatialPointerHold()
+                breakFineStrokeChain()
+            } else if (!wasSuppressedBeforeRelease) {
                 breakFineStrokeChain()
             }
             suppressTriggerUntilRelease = false
@@ -1258,6 +1287,23 @@ object BlankCanvasCoordinator {
 
         // 1. Frame-locked HMD / Controller / Hand / worldRoot pose sync (zero coroutine-vs-VSync judder)
         framePoseSync?.invoke()
+
+        // 1a. Continuous press-and-hold cursor spraying (BUG-020: keeps spraying smoothly at the exact
+        //     cursor hit while mouse/pointer button is held down, without ever firing the offset gun ray)
+        if (isSpatialPointerHeld && _isSpaceLocked.value && !isUiPointerActive()) {
+            val holdHit = activeSpatialPointerHitPos
+            if (holdHit != null) {
+                val nowHoldMs = java.lang.System.currentTimeMillis()
+                val intervalMs = if (_brushType.value == BrushType.BOMB) 220L else 42L
+                if (nowHoldMs - lastSpatialHoldSprayMs >= intervalMs) {
+                    lastSpatialHoldSprayMs = nowHoldMs
+                    handleSurfaceInteraction(
+                        hitPosition = holdHit,
+                        targetEntity = activeSpatialPointerTarget,
+                    )
+                }
+            }
+        }
 
         splashFx.update(dt)
         val scanningActive = _isScanning.value && !_isSpaceLocked.value

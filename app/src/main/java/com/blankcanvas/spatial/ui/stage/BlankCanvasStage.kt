@@ -456,6 +456,7 @@ fun BlankCanvasStage() {
                     targetedToEntity = TargetEntity.any(),
                 ) { pointers ->
                     if (!BlankCanvasCoordinator.isSpaceLocked.value || BlankCanvasCoordinator.isUiPointerActive()) {
+                        BlankCanvasCoordinator.clearActiveSpatialPointerHold()
                         return@detectSpatialPointerEvent false
                     }
                     var consumed = false
@@ -491,6 +492,11 @@ fun BlankCanvasStage() {
                         }
 
                         if (hitWorld != null) {
+                            BlankCanvasCoordinator.updateActiveSpatialPointerHold(
+                                hitPos = hitWorld,
+                                targetEntity = target,
+                                nowMs = nowMs,
+                            )
                             BlankCanvasCoordinator.handleSurfaceInteraction(
                                 hitPosition = hitWorld,
                                 targetEntity = target,
@@ -502,6 +508,7 @@ fun BlankCanvasStage() {
                         }
                     }
                     if (!anyPressed && lastSpatialPointerPressMs.get() > 0L) {
+                        BlankCanvasCoordinator.clearActiveSpatialPointerHold()
                         BlankCanvasCoordinator.breakFineStrokeChain()
                     }
                     consumed
