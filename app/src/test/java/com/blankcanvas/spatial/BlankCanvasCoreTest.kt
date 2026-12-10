@@ -18,6 +18,7 @@ import com.blankcanvas.spatial.core.mesh.SemanticHudGroup
 import com.blankcanvas.spatial.core.mesh.SpatialTileSplitter
 import com.blankcanvas.spatial.core.mesh.SubdividedMeshBuilder
 import com.blankcanvas.spatial.core.mesh.Vec3f
+import com.blankcanvas.spatial.core.mesh.WhiteOutlineRenderer
 import com.blankcanvas.spatial.core.mesh.WorldVisualStyle
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.blankcanvas.spatial.core.paint.BrushRule
@@ -25,6 +26,7 @@ import com.blankcanvas.spatial.core.paint.BrushSize
 import com.blankcanvas.spatial.core.paint.BrushSizeRange
 import com.blankcanvas.spatial.core.paint.BrushType
 import com.blankcanvas.spatial.core.paint.CreativeTimelineGraph
+import com.blankcanvas.spatial.core.paint.PaintAreaStats
 import com.blankcanvas.spatial.core.paint.PaintOwner
 import com.blankcanvas.spatial.core.paint.PaintSnapshotCodec
 import com.blankcanvas.spatial.core.paint.PaintableChunk
@@ -461,7 +463,16 @@ class BlankCanvasCoreTest {
         assertEquals(ScanPhase.READY_TO_LOCK, ready.phase)
         assertTrue(ready.isReadyToLock)
         assertTrue(ready.coveredSectorCount >= 6)
-        assertTrue(ready.progress >= 0.75f)
+        assertTrue("Expected honest 36-zone coverage >= 18 cells, got ${ready.coveredSphericalCells}", ready.coveredSphericalCells >= 18)
+        assertTrue(ready.progress >= 0.60f)
+
+        // Verify gaze alone NEVER fakes coverage on an empty tracker
+        val emptyTracker = ScanGuideTracker()
+        emptyTracker.reset(nowMs = 1_000L)
+        emptyTracker.updateUserGaze(Vec3f(1f, 0f, 0f), hasChunks = true)
+        val afterGaze = emptyTracker.buildState(PaintAreaStats(chunkCount = 1, totalAreaSqm = 0.1f), isScanning = true, nowMs = 2_000L)
+        assertEquals(0, afterGaze.coveredSectorCount)
+        assertEquals(0, afterGaze.coveredSphericalCells)
 
         // Locking transitions cleanly to LOCKED
         tracker.markLocked()
@@ -767,6 +778,26 @@ class BlankCanvasCoreTest {
             "Holographic scan veil should be cyan-dominant (B > R)",
             (veilBuf.get(2).toInt() and 0xFF) > (veilBuf.get(0).toInt() and 0xFF),
         )
+
+        // 4. Orthogonal Holo-LiDAR 0.5m scan grid slicer emits pure horizontal/vertical segments (zero diagonal noise)
+        val flatWall = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(
+                origin = Vec3f(-1.2f, 0f, -2.0f),
+                uAxis = Vec3f(2.4f, 0f, 0f),
+                vAxis = Vec3f(0f, 2.2f, 0f),
+                stepMeters = 1.2f,
+            )
+        }.build("flat_wall", "Wall")
+        val gridLines = WhiteOutlineRenderer.extractOrthogonalScanGridLines(flatWall, spacingMeters = 0.50f)
+        val segCount = gridLines.size / 6
+        assertTrue("Expected crisp 0.5m orthogonal grid segments on 2.4x2.2m wall, got $segCount", segCount >= 16)
+        // Every segment on a Z=-2 wall must be strictly horizontal (dy==0) OR strictly vertical (dx==0)
+        for (s in 0 until segCount) {
+            val b = s * 6
+            val dx = kotlin.math.abs(gridLines[b + 3] - gridLines[b])
+            val dy = kotlin.math.abs(gridLines[b + 4] - gridLines[b + 1])
+            assertTrue("Grid line must be strictly orthogonal (horizontal or vertical), got dx=$dx dy=$dy", dx < 1e-3f || dy < 1e-3f)
+        }
     }
 
     @Test

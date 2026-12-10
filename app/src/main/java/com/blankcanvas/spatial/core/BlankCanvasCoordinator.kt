@@ -1628,7 +1628,13 @@ object BlankCanvasCoordinator {
         val muzzle = paintGun.muzzleOrigin
         val dir = paintGun.aimDirection
         val paletteHoverPos = if (!scanningActive && _isPalette3DVisible.value) {
-            spatialPalette3D.update(dt, muzzle, dir)
+            val prevHover = spatialPalette3D.hoveredLabelZh
+            val pos = spatialPalette3D.update(dt, muzzle, dir)
+            val nextHover = spatialPalette3D.hoveredLabelZh
+            if (nextHover != null && nextHover != prevHover) {
+                _statusBanner.value = "3D星环 · $nextHover"
+            }
+            pos
         } else {
             null
         }

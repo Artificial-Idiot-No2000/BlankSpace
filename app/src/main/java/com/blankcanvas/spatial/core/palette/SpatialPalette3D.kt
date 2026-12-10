@@ -4,18 +4,29 @@ import com.blankcanvas.spatial.core.mesh.PaintColor
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.blankcanvas.spatial.core.paint.PaletteColor
+import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
+import com.pico.spatial.core.ecs.resource.MaterialCullingMode
+import com.pico.spatial.core.ecs.resource.MeshIndexSizeType
 import com.pico.spatial.core.ecs.resource.MeshResource
+import com.pico.spatial.core.ecs.resource.MeshVertexAttribute
+import com.pico.spatial.core.ecs.resource.MeshVertexAttributeType
+import com.pico.spatial.core.ecs.resource.RawMesh
+import com.pico.spatial.core.ecs.resource.RawMeshDescriptorBuilder
+import com.pico.spatial.core.ecs.resource.RawMeshStreamAttribute
+import com.pico.spatial.core.ecs.resource.RawMeshStreamLayout
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -29,18 +40,19 @@ sealed class Palette3DSelection {
 }
 
 /**
- * Pure-3D Volumetric Orbital Spatial Palette floating directly in the VR room (zero 2D window box!).
- *
- * Layout (curved concave 3D sculpture ~0.32m wide floating ergonomically in front-left of the user):
- * - **Center Hero Orb + Rotating Halo Ring**: live preview of the currently active pigment
- * - **Outer 3D Orbital Ring (12 floating pigment spheres)**: 6 active mood-theme pigments on the
- *   upper arc + 6 full-spectrum HSV pigments on the lower-side arc, curving subtly toward the user
- * - **3 Tone Modifier Orbs** (Deep / Vivid / Pastel) shifting the orbital spectrum continuously
- * - **3D Theme Prism** (cycles the 6 curated studio mood themes live!)
- * - **3D Bleach Eraser Cube** + **Close Orb**
- *
- * Uses pure analytical ray-sphere intersection (< 5µs, zero physics broadphase overhead) so hovering
- * lifts & enlarges the targeted 3D orb smoothly and clicking picks it without ever spraying behind!
+ * Luxury Sculpted 3D Studio Astrolabe Spatial Palette floating freely in VR space:
+ * - **Procedural Studio-Shaded Glossy Glass Gems**: baked top-left studio specular gleam,
+ *   Fresnel rim glow, and lower ambient occlusion in vertex colors -> rich 3D lacquered pearl
+ *   volume at locked 60 FPS with ZERO PBR shader cost!
+ * - **Concave Obsidian-Glass Astrolabe Ring Chassis**: translucent dark glass halo framed by
+ *   twin glowing cyan-silver metallic bezels and radial jewel accents.
+ * - **Dual Counter-Rotating Astrolabe Gyroscope Core**: twin inclined gimbal rings orbiting the
+ *   glossy Center Hero Gem + floating luminous selection halo that locks onto the active orb.
+ * - **Integrated Sculpted Obsidian Tool Dock** with instantly recognizable 3D icons:
+ *   - 3 glossy Tone Gems (Deep / Vivid / Pastel) on a chrome rail with active glow collar
+ *   - Faceted 3D Diamond/Octahedron Mood Theme Crystal with rotating equatorial halo
+ *   - Classic Dual-Tone White + Coral-Pink Sculpted Artist Eraser
+ *   - 3D Sculpted Crimson `×` Close Medallion
  */
 class SpatialPalette3D {
 
@@ -55,8 +67,8 @@ class SpatialPalette3D {
         TONE_VIVID,
         TONE_PASTEL,
         THEME_PRISM,
-        ERASER_CUBE,
-        CLOSE_ORB,
+        ERASER_TOOL,
+        CLOSE_MEDALLION,
     }
 
     private data class OrbitalNode(
@@ -64,8 +76,8 @@ class SpatialPalette3D {
         val kind: NodeKind,
         val localRestPos: Vec3f,
         val hitRadius: Float,
-        val entity: ModelEntity,
-        val material: UnlitMaterial,
+        val entity: Entity,
+        val primaryMaterial: UnlitMaterial?,
         var swatch: PaletteColor? = null,
         var hoverAnim: Float = 0f,
     )
@@ -76,15 +88,18 @@ class SpatialPalette3D {
     private var paletteAnchor: Entity? = null
     private var centerOrbEntity: ModelEntity? = null
     private var centerOrbMat: UnlitMaterial? = null
-    private var haloRingEntity: ModelEntity? = null
-    private var haloRingMat: UnlitMaterial? = null
-    private var outerTrackEntity: ModelEntity? = null
+    private var outerGyroEntity: ModelEntity? = null
+    private var outerGyroMat: UnlitMaterial? = null
+    private var innerGyroEntity: ModelEntity? = null
+    private var selectionHaloEntity: ModelEntity? = null
+    private var toneCollarEntity: ModelEntity? = null
+    private var prismHaloEntity: ModelEntity? = null
 
     private var initialized = false
     private var visible = false
     private var attached = false
 
-    private var anchorWorldPos = Vec3f(-0.22f, 1.35f, -0.58f)
+    private var anchorWorldPos = Vec3f(-0.21f, 1.50f, -0.64f)
     private var anchorWorldRot = Quat.identity()
     private var animPhase = 0f
     private var themeIndex = 0
@@ -94,6 +109,10 @@ class SpatialPalette3D {
 
     @Volatile
     var hoveredNodeId: String? = null
+        private set
+
+    @Volatile
+    var hoveredLabelZh: String? = null
         private set
 
     val isVisible: Boolean
@@ -107,75 +126,145 @@ class SpatialPalette3D {
             components.set(TransformComponent())
         }.also { paletteAnchor = it }
 
-        val heroOrbMesh = MeshResource.createSphere(0.042f).also { ownedMeshes += it }
-        val pigmentOrbMesh = MeshResource.createSphere(0.023f).also { ownedMeshes += it }
-        val miniOrbMesh = MeshResource.createSphere(0.017f).also { ownedMeshes += it }
-        val haloMesh = MeshResource.createTorus(0.056f, 0.050f).also { ownedMeshes += it }
-        val trackMesh = MeshResource.createTorus(0.142f, 0.139f).also { ownedMeshes += it }
-        val cubeMesh = MeshResource.createBox(Vector3(0.034f, 0.034f, 0.034f), 0.006f).also { ownedMeshes += it }
-        val prismMesh = MeshResource.createBox(Vector3(0.032f, 0.032f, 0.032f), 0.004f).also { ownedMeshes += it }
+        // Procedural studio-shaded glossy 3D meshes (60 FPS UnlitMaterial with baked studio highlights!)
+        val heroGemMesh = createStudioShadedSphereMesh(radius = 0.044f, stacks = 18, slices = 24, name = "pal3d_hero_gem").also { ownedMeshes += it }
+        val pigmentGemMesh = createStudioShadedSphereMesh(radius = 0.024f, stacks = 14, slices = 20, name = "pal3d_orb_gem").also { ownedMeshes += it }
+        val toneGemMesh = createStudioShadedSphereMesh(radius = 0.0155f, stacks = 12, slices = 16, name = "pal3d_tone_gem").also { ownedMeshes += it }
+        val chassisRingMesh = createConcaveAnnularChassisMesh(innerR = 0.098f, outerR = 0.184f, segments = 48).also { ownedMeshes += it }
+        val crystalMesh = createFacetedDiamondMesh(radius = 0.023f, height = 0.032f).also { ownedMeshes += it }
 
-        // 1. Center Hero Active Pigment Sphere + Sleek Rotating Halo Ring + Thin Orbital Track
+        val outerBezelMesh = MeshResource.createTorus(0.185f, 0.181f).also { ownedMeshes += it }
+        val innerBezelMesh = MeshResource.createTorus(0.098f, 0.095f).also { ownedMeshes += it }
+        val outerGyroMesh = MeshResource.createTorus(0.063f, 0.059f).also { ownedMeshes += it }
+        val innerGyroMesh = MeshResource.createTorus(0.052f, 0.049f).also { ownedMeshes += it }
+        val selHaloMesh = MeshResource.createTorus(0.033f, 0.0295f).also { ownedMeshes += it }
+        val toneCollarMesh = MeshResource.createTorus(0.0215f, 0.0185f).also { ownedMeshes += it }
+        val prismHaloMesh = MeshResource.createTorus(0.029f, 0.0265f).also { ownedMeshes += it }
+        val dockPlateMesh = MeshResource.createBox(Vector3(0.355f, 0.054f, 0.012f), 0.014f).also { ownedMeshes += it }
+        val dockTrimMesh = MeshResource.createBox(Vector3(0.330f, 0.0045f, 0.014f), 0.002f).also { ownedMeshes += it }
+        val toneRailMesh = MeshResource.createBox(Vector3(0.098f, 0.005f, 0.005f), 0.002f).also { ownedMeshes += it }
+        val eraserTipMesh = MeshResource.createBox(Vector3(0.022f, 0.018f, 0.014f), 0.003f).also { ownedMeshes += it }
+        val eraserSleeveMesh = MeshResource.createBox(Vector3(0.023f, 0.017f, 0.015f), 0.003f).also { ownedMeshes += it }
+        val closeDiscMesh = MeshResource.createTorus(0.020f, 0.016f).also { ownedMeshes += it }
+        val closeBarMesh = MeshResource.createBox(Vector3(0.022f, 0.0045f, 0.005f), 0.0015f).also { ownedMeshes += it }
+
+        val rotX90 = Quat(Vector3(1f, 0f, 0f), (PI / 2.0).toFloat())
+
+        // 1. Sculpted Translucent Obsidian-Glass Concave Astrolabe Chassis + Twin Metallic Bezels
+        val chassisMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(0.055f, 0.088f, 0.155f, 0.78f))
+            setOpacity(0.78f)
+            setCullingMode(MaterialCullingMode.NONE)
+            setApplyToneMapping(false)
+            setDepthWrite(false)
+        }
+        val outerBezelMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.24f, 0.88f, 1.00f, 1.0f))
+            setApplyToneMapping(false)
+        }
+        val innerBezelMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(0.78f, 0.90f, 1.00f, 0.65f))
+            setOpacity(0.65f)
+            setApplyToneMapping(false)
+            setDepthWrite(false)
+        }
+
+        anchor.addChild(
+            ModelEntity(chassisRingMesh, chassisMat).apply {
+                setName("Palette3D_ObsidianChassis")
+                components.set(TransformComponent().apply { position = Vector3(0f, 0f, -0.018f) })
+            },
+        )
+        anchor.addChild(
+            ModelEntity(outerBezelMesh, outerBezelMat).apply {
+                setName("Palette3D_OuterBezel")
+                components.set(
+                    TransformComponent().apply {
+                        position = Vector3(0f, 0f, -0.010f)
+                        setQuaternion(rotX90)
+                    },
+                )
+            },
+        )
+        anchor.addChild(
+            ModelEntity(innerBezelMesh, innerBezelMat).apply {
+                setName("Palette3D_InnerBezel")
+                components.set(
+                    TransformComponent().apply {
+                        position = Vector3(0f, 0f, -0.016f)
+                        setQuaternion(rotX90)
+                    },
+                )
+            },
+        )
+
+        // 2. Center Glossy Hero Pigment Gem + Dual Counter-Rotating Astrolabe Gyroscope Rings
         val heroMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
             setBaseColor(argbToColor4(activeColor.argb))
             setApplyToneMapping(false)
         }.also { centerOrbMat = it }
 
-        val haloMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.92f, 0.96f, 1.0f, 1.0f))
+        val outerGyroMaterial = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.32f, 0.92f, 1.0f, 1.0f))
             setApplyToneMapping(false)
-        }.also { haloRingMat = it }
+        }.also { outerGyroMat = it }
 
-        val trackMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
-            setBaseColor(Color4(0.55f, 0.78f, 0.96f, 0.32f))
+        val innerGyroMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.98f, 0.94f, 0.82f, 1.0f))
             setApplyToneMapping(false)
         }
 
-        val heroEntity = ModelEntity(heroOrbMesh, heroMat).apply {
-            setName("Palette3D_HeroOrb")
-            components.set(TransformComponent())
-        }.also { centerOrbEntity = it }
+        anchor.addChild(
+            ModelEntity(heroGemMesh, heroMat).apply {
+                setName("Palette3D_HeroGem")
+                components.set(TransformComponent().apply { position = Vector3(0f, 0f, 0.010f) })
+            }.also { centerOrbEntity = it },
+        )
+        anchor.addChild(
+            ModelEntity(outerGyroMesh, outerGyroMaterial).apply {
+                setName("Palette3D_OuterGyro")
+                components.set(TransformComponent().apply { position = Vector3(0f, 0f, 0.010f) })
+            }.also { outerGyroEntity = it },
+        )
+        anchor.addChild(
+            ModelEntity(innerGyroMesh, innerGyroMat).apply {
+                setName("Palette3D_InnerGyro")
+                components.set(TransformComponent().apply { position = Vector3(0f, 0f, 0.010f) })
+            }.also { innerGyroEntity = it },
+        )
 
-        val haloEntity = ModelEntity(haloMesh, haloMat).apply {
-            setName("Palette3D_HeroHalo")
-            components.set(TransformComponent())
-        }.also { haloRingEntity = it }
+        // Active orb luminous selection halo (glides onto whichever of the 12 orbs matches activeColor)
+        val selHaloMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(1.0f, 1.0f, 1.0f, 1.0f))
+            setApplyToneMapping(false)
+        }
+        anchor.addChild(
+            ModelEntity(selHaloMesh, selHaloMat).apply {
+                setName("Palette3D_SelectionHalo")
+                components.set(
+                    TransformComponent().apply {
+                        position = Vector3(0f, -10f, 0f)
+                        setQuaternion(rotX90)
+                    },
+                )
+            }.also { selectionHaloEntity = it },
+        )
 
-        val rotX90 = Quat(Vector3(1f, 0f, 0f), (PI / 2.0).toFloat())
-        val trackEntity = ModelEntity(trackMesh, trackMat).apply {
-            setName("Palette3D_OrbitalTrack")
-            components.set(
-                TransformComponent().apply {
-                    position = Vector3(0f, 0f, -0.006f)
-                    setQuaternion(rotX90)
-                },
-            )
-        }.also { outerTrackEntity = it }
-
-        anchor.addChild(heroEntity)
-        anchor.addChild(haloEntity)
-        anchor.addChild(trackEntity)
-
-        // 2. 12 Floating Orbital Pigment Spheres arranged in a concave 3D ring curving toward the user
-        val ringRadius = 0.142f
+        // 3. 12 Glossy Studio-Shaded Orbital Pigment Gems mounted cleanly around the Obsidian Ring
+        val ringRadius = 0.141f
         for (i in 0 until ORBIT_COLOR_COUNT) {
             val angleDeg = 90f - i * (360f / ORBIT_COLOR_COUNT)
             val rad = Math.toRadians(angleDeg.toDouble())
             val lx = (cos(rad) * ringRadius).toFloat()
             val ly = (sin(rad) * ringRadius).toFloat()
-            // Concave 3D curvature: side spheres curve subtly closer (+Z) to embrace the player's view
-            val lz = (abs(lx) / ringRadius) * 0.026f
+            val lz = (abs(lx) / ringRadius) * 0.018f + 0.008f
             val mat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
                 setBaseColor(Color4.WHITE)
                 setApplyToneMapping(false)
             }
-            val entity = ModelEntity(pigmentOrbMesh, mat).apply {
-                setName("Palette3D_Orb_$i")
-                components.set(
-                    TransformComponent().apply {
-                        position = Vector3(lx, ly, lz)
-                    },
-                )
+            val entity = ModelEntity(pigmentGemMesh, mat).apply {
+                setName("Palette3D_Gem_$i")
+                components.set(TransformComponent().apply { position = Vector3(lx, ly, lz) })
             }
             anchor.addChild(entity)
             nodes.add(
@@ -185,83 +274,186 @@ class SpatialPalette3D {
                     localRestPos = Vec3f(lx, ly, lz),
                     hitRadius = 0.032f,
                     entity = entity,
-                    material = mat,
+                    primaryMaterial = mat,
                 ),
             )
         }
 
-        // 3. Lower-Left 3 Tone Modifier Orbs (Deep Shadow / Pure Vivid / Soft Pastel)
+        // 4. Integrated Sculpted Obsidian Tool Dock underneath the Astrolabe Ring
+        val dockY = -0.222f
+        val dockZ = 0.014f
+        val dockPlateMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(0.055f, 0.088f, 0.155f, 0.84f))
+            setOpacity(0.84f)
+            setApplyToneMapping(false)
+            setDepthWrite(false)
+        }
+        val dockTrimMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.18f, 0.84f, 1.00f, 1.0f))
+            setApplyToneMapping(false)
+        }
+        anchor.addChild(
+            ModelEntity(dockPlateMesh, dockPlateMat).apply {
+                setName("Palette3D_DockPlate")
+                components.set(TransformComponent().apply { position = Vector3(0f, dockY, dockZ - 0.014f) })
+            },
+        )
+        anchor.addChild(
+            ModelEntity(dockTrimMesh, dockTrimMat).apply {
+                setName("Palette3D_DockTopTrim")
+                components.set(TransformComponent().apply { position = Vector3(0f, dockY + 0.026f, dockZ - 0.010f) })
+            },
+        )
+
+        // 4a. Left Dock Group: 3 Glossy Tone Gems (Deep / Vivid / Pastel) + Chrome Rail + Active Collar
+        val railMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.45f, 0.56f, 0.72f, 1.0f))
+            setApplyToneMapping(false)
+        }
+        anchor.addChild(
+            ModelEntity(toneRailMesh, railMat).apply {
+                setName("Palette3D_ToneRail")
+                components.set(TransformComponent().apply { position = Vector3(-0.106f, dockY, dockZ - 0.004f) })
+            },
+        )
+        val toneCollarMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.15f, 0.94f, 1.0f, 1.0f))
+            setApplyToneMapping(false)
+        }
+        anchor.addChild(
+            ModelEntity(toneCollarMesh, toneCollarMat).apply {
+                setName("Palette3D_ToneCollar")
+                components.set(
+                    TransformComponent().apply {
+                        position = Vector3(-0.106f, dockY, dockZ + 0.006f)
+                        setQuaternion(rotX90)
+                    },
+                )
+            }.also { toneCollarEntity = it },
+        )
+
         val toneSpecs = listOf(
-            Triple("tone_deep", NodeKind.TONE_DEEP, Color4(0.18f, 0.24f, 0.36f, 1f)),
-            Triple("tone_vivid", NodeKind.TONE_VIVID, Color4(0.08f, 0.85f, 1.0f, 1f)),
-            Triple("tone_pastel", NodeKind.TONE_PASTEL, Color4(0.95f, 0.92f, 0.98f, 1f)),
+            Triple("tone_deep", NodeKind.TONE_DEEP, Color4(0.14f, 0.22f, 0.42f, 1f)),
+            Triple("tone_vivid", NodeKind.TONE_VIVID, Color4(0.06f, 0.86f, 1.0f, 1f)),
+            Triple("tone_pastel", NodeKind.TONE_PASTEL, Color4(0.98f, 0.88f, 0.96f, 1f)),
         )
         toneSpecs.forEachIndexed { idx, (id, kind, col) ->
-            val pos = Vec3f(-0.155f + idx * 0.044f, -0.195f, 0.024f)
+            val pos = Vec3f(-0.148f + idx * 0.042f, dockY, dockZ + 0.006f)
             val mat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
                 setBaseColor(col)
                 setApplyToneMapping(false)
             }
-            val entity = ModelEntity(miniOrbMesh, mat).apply {
+            val entity = ModelEntity(toneGemMesh, mat).apply {
                 setName("Palette3D_$id")
                 components.set(TransformComponent().apply { position = Vector3(pos.x, pos.y, pos.z) })
             }
             anchor.addChild(entity)
-            nodes.add(OrbitalNode(id, kind, pos, 0.026f, entity, mat))
+            nodes.add(OrbitalNode(id, kind, pos, 0.025f, entity, mat))
         }
 
-        // 4. Lower-Right Sculptural Controls: 3D Theme Prism (45° diamond) + 3D Bleach Eraser Cube + Close Orb
-        val prismPos = Vec3f(0.045f, -0.195f, 0.024f)
+        // 4b. Center-Right: Faceted 3D Diamond Mood-Theme Crystal + Rotating Halo
+        val prismPos = Vec3f(0.020f, dockY, dockZ + 0.008f)
+        val prismRoot = Entity().apply {
+            setName("Palette3D_ThemeCrystalRoot")
+            components.set(TransformComponent().apply { position = Vector3(prismPos.x, prismPos.y, prismPos.z) })
+        }
         val prismMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
             setBaseColor(Color4(0.55f, 0.36f, 1.0f, 1f))
             setApplyToneMapping(false)
         }
-        val prismEntity = ModelEntity(prismMesh, prismMat).apply {
-            setName("Palette3D_ThemePrism")
-            components.set(
-                TransformComponent().apply {
-                    position = Vector3(prismPos.x, prismPos.y, prismPos.z)
-                    setQuaternion(Quat(Vector3(0.577f, 0.577f, 0.577f), 0.85f))
-                },
-            )
-        }
-        anchor.addChild(prismEntity)
-        nodes.add(OrbitalNode("theme_prism", NodeKind.THEME_PRISM, prismPos, 0.028f, prismEntity, prismMat))
-
-        val eraserPos = Vec3f(0.105f, -0.195f, 0.026f)
-        val eraserMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.74f, 0.80f, 0.88f, 1f))
+        prismRoot.addChild(
+            ModelEntity(crystalMesh, prismMat).apply {
+                setName("Palette3D_ThemeCrystal")
+                components.set(TransformComponent())
+            },
+        )
+        val prismHaloMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.85f, 0.95f, 1.0f, 1.0f))
             setApplyToneMapping(false)
         }
-        val eraserEntity = ModelEntity(cubeMesh, eraserMat).apply {
-            setName("Palette3D_EraserCube")
+        prismRoot.addChild(
+            ModelEntity(prismHaloMesh, prismHaloMat).apply {
+                setName("Palette3D_ThemeCrystalHalo")
+                components.set(TransformComponent().apply { setQuaternion(Quat(Vector3(1f, 0f, 0f), 1.15f)) })
+            }.also { prismHaloEntity = it },
+        )
+        anchor.addChild(prismRoot)
+        nodes.add(OrbitalNode("theme_prism", NodeKind.THEME_PRISM, prismPos, 0.030f, prismRoot, prismMat))
+
+        // 4c. Right: Classic Sculpted Dual-Tone Artist Eraser (Pearl-White Tip + Coral-Pink Sleeve!)
+        val eraserPos = Vec3f(0.088f, dockY, dockZ + 0.008f)
+        val eraserRoot = Entity().apply {
+            setName("Palette3D_EraserRoot")
             components.set(
                 TransformComponent().apply {
                     position = Vector3(eraserPos.x, eraserPos.y, eraserPos.z)
-                    setQuaternion(Quat(Vector3(0f, 1f, 0f), 0.35f))
+                    setQuaternion(Quat(Vector3(0f, 0f, 1f), -0.42f))
                 },
             )
         }
-        anchor.addChild(eraserEntity)
-        nodes.add(OrbitalNode("eraser_cube", NodeKind.ERASER_CUBE, eraserPos, 0.028f, eraserEntity, eraserMat))
-
-        val closePos = Vec3f(0.160f, -0.195f, 0.028f)
-        val closeMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.98f, 0.25f, 0.45f, 1f))
+        val eraserTipMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.95f, 0.97f, 1.0f, 1f))
             setApplyToneMapping(false)
         }
-        val closeEntity = ModelEntity(miniOrbMesh, closeMat).apply {
-            setName("Palette3D_CloseOrb")
+        val eraserSleeveMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(1.0f, 0.34f, 0.56f, 1f))
+            setApplyToneMapping(false)
+        }
+        eraserRoot.addChild(
+            ModelEntity(eraserTipMesh, eraserTipMat).apply {
+                setName("Palette3D_EraserTip")
+                components.set(TransformComponent().apply { position = Vector3(0f, 0.0085f, 0f) })
+            },
+        )
+        eraserRoot.addChild(
+            ModelEntity(eraserSleeveMesh, eraserSleeveMat).apply {
+                setName("Palette3D_EraserSleeve")
+                components.set(TransformComponent().apply { position = Vector3(0f, -0.0085f, 0f) })
+            },
+        )
+        anchor.addChild(eraserRoot)
+        nodes.add(OrbitalNode("eraser_tool", NodeKind.ERASER_TOOL, eraserPos, 0.029f, eraserRoot, eraserSleeveMat))
+
+        // 4d. Far-Right: Sculpted 3D Crimson 'X' Close Medallion
+        val closePos = Vec3f(0.148f, dockY, dockZ + 0.008f)
+        val closeRoot = Entity().apply {
+            setName("Palette3D_CloseMedallion")
             components.set(TransformComponent().apply { position = Vector3(closePos.x, closePos.y, closePos.z) })
         }
-        anchor.addChild(closeEntity)
-        nodes.add(OrbitalNode("close_orb", NodeKind.CLOSE_ORB, closePos, 0.026f, closeEntity, closeMat))
+        val closeRingMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.98f, 0.24f, 0.44f, 1f))
+            setApplyToneMapping(false)
+        }
+        val closeXMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(1.0f, 0.95f, 0.97f, 1f))
+            setApplyToneMapping(false)
+        }
+        closeRoot.addChild(
+            ModelEntity(closeDiscMesh, closeRingMat).apply {
+                setName("Palette3D_CloseRing")
+                components.set(TransformComponent().apply { setQuaternion(rotX90) })
+            },
+        )
+        closeRoot.addChild(
+            ModelEntity(closeBarMesh, closeXMat).apply {
+                setName("Palette3D_CloseBarA")
+                components.set(TransformComponent().apply { setQuaternion(Quat(Vector3(0f, 0f, 1f), (PI / 4.0).toFloat())) })
+            },
+        )
+        closeRoot.addChild(
+            ModelEntity(closeBarMesh, closeXMat).apply {
+                setName("Palette3D_CloseBarB")
+                components.set(TransformComponent().apply { setQuaternion(Quat(Vector3(0f, 0f, 1f), (-PI / 4.0).toFloat())) })
+            },
+        )
+        anchor.addChild(closeRoot)
+        nodes.add(OrbitalNode("close_medallion", NodeKind.CLOSE_MEDALLION, closePos, 0.027f, closeRoot, closeRingMat))
 
         refreshOrbitalSwatches()
         initialized = true
     }
 
-    /** Shows or hides the 3D Orbital Palette, summoning it ergonomically to the player's front-left. */
+    /** Shows or hides the 3D Astrolabe Palette, summoning it ergonomically to the player's front-left. */
     fun setVisible(
         show: Boolean,
         eyeOrigin: Vec3f,
@@ -274,20 +466,19 @@ class SpatialPalette3D {
             attachIfNeeded()
         } else {
             hoveredNodeId = null
+            hoveredLabelZh = null
             detachIfNeeded()
         }
     }
 
-    /** Re-summons the floating 3D palette gracefully in front-left of the user's gaze. */
+    /** Re-summons the floating 3D palette gracefully in comfortable upper-left VR reach. */
     fun placeInFrontLeftOfUser(eyeOrigin: Vec3f, eyeForward: Vec3f) {
         val flatFwd = Vec3f(eyeForward.x, 0f, eyeForward.z).let {
             if (it.lengthSquared() > 1e-4f) it.normalized() else Vec3f(0f, 0f, -1f)
         }
         val right = Vec3f(-flatFwd.z, 0f, flatFwd.x).normalized()
-        // Ergonomic artist reach: 0.64m ahead, 0.21m left, at eye level (+0.02m) so all 18 3D nodes sit
-        // cleanly inside comfortable upper-left FOV with zero bottom-dock or viewport-edge overlap
-        anchorWorldPos = eyeOrigin + flatFwd * 0.64f - right * 0.21f + Vec3f(0f, 0.02f, 0f)
-        // Orient local +Z back toward the user's eye so the concave 3D ring faces the player
+        // 0.65m ahead, 0.21m left, +0.03m at eye height -> zero dock overlap and zero edge clipping
+        anchorWorldPos = eyeOrigin + flatFwd * 0.65f - right * 0.21f + Vec3f(0f, 0.03f, 0f)
         val toEye = (eyeOrigin - anchorWorldPos).normalized()
         anchorWorldRot = lookRotationZ(toEye)
         syncAnchorTransform()
@@ -296,14 +487,14 @@ class SpatialPalette3D {
     fun setActiveColor(swatch: PaletteColor) {
         activeColor = swatch
         centerOrbMat?.setBaseColor(argbToColor4(swatch.argb))
-        haloRingMat?.setBaseColor(
-            if (swatch.isEraser) Color4(0.08f, 0.12f, 0.20f, 1f) else Color4(0.95f, 0.98f, 1.0f, 1f),
+        outerGyroMat?.setBaseColor(
+            if (swatch.isEraser) Color4(1.0f, 0.34f, 0.56f, 1.0f) else Color4(0.28f, 0.92f, 1.0f, 1.0f),
         )
     }
 
     /**
-     * Updates floating animation, rotating hero halo, and smooth ray-hover scale/lift feedback.
-     * Returns the hovered node's 3D world center if the ray currently targets an orb.
+     * Updates floating animation, dual counter-rotating astrolabe gyroscopes, active selection halo,
+     * and smooth ray-hover scale/lift feedback.
      */
     fun update(
         dt: Float,
@@ -312,26 +503,37 @@ class SpatialPalette3D {
     ): Vec3f? {
         if (!visible || !initialized) {
             hoveredNodeId = null
+            hoveredLabelZh = null
             return null
         }
 
         animPhase += dt
-        val bobY = sin(animPhase * 2.0f) * 0.008f
+        val bobY = sin(animPhase * 1.9f) * 0.007f
         paletteAnchor?.components?.get(TransformComponent::class.java)?.apply {
             position = Vector3(anchorWorldPos.x, anchorWorldPos.y + bobY, anchorWorldPos.z)
             setQuaternion(anchorWorldRot)
         }
 
-        // Gentle orbital rotation on center halo ring
-        haloRingEntity?.components?.get(TransformComponent::class.java)?.apply {
+        // Dual counter-rotating inclined astrolabe gyroscopes around the Center Hero Gem
+        outerGyroEntity?.components?.get(TransformComponent::class.java)?.apply {
             val spinY = Quat(Vector3(0f, 1f, 0f), animPhase * 0.95f)
-            val tiltX = Quat(Vector3(1f, 0f, 0f), 0.52f + sin(animPhase * 1.4f) * 0.14f)
+            val tiltX = Quat(Vector3(1f, 0f, 0f), 0.56f + sin(animPhase * 1.3f) * 0.14f)
             setQuaternion((spinY * tiltX).normalize())
+        }
+        innerGyroEntity?.components?.get(TransformComponent::class.java)?.apply {
+            val spinY = Quat(Vector3(0f, 1f, 0f), -animPhase * 1.35f)
+            val tiltZ = Quat(Vector3(0f, 0f, 1f), 0.65f)
+            val tiltX = Quat(Vector3(1f, 0f, 0f), 1.10f + cos(animPhase * 1.1f) * 0.15f)
+            setQuaternion((spinY * tiltZ * tiltX).normalize())
         }
 
         // Analytical ray-sphere hover check across all 18 3D nodes (< 5µs)
         val hit = findClosestNodeHit(rayOrigin, rayDirection)
         hoveredNodeId = hit?.first?.id
+        hoveredLabelZh = hit?.first?.let { describeNode(it) }
+
+        var selectedOrbPos: Vec3f? = null
+        var activeTonePos: Vec3f? = null
 
         for (node in nodes) {
             val isHovered = node.id == hoveredNodeId
@@ -341,33 +543,77 @@ class SpatialPalette3D {
             val isSelectedColor = node.kind == NodeKind.COLOR_ORB &&
                 !activeColor.isEraser &&
                 node.swatch?.argb == activeColor.argb
-            val baseScale = if (isSelectedColor) 1.24f else 1.0f
+            val isSelectedTone = (node.kind == NodeKind.TONE_DEEP && toneMode == 0) ||
+                (node.kind == NodeKind.TONE_VIVID && toneMode == 1) ||
+                (node.kind == NodeKind.TONE_PASTEL && toneMode == 2)
+            val isActiveEraser = node.kind == NodeKind.ERASER_TOOL && activeColor.isEraser
+
+            val baseScale = when {
+                isSelectedColor || isActiveEraser -> 1.24f
+                isSelectedTone -> 1.16f
+                else -> 1.0f
+            }
             val scale = baseScale + node.hoverAnim * 0.34f
-            val liftZ = node.hoverAnim * 0.024f + if (isSelectedColor) 0.010f else 0f
+            val liftZ = node.hoverAnim * 0.026f + if (isSelectedColor || isActiveEraser) 0.012f else 0f
+            val curZ = node.localRestPos.z + liftZ
+
+            if (isSelectedColor) {
+                selectedOrbPos = Vec3f(node.localRestPos.x, node.localRestPos.y, curZ)
+            }
+            if (isSelectedTone) {
+                activeTonePos = Vec3f(node.localRestPos.x, node.localRestPos.y, curZ)
+            }
 
             node.entity.components[TransformComponent::class.java]?.apply {
-                position = Vector3(node.localRestPos.x, node.localRestPos.y, node.localRestPos.z + liftZ)
+                position = Vector3(node.localRestPos.x, node.localRestPos.y, curZ)
                 setScaleVector(Vector3(scale, scale, scale))
-                if (node.kind == NodeKind.THEME_PRISM) {
-                    setQuaternion(Quat(Vector3(0.4f, 1f, 0.2f).normalize(), animPhase * 1.2f))
+                when (node.kind) {
+                    NodeKind.THEME_PRISM -> {
+                        setQuaternion(Quat(Vector3(0f, 1f, 0f), animPhase * 1.15f))
+                    }
+                    NodeKind.ERASER_TOOL -> {
+                        val wobble = sin(animPhase * 2.2f) * 0.06f
+                        setQuaternion(Quat(Vector3(0f, 0f, 1f), -0.42f + wobble))
+                    }
+                    else -> Unit
                 }
+            }
+        }
+
+        // Spin diamond theme halo
+        prismHaloEntity?.components?.get(TransformComponent::class.java)?.apply {
+            val tilt = Quat(Vector3(1f, 0f, 0f), 1.05f + sin(animPhase * 1.8f) * 0.2f)
+            val spin = Quat(Vector3(0f, 0f, 1f), -animPhase * 1.6f)
+            setQuaternion((tilt * spin).normalize())
+        }
+
+        // Snap luminous selection halo cleanly around the active pigment gem
+        selectionHaloEntity?.components?.get(TransformComponent::class.java)?.apply {
+            if (selectedOrbPos != null) {
+                position = Vector3(selectedOrbPos.x, selectedOrbPos.y, selectedOrbPos.z)
+                val pulse = 1.0f + sin(animPhase * 4.5f) * 0.06f
+                setScaleVector(Vector3(pulse, pulse, pulse))
+            } else {
+                position = Vector3(0f, -10f, 0f)
+            }
+        }
+
+        // Snap tone collar ring around active Deep/Vivid/Pastel gem
+        toneCollarEntity?.components?.get(TransformComponent::class.java)?.apply {
+            if (activeTonePos != null) {
+                position = Vector3(activeTonePos.x, activeTonePos.y, activeTonePos.z)
             }
         }
 
         return hit?.second
     }
 
-    /**
-     * Checks if [rayOrigin] along [rayDirection] selects any 3D Palette orb/prism/cube.
-     * Returns a [Palette3DSelection] if hit, or `null` if the ray missed the 3D Palette.
-     */
     fun trySelectAlongRay(rayOrigin: Vec3f, rayDirection: Vec3f): Palette3DSelection? {
         if (!visible || !initialized) return null
         val hit = findClosestNodeHit(rayOrigin, rayDirection) ?: return null
         return resolveNodeSelection(hit.first, hit.second)
     }
 
-    /** Checks if a 3D world point [worldPoint] (e.g. from SpatialView pointer hit) is near any 3D orb. */
     fun trySelectNearPoint(worldPoint: Vec3f, maxDistance: Float = 0.055f): Palette3DSelection? {
         if (!visible || !initialized) return null
         var bestNode: OrbitalNode? = null
@@ -383,6 +629,16 @@ class SpatialPalette3D {
             }
         }
         return bestNode?.let { resolveNodeSelection(it, bestWorld) }
+    }
+
+    private fun describeNode(node: OrbitalNode): String = when (node.kind) {
+        NodeKind.COLOR_ORB -> node.swatch?.nameZh ?: "颜料色球"
+        NodeKind.TONE_DEEP -> "深邃暗调模式"
+        NodeKind.TONE_VIVID -> "高饱和原色模式"
+        NodeKind.TONE_PASTEL -> "奶油柔粉模式"
+        NodeKind.THEME_PRISM -> "主题棱镜（点按切换色系：${BlankCanvasPalette.moodThemes[themeIndex].nameZh}）"
+        NodeKind.ERASER_TOOL -> if (activeColor.isEraser) "漂白橡皮擦（点按切回画笔）" else "漂白橡皮擦"
+        NodeKind.CLOSE_MEDALLION -> "收起 3D 悬浮色盘"
     }
 
     private fun resolveNodeSelection(node: OrbitalNode, worldPos: Vec3f): Palette3DSelection =
@@ -413,10 +669,11 @@ class SpatialPalette3D {
                 val theme = BlankCanvasPalette.moodThemes[themeIndex]
                 Palette3DSelection.CycleTheme(theme.nameZh, worldPos)
             }
-            NodeKind.ERASER_CUBE -> Palette3DSelection.ToggleEraser(worldPos)
-            NodeKind.CLOSE_ORB -> {
+            NodeKind.ERASER_TOOL -> Palette3DSelection.ToggleEraser(worldPos)
+            NodeKind.CLOSE_MEDALLION -> {
                 visible = false
                 hoveredNodeId = null
+                hoveredLabelZh = null
                 detachIfNeeded()
                 Palette3DSelection.DismissPalette(worldPos)
             }
@@ -430,9 +687,9 @@ class SpatialPalette3D {
             if (node.kind == NodeKind.COLOR_ORB && colorIdx < orbSwatches.size) {
                 val sw = orbSwatches[colorIdx++]
                 node.swatch = sw
-                node.material.setBaseColor(argbToColor4(sw.argb))
+                node.primaryMaterial?.setBaseColor(argbToColor4(sw.argb))
             } else if (node.kind == NodeKind.THEME_PRISM) {
-                node.material.setBaseColor(argbToColor4(theme.accentArgb))
+                node.primaryMaterial?.setBaseColor(argbToColor4(theme.accentArgb))
             }
         }
     }
@@ -507,6 +764,216 @@ class SpatialPalette3D {
         const val ORBIT_COLOR_COUNT = 12
 
         /**
+         * Generates a glossy studio-shaded 3D glass/ceramic sphere [MeshResource] with baked
+         * key-light gradient, specular gleam spot, and Fresnel edge highlight in `COLOR` (`UBYTE4`).
+         * Pairing with `UnlitMaterial` yields luxury 3D jewel volume at 60 FPS with zero PBR cost!
+         */
+        private fun createStudioShadedSphereMesh(
+            radius: Float,
+            stacks: Int,
+            slices: Int,
+            name: String,
+        ): MeshResource {
+            val vertCount = (stacks + 1) * (slices + 1)
+            val idxCount = stacks * slices * 6
+            val bounds = BoundingBox(Vector3(0f, 0f, 0f), Vector3(radius, radius, radius))
+
+            val desc = RawMeshDescriptorBuilder().use { b ->
+                b
+                    .streamLayout(RawMeshStreamLayout(0, 0, 16))
+                    .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.POSITION, MeshVertexAttributeType.FLOAT3, false, 0, 0))
+                    .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.COLOR, MeshVertexAttributeType.UBYTE4, true, 12, 0))
+                    .vertexCount(vertCount)
+                    .indexCount(idxCount)
+                    .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                    .isDynamic(false)
+                    .boundingBox(bounds)
+                    .addSubMesh(0, idxCount, 0, "${name}_sub", com.pico.spatial.core.ecs.resource.PrimitiveType.TRIANGLES)
+                    .build()
+            }
+
+            // Studio top-left key light & half-vector toward viewer (+Z)
+            val lx = -0.40f; val ly = 0.68f; val lz = 0.61f
+            val hLen = sqrt(lx * lx + ly * ly + (lz + 1f) * (lz + 1f))
+            val hx = lx / hLen; val hy = ly / hLen; val hz = (lz + 1f) / hLen
+
+            val raw = RawMesh.create(desc)
+            raw.populateVertexBuffer(0) { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                for (st in 0..stacks) {
+                    val v = st.toFloat() / stacks
+                    val phi = v * PI.toFloat()
+                    val sinPhi = sin(phi)
+                    val cosPhi = cos(phi)
+                    for (sl in 0..slices) {
+                        val u = sl.toFloat() / slices
+                        val theta = u * (2.0 * PI).toFloat()
+                        val nx = sinPhi * cos(theta)
+                        val ny = cosPhi
+                        val nz = sinPhi * sin(theta)
+
+                        buffer.putFloat(nx * radius)
+                        buffer.putFloat(ny * radius)
+                        buffer.putFloat(nz * radius)
+
+                        val ndotl = (nx * lx + ny * ly + nz * lz).coerceAtLeast(0f)
+                        val diffuse = 0.56f + 0.44f * ndotl
+                        val ndoth = (nx * hx + ny * hy + nz * hz).coerceAtLeast(0f)
+                        val spec = ndoth.pow(16f) * 0.48f
+                        val fresnel = (1f - nz.coerceIn(0f, 1f)).pow(2.4f) * 0.24f
+                        val lum = (diffuse + spec + fresnel).coerceIn(0.42f, 1.0f)
+                        val rByte = (lum * 255f).toInt().coerceIn(0, 255)
+                        val gByte = ((lum * 0.99f + fresnel * 0.06f).coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+                        val bByte = ((lum * 1.00f + fresnel * 0.10f).coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+                        buffer.put(rByte.toByte())
+                        buffer.put(gByte.toByte())
+                        buffer.put(bByte.toByte())
+                        buffer.put(255.toByte())
+                    }
+                }
+                true
+            }
+            raw.populateIndicesBuffer { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                val row = slices + 1
+                for (st in 0 until stacks) {
+                    for (sl in 0 until slices) {
+                        val a = st * row + sl
+                        val b = a + 1
+                        val c = (st + 1) * row + sl
+                        val d = c + 1
+                        buffer.putInt(a); buffer.putInt(c); buffer.putInt(b)
+                        buffer.putInt(b); buffer.putInt(c); buffer.putInt(d)
+                    }
+                }
+                true
+            }
+            return MeshResource.createWithRawMesh(raw, name)
+        }
+
+        /**
+         * Builds the sculpted concave Obsidian-Glass annular astrolabe ring plate behind the 12 gems.
+         */
+        private fun createConcaveAnnularChassisMesh(
+            innerR: Float,
+            outerR: Float,
+            segments: Int,
+        ): MeshResource {
+            val vertCount = (segments + 1) * 2
+            val idxCount = segments * 6
+            val bounds = BoundingBox(Vector3(0f, 0f, 0f), Vector3(outerR, outerR, 0.04f))
+
+            val desc = RawMeshDescriptorBuilder().use { b ->
+                b
+                    .streamLayout(RawMeshStreamLayout(0, 0, 16))
+                    .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.POSITION, MeshVertexAttributeType.FLOAT3, false, 0, 0))
+                    .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.COLOR, MeshVertexAttributeType.UBYTE4, true, 12, 0))
+                    .vertexCount(vertCount)
+                    .indexCount(idxCount)
+                    .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                    .isDynamic(false)
+                    .boundingBox(bounds)
+                    .addSubMesh(0, idxCount, 0, "chassis_sub", com.pico.spatial.core.ecs.resource.PrimitiveType.TRIANGLES)
+                    .build()
+            }
+
+            val raw = RawMesh.create(desc)
+            raw.populateVertexBuffer(0) { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                for (i in 0..segments) {
+                    val ang = (2.0 * PI * i / segments).toFloat()
+                    val ca = cos(ang)
+                    val sa = sin(ang)
+                    val ix = ca * innerR; val iy = sa * innerR
+                    val ox = ca * outerR; val oy = sa * outerR
+                    val iz = abs(ca) * 0.012f
+                    val oz = abs(ca) * 0.020f
+                    // Subtle top-to-bottom glass sheen gradient
+                    val sheen = (0.78f + 0.22f * ((sa + 1f) * 0.5f))
+                    val cInner = (sheen * 210f).toInt().coerceIn(0, 255).toByte()
+                    val cOuter = (sheen * 255f).toInt().coerceIn(0, 255).toByte()
+
+                    buffer.putFloat(ix); buffer.putFloat(iy); buffer.putFloat(iz)
+                    buffer.put(cInner); buffer.put(cInner); buffer.put(cOuter); buffer.put(255.toByte())
+
+                    buffer.putFloat(ox); buffer.putFloat(oy); buffer.putFloat(oz)
+                    buffer.put(cOuter); buffer.put(cOuter); buffer.put(255.toByte()); buffer.put(255.toByte())
+                }
+                true
+            }
+            raw.populateIndicesBuffer { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                for (i in 0 until segments) {
+                    val v0 = i * 2
+                    val v1 = v0 + 1
+                    val v2 = v0 + 2
+                    val v3 = v0 + 3
+                    buffer.putInt(v0); buffer.putInt(v1); buffer.putInt(v2)
+                    buffer.putInt(v1); buffer.putInt(v3); buffer.putInt(v2)
+                }
+                true
+            }
+            return MeshResource.createWithRawMesh(raw, "pal3d_chassis")
+        }
+
+        /**
+         * Builds a crisp 8-faceted 3D diamond/octahedron crystal for the Mood Theme switcher!
+         */
+        private fun createFacetedDiamondMesh(radius: Float, height: Float): MeshResource {
+            // 8 triangular facets * 3 unique vertices = 24 vertices (flat-shaded jewel facets!)
+            val top = Vec3f(0f, height, 0f)
+            val bot = Vec3f(0f, -height, 0f)
+            val ring = arrayOf(
+                Vec3f(radius, 0f, 0f),
+                Vec3f(0f, 0f, radius),
+                Vec3f(-radius, 0f, 0f),
+                Vec3f(0f, 0f, -radius),
+            )
+            val tris = ArrayList<Triple<Vec3f, Vec3f, Vec3f>>(8)
+            for (i in 0 until 4) {
+                val a = ring[i]
+                val b = ring[(i + 1) % 4]
+                tris.add(Triple(top, b, a))
+                tris.add(Triple(bot, a, b))
+            }
+            val bounds = BoundingBox(Vector3(0f, 0f, 0f), Vector3(radius, height, radius))
+            val desc = RawMeshDescriptorBuilder().use { b ->
+                b
+                    .streamLayout(RawMeshStreamLayout(0, 0, 16))
+                    .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.POSITION, MeshVertexAttributeType.FLOAT3, false, 0, 0))
+                    .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.COLOR, MeshVertexAttributeType.UBYTE4, true, 12, 0))
+                    .vertexCount(24)
+                    .indexCount(24)
+                    .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                    .isDynamic(false)
+                    .boundingBox(bounds)
+                    .addSubMesh(0, 24, 0, "crystal_sub", com.pico.spatial.core.ecs.resource.PrimitiveType.TRIANGLES)
+                    .build()
+            }
+            val lightDir = Vec3f(-0.35f, 0.72f, 0.60f).normalized()
+            val raw = RawMesh.create(desc)
+            raw.populateVertexBuffer(0) { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                for ((a, b, c) in tris) {
+                    val n = (b - a).cross(c - a).normalized()
+                    val lum = (0.52f + 0.48f * n.dot(lightDir).coerceAtLeast(0f)).coerceIn(0.45f, 1.0f)
+                    val ch = (lum * 255f).toInt().coerceIn(0, 255).toByte()
+                    for (p in listOf(a, b, c)) {
+                        buffer.putFloat(p.x); buffer.putFloat(p.y); buffer.putFloat(p.z)
+                        buffer.put(ch); buffer.put(ch); buffer.put(255.toByte()); buffer.put(255.toByte())
+                    }
+                }
+                true
+            }
+            raw.populateIndicesBuffer { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                for (i in 0 until 24) buffer.putInt(i)
+                true
+            }
+            return MeshResource.createWithRawMesh(raw, "pal3d_diamond_crystal")
+        }
+
+        /**
          * Pure-Kotlin helper generating the 12 floating orbital pigment swatches for a given
          * mood theme (`0..5`) and tone modifier (`0=Deep, 1=Vivid, 2=Pastel`).
          */
@@ -514,11 +981,9 @@ class SpatialPalette3D {
             val themes = BlankCanvasPalette.moodThemes
             val theme = themes[themeIndex.coerceIn(0, themes.lastIndex)]
             val result = ArrayList<PaletteColor>(ORBIT_COLOR_COUNT)
-            // First 6 orbs: curated theme pigments (modulated if user picked Deep or Pastel)
             for (swatch in theme.colors) {
                 result.add(applyToneModifier(swatch, toneMode))
             }
-            // Remaining 6 orbs: full-circle 60° spectral anchors shifted by tone modifier
             val spectrumHues = floatArrayOf(0f, 48f, 118f, 188f, 245f, 305f)
             val (sat, v) = when (toneMode) {
                 0 -> 0.88f to 0.48f
@@ -550,7 +1015,6 @@ class SpatialPalette3D {
             val up = Vec3f(0f, 1f, 0f)
             val right = up.cross(f).let { if (it.lengthSquared() > 1e-5f) it.normalized() else Vec3f(1f, 0f, 0f) }
             val trueUp = f.cross(right).normalized()
-            // Convert orthonormal basis (right, trueUp, f) to quaternion
             val m00 = right.x; val m01 = trueUp.x; val m02 = f.x
             val m10 = right.y; val m11 = trueUp.y; val m12 = f.y
             val m20 = right.z; val m21 = trueUp.z; val m22 = f.z

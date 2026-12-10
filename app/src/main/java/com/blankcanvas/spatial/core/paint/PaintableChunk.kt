@@ -370,12 +370,12 @@ class PaintableChunk(
                 if (revealing) {
                     val hNorm = ((positions[nBase + 1] - minY) * invHeight).coerceIn(0f, 1f)
                     val bandDist = kotlin.math.abs(hNorm - reveal)
-                    // Luminous cyan-pearl architectural sweep band rising from bottom to top of each scanned object
-                    val bandGlow = (1f - bandDist / 0.28f).coerceIn(0f, 1f)
-                    val tailTint = (1f - reveal) * 0.32f
-                    val mix = (bandGlow * 0.88f + tailTint).coerceIn(0f, 0.94f)
-                    rf = rf * (1f - mix) + 185f * mix
-                    gf = gf * (1f - mix) + 250f * mix
+                    // High-energy LiDAR electric cyan-white materialization sweep band
+                    val bandGlow = (1f - bandDist / 0.34f).coerceIn(0f, 1f)
+                    val tailTint = (1f - reveal) * 0.48f
+                    val mix = (bandGlow * 0.95f + tailTint).coerceIn(0f, 0.98f)
+                    rf = rf * (1f - mix) + 120f * mix
+                    gf = gf * (1f - mix) + 248f * mix
                     bf = bf * (1f - mix) + 255f * mix
                 }
 

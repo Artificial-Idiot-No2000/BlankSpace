@@ -63,6 +63,8 @@ class WhiteOutlineRenderer {
         val outlineMesh: MeshResource?,
         var silhouetteEntity: ModelEntity?,
         var silhouetteMesh: MeshResource?,
+        var scanGridEntity: ModelEntity?,
+        var scanGridMesh: MeshResource?,
         var collisionMesh: MeshResource?,
         var hasCollision: Boolean,
         val chunkRef: PaintableChunk,
@@ -90,6 +92,7 @@ class WhiteOutlineRenderer {
     private var sharedFillMaterial: UnlitMaterial? = null
     private var sharedOutlineMaterial: UnlitMaterial? = null
     private var sharedSilhouetteMaterial: UnlitMaterial? = null
+    private var sharedScanGridMaterial: UnlitMaterial? = null
     private var currentOpacityMode: CanvasOpacityMode = CanvasOpacityMode.IMMERSIVE
     private var currentWorldStyle: WorldVisualStyle = WorldVisualStyle.PURE_WHITE_INK
     private var scanningPreviewActive: Boolean = false
@@ -127,16 +130,22 @@ class WhiteOutlineRenderer {
         if (scanningPreviewActive == active) return
         scanningPreviewActive = active
         if (!active) {
-            // Settle any in-flight reveal sweeps immediately when space locks into target style
+            // Settle any in-flight reveal sweeps immediately & detach scan-only orthogonal laser grids
             for (rendered in renderedChunks.values) {
                 if (rendered.revealElapsedSec < REVEAL_DURATION_SEC) {
                     rendered.revealElapsedSec = REVEAL_DURATION_SEC
                 }
+                rendered.scanGridEntity?.let { gridEnt ->
+                    runCatching { rendered.containerEntity.removeChild(gridEnt); gridEnt.destroy() }
+                }
+                rendered.scanGridEntity = null
+                rendered.scanGridMesh?.let { runCatching { it.close() } }
+                rendered.scanGridMesh = null
                 rendered.chunkRef.setScanRevealProgress(1f)
                 rendered.chunkRef.markDirty()
             }
         } else {
-            // Start holographic scan veil directly at translucent 24% without flashing opaque white
+            // Start holographic scan veil directly at translucent 34% without flashing opaque white
             currentRenderedAlpha = WorldVisualStyle.SCAN_VEIL_ALPHA
             for (rendered in renderedChunks.values) {
                 rendered.chunkRef.markDirty()
@@ -303,6 +312,27 @@ class WhiteOutlineRenderer {
      * automatically revealing a crisp view-dependent dark ink silhouette around every curved
      * surface (cylinders, spheres, rounded furniture, pillows) from all 360° viewing angles.
      */
+    private fun getOrCreateScanGridMaterial(): UnlitMaterial {
+        val existing = sharedScanGridMaterial
+        if (existing != null) return existing
+        return UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(
+                Color4(
+                    WorldVisualStyle.SCAN_GRID_R,
+                    WorldVisualStyle.SCAN_GRID_G,
+                    WorldVisualStyle.SCAN_GRID_B,
+                    WorldVisualStyle.SCAN_GRID_ALPHA,
+                ),
+            )
+            setOpacity(WorldVisualStyle.SCAN_GRID_ALPHA)
+            setPolygonFillMode(PolygonFillMode.LINE)
+            setCullingMode(MaterialCullingMode.NONE)
+            setApplyToneMapping(false)
+            setDepthWrite(false)
+            toGlobal()
+        }.also { sharedScanGridMaterial = it }
+    }
+
     private fun getOrCreateSilhouetteMaterial(): UnlitMaterial {
         val existing = sharedSilhouetteMaterial
         if (existing != null) return existing
@@ -389,9 +419,23 @@ class WhiteOutlineRenderer {
                 null
             }
 
+            // During active Holo-LiDAR scanning, project a razor-sharp 0.5m orthogonal architectural
+            // laser grid onto scanned surfaces so scanned walls/floors pop unmistakably vs bare holes!
+            val scanGridMesh = if (scanningPreviewActive) buildScanGridMesh(chunk) else null
+            val scanGridEntity = if (scanGridMesh != null) {
+                ModelEntity(scanGridMesh, getOrCreateScanGridMaterial()).apply {
+                    setName("ScanGrid_${chunk.id}")
+                }
+            } else {
+                null
+            }
+
             container.addChild(fillEntity)
             if (outlineEntity != null) {
                 container.addChild(outlineEntity)
+            }
+            if (scanGridEntity != null) {
+                container.addChild(scanGridEntity)
             }
             if (silhouetteEntity != null) {
                 container.addChild(silhouetteEntity)
@@ -407,6 +451,8 @@ class WhiteOutlineRenderer {
                 outlineMesh = outlineMesh,
                 silhouetteEntity = silhouetteEntity,
                 silhouetteMesh = silhouetteMesh,
+                scanGridEntity = scanGridEntity,
+                scanGridMesh = scanGridMesh,
                 collisionMesh = collisionMesh,
                 hasCollision = collisionMesh != null,
                 chunkRef = chunk,
@@ -903,6 +949,7 @@ class WhiteOutlineRenderer {
         runCatching { removed.fillMesh.close() }
         runCatching { removed.outlineMesh?.close() }
         runCatching { removed.silhouetteMesh?.close() }
+        runCatching { removed.scanGridMesh?.close() }
         runCatching { removed.collisionMesh?.close() }
     }
 
@@ -917,6 +964,7 @@ class WhiteOutlineRenderer {
         sharedFillMaterial = null
         sharedOutlineMaterial = null
         sharedSilhouetteMaterial = null
+        sharedScanGridMaterial = null
     }
 
     private fun buildDynamicFillMesh(chunk: PaintableChunk): MeshResource {
@@ -1226,10 +1274,86 @@ class WhiteOutlineRenderer {
         return MeshResource.createWithRawMesh(rawMesh, "collision_${chunk.id}")
     }
 
+    /**
+     * Builds a scan-mode-only 0.5m orthogonal architectural LiDAR laser grid mesh (`PrimitiveType.LINES`)
+     * directly on top of scanned geometry (zero ugly diagonal triangle wireframe!).
+     */
+    private fun buildScanGridMesh(chunk: PaintableChunk): MeshResource? {
+        val segCoords = extractOrthogonalScanGridLines(chunk.data, spacingMeters = SCAN_GRID_SPACING_METERS)
+        val vertCount = segCoords.size / 3
+        if (vertCount < 2) return null
+
+        val (minB, maxB) = chunk.data.computeBounds()
+        val center = Vector3(
+            (minB.x + maxB.x) * 0.5f,
+            (minB.y + maxB.y) * 0.5f,
+            (minB.z + maxB.z) * 0.5f,
+        )
+        val halfExtent = Vector3(
+            ((maxB.x - minB.x) * 0.5f + 0.02f).coerceAtLeast(0.02f),
+            ((maxB.y - minB.y) * 0.5f + 0.02f).coerceAtLeast(0.02f),
+            ((maxB.z - minB.z) * 0.5f + 0.02f).coerceAtLeast(0.02f),
+        )
+
+        val descriptor = RawMeshDescriptorBuilder().use { builder ->
+            builder
+                .streamLayout(RawMeshStreamLayout(0, 0, 16))
+                .streamAttribute(
+                    RawMeshStreamAttribute(
+                        attribute = MeshVertexAttribute.POSITION,
+                        valueType = MeshVertexAttributeType.FLOAT3,
+                        isNormalized = false,
+                        recordByteOffset = 0,
+                        streamLayoutIndex = 0,
+                    ),
+                )
+                .streamAttribute(
+                    RawMeshStreamAttribute(
+                        attribute = MeshVertexAttribute.COLOR,
+                        valueType = MeshVertexAttributeType.UBYTE4,
+                        isNormalized = true,
+                        recordByteOffset = 12,
+                        streamLayoutIndex = 0,
+                    ),
+                )
+                .vertexCount(vertCount)
+                .indexCount(vertCount)
+                .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                .isDynamic(false)
+                .boundingBox(BoundingBox(center, halfExtent))
+                .addSubMesh(0, vertCount, 0, "scan_grid_submesh", PrimitiveType.LINES)
+                .build()
+        }
+
+        val rawMesh = RawMesh.create(descriptor)
+        rawMesh.populateVertexBuffer(0) { buffer ->
+            buffer.order(ByteOrder.nativeOrder())
+            var i = 0
+            while (i + 2 < segCoords.size) {
+                buffer.putFloat(segCoords[i])
+                buffer.putFloat(segCoords[i + 1])
+                buffer.putFloat(segCoords[i + 2])
+                buffer.putInt(-1) // 0xFFFFFFFF pure white RGBA
+                i += 3
+            }
+            true
+        }
+        rawMesh.populateIndicesBuffer { buffer ->
+            buffer.order(ByteOrder.nativeOrder())
+            for (v in 0 until vertCount) {
+                buffer.putInt(v)
+            }
+            true
+        }
+        return MeshResource.createWithRawMesh(rawMesh, "scangrid_${chunk.id}")
+    }
+
     companion object {
         private const val TAG = "WhiteOutlineRenderer"
         private const val SCAN_PREVIEW_ALPHA = 0.72f
-        private const val REVEAL_DURATION_SEC = 1.25f
+        private const val REVEAL_DURATION_SEC = 0.90f
+        private const val SCAN_GRID_SPACING_METERS = 0.50f
+        private const val SCAN_GRID_NORMAL_OFFSET = 0.0030f
         private const val GEOMETRY_STREAM_SLOT = 0
         private const val COLOR_STREAM_SLOT = 1
         private const val NORMAL_OUTLINE_OFFSET = 0.0024f
@@ -1237,5 +1361,133 @@ class WhiteOutlineRenderer {
         const val COLLISION_GROUP_CANVAS: UInt = 2u
         const val COLLISION_GROUP_SPIRIT: UInt = 4u
         const val COLLISION_GROUP_RAY: UInt = 8u
+
+        /**
+         * Pure-Kotlin architectural plane-slicer generating crisp orthogonal world-space laser grid
+         * segments (`x0,y0,z0, x1,y1,z1, ...`) exclusively on scanned triangles (zero diagonal wireframe!).
+         */
+        fun extractOrthogonalScanGridLines(
+            data: SpatialMeshChunkData,
+            spacingMeters: Float = SCAN_GRID_SPACING_METERS,
+            maxSegments: Int = 640,
+        ): FloatArray {
+            val pos = data.positions
+            val idx = data.indices
+            val triCount = idx.size / 3
+            if (triCount <= 0 || spacingMeters <= 0.05f) return FloatArray(0)
+
+            val out = FloatArray(maxSegments * 6)
+            var outFloatCount = 0
+            val maxFloats = maxSegments * 6
+
+            fun sliceTriangleAxis(
+                ax: Float, ay: Float, az: Float,
+                bx: Float, by: Float, bz: Float,
+                cx: Float, cy: Float, cz: Float,
+                nx: Float, ny: Float, nz: Float,
+                axis: Int,
+            ) {
+                val va = when (axis) { 0 -> ax; 1 -> ay; else -> az }
+                val vb = when (axis) { 0 -> bx; 1 -> by; else -> bz }
+                val vc = when (axis) { 0 -> cx; 1 -> cy; else -> cz }
+                val minV = minOf(va, vb, vc)
+                val maxV = maxOf(va, vb, vc)
+                if (maxV - minV < 1e-4f) return
+
+                val kStart = kotlin.math.ceil((minV + 1e-4f) / spacingMeters).toInt()
+                val kEnd = kotlin.math.floor((maxV - 1e-4f) / spacingMeters).toInt()
+                if (kStart > kEnd) return
+
+                val ox = nx * SCAN_GRID_NORMAL_OFFSET
+                val oy = ny * SCAN_GRID_NORMAL_OFFSET
+                val oz = nz * SCAN_GRID_NORMAL_OFFSET
+
+                for (k in kStart..kEnd) {
+                    if (outFloatCount + 6 > maxFloats) return
+                    val p = k * spacingMeters
+                    var hitCount = 0
+                    var p0x = 0f; var p0y = 0f; var p0z = 0f
+                    var p1x = 0f; var p1y = 0f; var p1z = 0f
+
+                    fun checkEdge(
+                        x0: Float, y0: Float, z0: Float, w0: Float,
+                        x1: Float, y1: Float, z1: Float, w1: Float,
+                    ) {
+                        val d0 = w0 - p
+                        val d1 = w1 - p
+                        if ((d0 < 0f && d1 >= 0f) || (d0 >= 0f && d1 < 0f)) {
+                            val denom = w1 - w0
+                            if (kotlin.math.abs(denom) < 1e-6f) return
+                            val t = (p - w0) / denom
+                            val ix = x0 + (x1 - x0) * t + ox
+                            val iy = y0 + (y1 - y0) * t + oy
+                            val iz = z0 + (z1 - z0) * t + oz
+                            if (hitCount == 0) {
+                                p0x = ix; p0y = iy; p0z = iz
+                                hitCount = 1
+                            } else if (hitCount == 1) {
+                                p1x = ix; p1y = iy; p1z = iz
+                                hitCount = 2
+                            }
+                        }
+                    }
+
+                    checkEdge(ax, ay, az, va, bx, by, bz, vb)
+                    checkEdge(bx, by, bz, vb, cx, cy, cz, vc)
+                    checkEdge(cx, cy, cz, vc, ax, ay, az, va)
+
+                    if (hitCount == 2) {
+                        val dx = p1x - p0x; val dy = p1y - p0y; val dz = p1z - p0z
+                        if (dx * dx + dy * dy + dz * dz > 1e-5f) {
+                            out[outFloatCount++] = p0x
+                            out[outFloatCount++] = p0y
+                            out[outFloatCount++] = p0z
+                            out[outFloatCount++] = p1x
+                            out[outFloatCount++] = p1y
+                            out[outFloatCount++] = p1z
+                        }
+                    }
+                }
+            }
+
+            var t = 0
+            while (t < triCount && outFloatCount + 6 <= maxFloats) {
+                val base = t * 3
+                val i0 = idx[base] * 3
+                val i1 = idx[base + 1] * 3
+                val i2 = idx[base + 2] * 3
+                if (i0 + 2 < pos.size && i1 + 2 < pos.size && i2 + 2 < pos.size) {
+                    val ax = pos[i0]; val ay = pos[i0 + 1]; val az = pos[i0 + 2]
+                    val bx = pos[i1]; val by = pos[i1 + 1]; val bz = pos[i1 + 2]
+                    val cx = pos[i2]; val cy = pos[i2 + 1]; val cz = pos[i2 + 2]
+
+                    val ux = bx - ax; val uy = by - ay; val uz = bz - az
+                    val vx = cx - ax; val vy = cy - ay; val vz = cz - az
+                    val fnx = uy * vz - uz * vy
+                    val fny = uz * vx - ux * vz
+                    val fnz = ux * vy - uy * vx
+                    val fLen = kotlin.math.sqrt(fnx * fnx + fny * fny + fnz * fnz)
+                    if (fLen > 1e-5f) {
+                        val nx = fnx / fLen; val ny = fny / fLen; val nz = fnz / fLen
+                        val anx = kotlin.math.abs(nx); val any = kotlin.math.abs(ny); val anz = kotlin.math.abs(nz)
+                        if (any > 0.65f) {
+                            // Horizontal surface (Floor / Ceiling / Table): X & Z architectural grid
+                            sliceTriangleAxis(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, 0)
+                            sliceTriangleAxis(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, 2)
+                        } else if (anz >= anx) {
+                            // Wall along X: X & Y architectural grid
+                            sliceTriangleAxis(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, 0)
+                            sliceTriangleAxis(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, 1)
+                        } else {
+                            // Wall along Z: Z & Y architectural grid
+                            sliceTriangleAxis(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, 2)
+                            sliceTriangleAxis(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, 1)
+                        }
+                    }
+                }
+                t++
+            }
+            return if (outFloatCount == out.size) out else out.copyOf(outFloatCount)
+        }
     }
 }

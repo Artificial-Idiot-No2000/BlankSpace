@@ -143,19 +143,23 @@ enum class WorldVisualStyle(
 
     companion object {
         /**
-         * Dedicated Holographic Glass Veil specification used during active room scanning:
-         * - Ultra-light translucent pearl-cyan surface veil (~24% opacity) keeps real furniture
-         *   crystal-clear while clearly distinguishing scanned vs unscanned space.
-         * - Luminous ice-cyan architectural contour edges (reusing the EXACT same unified
-         *   `contourEdges` as all target creative styles!).
+         * Dedicated Holo-LiDAR Architectural Scan specification used during active room scanning:
+         * - Crystalline translucent sapphire-cyan glass veil (34% opacity) contrasts unmistakably
+         *   against warm real-world passthrough while keeping furniture & obstacles crystal clear.
+         * - Luminous electric-cyan architectural contours + 0.5m orthogonal architectural laser grid
+         *   (reusing the EXACT same unified geometry & `contourEdges` as all 4 target styles!).
          */
-        const val SCAN_VEIL_ALPHA = 0.24f
-        const val SCAN_VEIL_R = 0.46f
-        const val SCAN_VEIL_G = 0.90f
-        const val SCAN_VEIL_B = 1.00f
-        const val SCAN_CONTOUR_R = 0.16f
-        const val SCAN_CONTOUR_G = 0.95f
+        const val SCAN_VEIL_ALPHA = 0.34f
+        const val SCAN_VEIL_R = 0.14f
+        const val SCAN_VEIL_G = 0.72f
+        const val SCAN_VEIL_B = 0.98f
+        const val SCAN_CONTOUR_R = 0.12f
+        const val SCAN_CONTOUR_G = 0.98f
         const val SCAN_CONTOUR_B = 1.00f
+        const val SCAN_GRID_R = 0.05f
+        const val SCAN_GRID_G = 0.92f
+        const val SCAN_GRID_B = 1.00f
+        const val SCAN_GRID_ALPHA = 0.72f
 
         fun fromId(id: String?): WorldVisualStyle =
             entries.firstOrNull { it.id == id } ?: PURE_WHITE_INK
