@@ -65,6 +65,7 @@ import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.ui.theme.CloudCrystalTokens
 import com.blankcanvas.spatial.ui.theme.TerritoryTugBar
+import com.blankcanvas.spatial.ui.theme.registerSpatialUiSurface
 import com.pico.spatial.core.container.SpatialViewContent
 import com.pico.spatial.core.ecs.AnchorComponent
 import com.pico.spatial.core.ecs.AnchorEntity
@@ -124,8 +125,8 @@ fun BlankCanvasStage() {
     val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
     val canUndo by BlankCanvasCoordinator.canUndo.collectAsState()
 
-    // Keep Toolbox closed during initial room scanning so the user has an unobstructed 360° view
-    var toolboxOpen by remember { mutableStateOf(false) }
+    // Tracks last SpatialView pointer press timestamp to deduplicate tap-on-release double painting
+    val lastSpatialPointerPressMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var spatialViewContent by remember { mutableStateOf<SpatialViewContent?>(null) }
 
     val hmdProvider = remember { HMDTrackingProvider() }
@@ -194,7 +195,7 @@ fun BlankCanvasStage() {
         runCatching { handProvider.start() }
 
         val openMainPanels = {
-            if (toolboxOpen) {
+            if (BlankCanvasCoordinator.isToolboxMounted) {
                 runCatching {
                     spatialNavigator.openWindowContainer(
                         id = WINDOW_TOOLBOX_ID,
@@ -255,24 +256,38 @@ fun BlankCanvasStage() {
                     }
                 }
                 SpatialWindowCommand.OpenToolboxWindow -> {
-                    toolboxOpen = true
+                    BlankCanvasCoordinator.notifyUiInteraction(320L)
                     runCatching {
+                        if (BlankCanvasCoordinator.shouldResummonToolboxToCenter()) {
+                            // Menu is open behind/outside the user's current FOV: close & reopen to center it!
+                            spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                            delay(90L)
+                        }
+                        BlankCanvasCoordinator.recordToolboxSpawnPose()
                         spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                     }
                 }
                 SpatialWindowCommand.CloseToolboxWindow -> {
-                    toolboxOpen = false
+                    BlankCanvasCoordinator.setUiSurfaceHovered("toolbox_window", false)
                     runCatching {
                         spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                     }
                 }
                 SpatialWindowCommand.ToggleToolboxWindow -> {
-                    toolboxOpen = !toolboxOpen
+                    BlankCanvasCoordinator.notifyUiInteraction(320L)
                     runCatching {
-                        if (toolboxOpen) {
-                            spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                        if (BlankCanvasCoordinator.isToolboxMounted) {
+                            if (BlankCanvasCoordinator.shouldResummonToolboxToCenter()) {
+                                spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                                delay(90L)
+                                BlankCanvasCoordinator.recordToolboxSpawnPose()
+                                spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                            } else {
+                                spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                            }
                         } else {
-                            spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                            BlankCanvasCoordinator.recordToolboxSpawnPose()
+                            spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                         }
                     }
                 }
@@ -440,11 +455,24 @@ fun BlankCanvasStage() {
                     context = context,
                     targetedToEntity = TargetEntity.any(),
                 ) { pointers ->
+                    if (!BlankCanvasCoordinator.isSpaceLocked.value || BlankCanvasCoordinator.isUiPointerActive()) {
+                        return@detectSpatialPointerEvent false
+                    }
                     var consumed = false
                     var anyPressed = false
+                    val nowMs = java.lang.System.currentTimeMillis()
                     for (pointer in pointers) {
                         if (!pointer.pressed) continue
+                        val target = pointer.targetedEntity
+                        val isValidPaintTarget = target == null ||
+                            BlankCanvasCoordinator.renderer.isCanvasEntity(target) ||
+                            BlankCanvasCoordinator.aiSpiritSystem.resolveSpiritId(target) != null
+                        if (!isValidPaintTarget) continue
+
                         anyPressed = true
+                        lastSpatialPointerPressMs.set(nowMs)
+                        BlankCanvasCoordinator.markSpatialPointerConsumed(nowMs)
+
                         val content = spatialViewContent
                         val hitWorld = if (content != null) {
                             runCatching {
@@ -465,7 +493,7 @@ fun BlankCanvasStage() {
                         if (hitWorld != null) {
                             BlankCanvasCoordinator.handleSurfaceInteraction(
                                 hitPosition = hitWorld,
-                                targetEntity = pointer.targetedEntity,
+                                targetEntity = target,
                             )
                             consumed = true
                         } else {
@@ -473,18 +501,33 @@ fun BlankCanvasStage() {
                             consumed = true
                         }
                     }
-                    if (!anyPressed) {
+                    if (!anyPressed && lastSpatialPointerPressMs.get() > 0L) {
                         BlankCanvasCoordinator.breakFineStrokeChain()
                     }
                     consumed
                 }
             }
-            // Crisp single-tap interaction (especially responsive for Semantic One-Click Fill & Paint Bomb)
+            // Crisp single-tap interaction (deduplicated against detectSpatialPointerEvent to prevent double dots)
             .pointerInput(context, density) {
                 detectSpatialTapGesture(
                     context = context,
                     targetedToEntity = TargetEntity.any(),
                 ) { tap ->
+                    val nowMs = java.lang.System.currentTimeMillis()
+                    if (!BlankCanvasCoordinator.isSpaceLocked.value || BlankCanvasCoordinator.isUiPointerActive(nowMs)) {
+                        return@detectSpatialTapGesture
+                    }
+                    if (nowMs - lastSpatialPointerPressMs.get() < 220L) {
+                        // Already painted cleanly on press by detectSpatialPointerEvent; avoid duplicate stroke!
+                        return@detectSpatialTapGesture
+                    }
+                    val target = tap.targetEntity
+                    val isValidPaintTarget = target == null ||
+                        BlankCanvasCoordinator.renderer.isCanvasEntity(target) ||
+                        BlankCanvasCoordinator.aiSpiritSystem.resolveSpiritId(target) != null
+                    if (!isValidPaintTarget) return@detectSpatialTapGesture
+
+                    BlankCanvasCoordinator.markSpatialPointerConsumed(nowMs)
                     val content = spatialViewContent
                     val hitWorld = if (content != null) {
                         runCatching {
@@ -505,7 +548,7 @@ fun BlankCanvasStage() {
                     if (hitWorld != null) {
                         BlankCanvasCoordinator.handleSurfaceInteraction(
                             hitPosition = hitWorld,
-                            targetEntity = tap.targetEntity,
+                            targetEntity = target,
                         )
                     } else {
                         BlankCanvasCoordinator.sprayAlongRay()
@@ -569,6 +612,7 @@ fun BlankCanvasStage() {
 
                     Column(
                         modifier = Modifier
+                            .registerSpatialUiSurface("hud_top_banner")
                             .width(420.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .background(CloudCrystalTokens.WindowBackdrop)
@@ -704,6 +748,7 @@ fun BlankCanvasStage() {
             AttachmentPanel(id = ATTACHMENT_RETICLE) {
                 Row(
                     modifier = Modifier
+                        .registerSpatialUiSurface("hud_bottom_dock")
                         .clip(RoundedCornerShape(24.dp))
                         .background(CloudCrystalTokens.WindowBackdrop)
                         .border(1.dp, CloudCrystalTokens.WindowBorder, RoundedCornerShape(24.dp))
@@ -825,6 +870,7 @@ private fun GuidedScanCompassBanner(
 
     Row(
         modifier = Modifier
+            .registerSpatialUiSurface("hud_top_banner")
             .width(548.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(CloudCrystalTokens.WindowBackdrop)

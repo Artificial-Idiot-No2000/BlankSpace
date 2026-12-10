@@ -181,6 +181,13 @@ data class PaletteColor(
     val paintColor: PaintColor = if (isEraser) PaintColor.WHITE else PaintColor.fromArgb(argb)
 }
 
+data class PaletteMoodTheme(
+    val id: String,
+    val nameZh: String,
+    val accentArgb: Int,
+    val colors: List<PaletteColor>,
+)
+
 /**
  * Team color matchup preset for Territory Battle mode.
  */
@@ -257,6 +264,115 @@ object BlankCanvasPalette {
         PaletteColor("charcoal", "炭墨黑", CHARCOAL_BLACK),
         PaletteColor("eraser", "漂白橡皮", BLEACH_WHITE, isEraser = true),
     )
+
+    val eraserSwatch: PaletteColor = swatches.last()
+
+    /** 6 curated VR mood themes (36 harmonious studio pigments) for 1-tap aesthetic switching. */
+    val moodThemes: List<PaletteMoodTheme> = listOf(
+        PaletteMoodTheme(
+            id = "neon",
+            nameZh = "霓虹",
+            accentArgb = ELECTRIC_CYAN,
+            colors = listOf(
+                PaletteColor("cyan", "电光青", ELECTRIC_CYAN),
+                PaletteColor("magenta", "霓虹品红", NEON_MAGENTA),
+                PaletteColor("yellow", "明黄", CANARY_YELLOW),
+                PaletteColor("lime", "荧光青柠", ACID_LIME),
+                PaletteColor("violet", "电光紫", ULTRA_VIOLET),
+                PaletteColor("orange", "珊瑚橙", CORAL_ORANGE),
+            ),
+        ),
+        PaletteMoodTheme(
+            id = "studio",
+            nameZh = "画室",
+            accentArgb = COBALT_BLUE,
+            colors = listOf(
+                PaletteColor("cobalt", "钴蓝", COBALT_BLUE),
+                PaletteColor("crimson", "绯红", CRIMSON_RED),
+                PaletteColor("amber", "琥珀金", AMBER_GOLD),
+                PaletteColor("mint", "薄荷绿", MINT_EMERALD),
+                PaletteColor("sky", "晴空蓝", SKY_AZURE),
+                PaletteColor("sakura", "樱花粉", SAKURA_PINK),
+            ),
+        ),
+        PaletteMoodTheme(
+            id = "morandi",
+            nameZh = "奶油",
+            accentArgb = LAVENDER_SOFT,
+            colors = listOf(
+                PaletteColor("mist_blue", "雾霾蓝", MIST_BLUE),
+                PaletteColor("matcha", "抹茶绿", MATCHA_GREEN),
+                PaletteColor("lavender", "薰衣草", LAVENDER_SOFT),
+                PaletteColor("peach", "蜜桃杏", PEACH_CREAM),
+                PaletteColor("rose_dust", "豆沙粉", ROSE_DUST),
+                PaletteColor("butter", "奶油黄", BUTTER_YELLOW),
+            ),
+        ),
+        PaletteMoodTheme(
+            id = "sunset",
+            nameZh = "日落",
+            accentArgb = CORAL_ORANGE,
+            colors = listOf(
+                PaletteColor("sun_gold", "落日金", 0xFFFFB703.toInt()),
+                PaletteColor("sun_tangerine", "橘子海", 0xFFFB8500.toInt()),
+                PaletteColor("sun_coral", "晚霞红", 0xFFFF595E.toInt()),
+                PaletteColor("sun_rose", "玫瑰紫", 0xFFD63384.toInt()),
+                PaletteColor("sun_plum", "暮色梅", 0xFF7B2CBF.toInt()),
+                PaletteColor("sun_twilight", "夜幕蓝", 0xFF2B2D6E.toInt()),
+            ),
+        ),
+        PaletteMoodTheme(
+            id = "forest",
+            nameZh = "森系",
+            accentArgb = MINT_EMERALD,
+            colors = listOf(
+                PaletteColor("for_sprout", "嫩芽绿", 0xFF80ED99.toInt()),
+                PaletteColor("for_jade", "翡翠青", 0xFF38A3A5.toInt()),
+                PaletteColor("for_pine", "松柏绿", FOREST_GREEN),
+                PaletteColor("for_olive", "橄榄苔", 0xFF6B8E23.toInt()),
+                PaletteColor("for_bark", "焦糖木", CARAMEL_BROWN),
+                PaletteColor("for_sand", "暖沙米", 0xFFDDB892.toInt()),
+            ),
+        ),
+        PaletteMoodTheme(
+            id = "ink",
+            nameZh = "墨韵",
+            accentArgb = SLATE_GRAY,
+            colors = listOf(
+                PaletteColor("charcoal", "炭墨黑", CHARCOAL_BLACK),
+                PaletteColor("slate", "石墨灰", SLATE_GRAY),
+                PaletteColor("ink_silver", "宣纸灰", 0xFF94A3B8.toInt()),
+                PaletteColor("indigo", "深海靛", DEEP_INDIGO),
+                PaletteColor("ink_cinnabar", "朱砂印", 0xFFC81E1E.toInt()),
+                PaletteColor("ink_ochre", "赭石棕", 0xFF92400E.toInt()),
+            ),
+        ),
+    )
+
+    /** Builds a custom [PaletteColor] directly from VR Color Wheel HSV `(hueDeg, sat, value)`. */
+    fun customFromHsv(hueDeg: Float, saturation: Float, value: Float): PaletteColor {
+        val argb = hsvToArgb(hueDeg, saturation, value)
+        val hex = formatHexRgb(argb)
+        return PaletteColor(id = "custom_$hex", nameZh = "自调 $hex", argb = argb)
+    }
+
+    /** Extracts exact `(hueDeg, saturation, value)` in `[0..360]`, `[0..1]`, `[0..1]` from ARGB. */
+    fun toHsv(argb: Int): Triple<Float, Float, Float> {
+        val r = ((argb ushr 16) and 0xFF) / 255f
+        val g = ((argb ushr 8) and 0xFF) / 255f
+        val b = (argb and 0xFF) / 255f
+        val cMax = max(r, max(g, b))
+        val cMin = min(r, min(g, b))
+        val delta = cMax - cMin
+        val hue = when {
+            delta < 1e-4f -> 200f
+            cMax == r -> 60f * (((g - b) / delta) % 6f)
+            cMax == g -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }.let { if (it < 0f) it + 360f else it }
+        val sat = if (cMax < 1e-4f) 0f else delta / cMax
+        return Triple(hue, sat.coerceIn(0f, 1f), cMax.coerceIn(0f, 1f))
+    }
 
     /**
      * Builds a custom [PaletteColor] from continuous `hueDeg` in `[0..360]` and artistic `tone` in `[0..1]`:

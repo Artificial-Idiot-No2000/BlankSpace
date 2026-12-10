@@ -82,12 +82,53 @@ sealed class SpatialWindowCommand {
     data object ToggleToolboxWindow : SpatialWindowCommand()
 }
 
+/** Pure-Kotlin input arbitration & toolbox FOV recall logic (100% JVM unit-testable without Android Main looper). */
+object InputGuardLogic {
+    const val TRIGGER_UI_GUARD_MS = 65L
+    const val SPATIAL_POINTER_DEDUP_MS = 220L
+
+    fun evaluateTriggerSprayAllowed(
+        isSpaceLocked: Boolean,
+        isTriggerHeld: Boolean,
+        wasTriggerHeld: Boolean,
+        isUiActive: Boolean,
+        alreadySuppressed: Boolean,
+        triggerHeldDurationMs: Long,
+        msSinceSpatialPointer: Long,
+    ): Pair<Boolean, Boolean> {
+        if (!isTriggerHeld) return Pair(false, false)
+        val suppressed = alreadySuppressed || isUiActive || !isSpaceLocked
+        if (suppressed) return Pair(false, true)
+        if (msSinceSpatialPointer < SPATIAL_POINTER_DEDUP_MS) return Pair(false, false)
+        if (!wasTriggerHeld || triggerHeldDurationMs < TRIGGER_UI_GUARD_MS) return Pair(false, false)
+        return Pair(true, false)
+    }
+
+    fun shouldResummonToolboxToCenter(
+        isToolboxMounted: Boolean,
+        toolboxAnchorPos: Vec3f?,
+        eyeOrigin: Vec3f,
+        eyeForward: Vec3f,
+    ): Boolean {
+        if (!isToolboxMounted) return false
+        val anchor = toolboxAnchorPos ?: return true
+        val delta = anchor - eyeOrigin
+        val dist = delta.length()
+        if (dist < 0.45f || dist > 2.25f) return true
+        val alignment = (delta * (1f / dist)).dot(eyeForward.normalized())
+        // cos(28 degrees) ~= 0.883
+        return alignment < 0.883f
+    }
+}
+
 /**
  * Central application coordinator bridging BlankCanvas's Full Space 3D [Stage]
  * and its 3 independent Cloud Crystal Compose [WindowContainer]s.
  */
 object BlankCanvasCoordinator {
     private const val TAG = "BlankCanvasCoord"
+    private const val TRIGGER_UI_GUARD_MS = 65L
+    private const val SPATIAL_POINTER_DEDUP_MS = 220L
 
     val isSpatialEmulator: Boolean by lazy {
         if (!SpatialBuild.isSpatialPlatform()) {
@@ -205,7 +246,26 @@ object BlankCanvasCoordinator {
 
     private var lastTriggerSprayMs: Long = 0L
     private var wasTriggerHeld: Boolean = false
+    @Volatile
+    private var triggerHeldStartMs: Long = 0L
+    @Volatile
+    private var suppressTriggerUntilRelease: Boolean = false
+    @Volatile
+    private var uiSuppressSprayUntilMs: Long = 0L
+    @Volatile
+    private var lastSpatialPointerMs: Long = 0L
+    private val hoveredUiSurfaces = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val sprayRandom = Random.Default
+
+    @Volatile
+    var isToolboxMounted: Boolean = false
+        private set
+
+    @Volatile
+    private var toolboxAnchorPos: Vec3f? = null
+
+    private val _toolboxPageIndex = MutableStateFlow(0)
+    val toolboxPageIndex: StateFlow<Int> = _toolboxPageIndex.asStateFlow()
 
     // VSync-locked pose sync callback registered by BlankCanvasStage (eliminates 16ms coroutine judder)
     @Volatile
@@ -561,8 +621,94 @@ object BlankCanvasCoordinator {
         setBrushRadiusMeters(BrushSizeRange.sliderToRadius(nextT))
     }
 
+    fun setToolboxPageIndex(index: Int) {
+        _toolboxPageIndex.value = index.coerceIn(0, 2)
+    }
+
+    fun setToolboxMounted(mounted: Boolean) {
+        isToolboxMounted = mounted
+        if (!mounted) {
+            setUiSurfaceHovered("toolbox_window", false)
+        } else {
+            recordToolboxSpawnPose()
+        }
+    }
+
+    fun recordToolboxSpawnPose(
+        eyeOrigin: Vec3f = latestEyeOrigin,
+        eyeForward: Vec3f = latestEyeForward,
+    ) {
+        val fwd = eyeForward.normalized()
+        toolboxAnchorPos = eyeOrigin + fwd * 1.15f
+    }
+
+    /**
+     * Returns true when the Toolbox window is already mounted in 3D space, but has fallen
+     * outside the user's comfortable center FOV (turned > ~28° away or walked too close/far).
+     */
+    fun shouldResummonToolboxToCenter(
+        eyeOrigin: Vec3f = latestEyeOrigin,
+        eyeForward: Vec3f = latestEyeForward,
+    ): Boolean = InputGuardLogic.shouldResummonToolboxToCenter(
+        isToolboxMounted = isToolboxMounted,
+        toolboxAnchorPos = toolboxAnchorPos,
+        eyeOrigin = eyeOrigin,
+        eyeForward = eyeForward,
+    )
+
+    /** Tracks whether the controller/hand/mouse pointer is currently hovering over any Compose UI surface. */
+    fun setUiSurfaceHovered(surfaceId: String, hovered: Boolean) {
+        if (hovered) {
+            hoveredUiSurfaces.add(surfaceId)
+        } else {
+            hoveredUiSurfaces.remove(surfaceId)
+        }
+    }
+
+    /**
+     * Suppresses paint-gun trigger firing briefly whenever the user interacts with ANY UI button
+     * (e.g. Undo pill, Menu button, Palette wheel) so clicking UI never sprays a stray dot behind it.
+     */
+    fun notifyUiInteraction(graceMs: Long = 260L) {
+        val until = java.lang.System.currentTimeMillis() + graceMs
+        if (until > uiSuppressSprayUntilMs) {
+            uiSuppressSprayUntilMs = until
+        }
+        if (wasTriggerHeld) {
+            suppressTriggerUntilRelease = true
+        }
+    }
+
+    /** Marks that SpatialView's own pointer/tap handler already painted this press (prevents duplicate muzzle fire). */
+    fun markSpatialPointerConsumed(nowMs: Long = java.lang.System.currentTimeMillis()) {
+        lastSpatialPointerMs = nowMs
+    }
+
+    fun isUiPointerActive(nowMs: Long = java.lang.System.currentTimeMillis()): Boolean =
+        hoveredUiSurfaces.isNotEmpty() || nowMs < uiSuppressSprayUntilMs
+
+    /** Pure-logic decision gate for controller trigger spraying (unit-tested for BUG-017 & BUG-018). */
+    internal fun evaluateTriggerSprayAllowed(
+        isSpaceLocked: Boolean,
+        isTriggerHeld: Boolean,
+        wasTriggerHeld: Boolean,
+        isUiActive: Boolean,
+        alreadySuppressed: Boolean,
+        triggerHeldDurationMs: Long,
+        msSinceSpatialPointer: Long,
+    ): Pair<Boolean, Boolean> = InputGuardLogic.evaluateTriggerSprayAllowed(
+        isSpaceLocked = isSpaceLocked,
+        isTriggerHeld = isTriggerHeld,
+        wasTriggerHeld = wasTriggerHeld,
+        isUiActive = isUiActive,
+        alreadySuppressed = alreadySuppressed,
+        triggerHeldDurationMs = triggerHeldDurationMs,
+        msSinceSpatialPointer = msSinceSpatialPointer,
+    )
+
     /** Undoes the last completed fine-canvas stroke/splat/erase gesture (up to 30 steps). */
     fun undoLastStroke(): Boolean {
+        notifyUiInteraction(280L)
         val ok = surfaceCanvas.buffer.undo()
         if (ok) {
             paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
@@ -575,6 +721,7 @@ object BlankCanvasCoordinator {
 
     /** Re-applies the last undone fine-canvas stroke/splat/erase gesture. */
     fun redoLastStroke(): Boolean {
+        notifyUiInteraction(280L)
         val ok = surfaceCanvas.buffer.redo()
         if (ok) {
             paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
@@ -1064,15 +1211,33 @@ object BlankCanvasCoordinator {
         if (_gunHoldSource.value != source) {
             _gunHoldSource.value = source
         }
-        if (isTriggerHeld) {
-            val nowMs = java.lang.System.currentTimeMillis()
+        val nowMs = java.lang.System.currentTimeMillis()
+        if (isTriggerHeld && !wasTriggerHeld) {
+            triggerHeldStartMs = nowMs
+        }
+        val (allowSpray, nextSuppressed) = evaluateTriggerSprayAllowed(
+            isSpaceLocked = _isSpaceLocked.value,
+            isTriggerHeld = isTriggerHeld,
+            wasTriggerHeld = wasTriggerHeld,
+            isUiActive = isUiPointerActive(nowMs),
+            alreadySuppressed = suppressTriggerUntilRelease,
+            triggerHeldDurationMs = nowMs - triggerHeldStartMs,
+            msSinceSpatialPointer = nowMs - lastSpatialPointerMs,
+        )
+        val wasSuppressedBeforeRelease = suppressTriggerUntilRelease
+        suppressTriggerUntilRelease = nextSuppressed
+
+        if (allowSpray) {
             val intervalMs = if (_brushType.value == BrushType.BOMB) 220L else 38L
             if (nowMs - lastTriggerSprayMs >= intervalMs) {
                 lastTriggerSprayMs = nowMs
                 sprayAlongRay(paintGun.muzzleOrigin, paintGun.aimDirection)
             }
-        } else if (wasTriggerHeld) {
-            breakFineStrokeChain()
+        } else if (!isTriggerHeld && wasTriggerHeld) {
+            if (!wasSuppressedBeforeRelease) {
+                breakFineStrokeChain()
+            }
+            suppressTriggerUntilRelease = false
         }
         wasTriggerHeld = isTriggerHeld
     }

@@ -1,8 +1,10 @@
 package com.blankcanvas.spatial.ui.theme
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -29,15 +33,22 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.blankcanvas.spatial.core.BlankCanvasCoordinator
+import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.foundation.material.backgroundMaterial
@@ -45,6 +56,10 @@ import com.pico.spatial.ui.foundation.vibrant.Vibrant
 import com.pico.spatial.ui.foundation.vibrant.withVibrant
 import com.pico.spatial.ui.graphics.Vibrant
 import com.pico.spatial.ui.platform.Material
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
  * High-contrast Obsidian Studio Glass visual language designed specifically to pop crisply
@@ -360,5 +375,227 @@ fun StatBadge(
             fontSize = 11.sp,
             color = Color(0xD9FFFFFF),
         )
+    }
+}
+
+/**
+ * Registers a Compose UI panel or floating window so controller/hand/mouse rays hovering or
+ * clicking inside it NEVER fire the 3D Paint Gun onto room geometry behind the UI.
+ */
+fun Modifier.registerSpatialUiSurface(surfaceId: String): Modifier = composed {
+    DisposableEffect(surfaceId) {
+        onDispose {
+            BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, false)
+        }
+    }
+    pointerInput(surfaceId) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                when (event.type) {
+                    PointerEventType.Enter,
+                    PointerEventType.Move -> {
+                        BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, true)
+                    }
+                    PointerEventType.Press -> {
+                        BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, true)
+                        BlankCanvasCoordinator.notifyUiInteraction(320L)
+                    }
+                    PointerEventType.Release -> {
+                        BlankCanvasCoordinator.notifyUiInteraction(260L)
+                    }
+                    PointerEventType.Exit -> {
+                        BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, false)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+}
+
+/**
+ * VR-native luminous 360° HSV radial color wheel designed for effortless controller-laser
+ * and hand-pinch sweeping in 3D space (angle = hue 0..360°, radius = saturation 0..1).
+ */
+@Composable
+fun SpatialColorWheel(
+    hueDeg: Float,
+    saturation: Float,
+    value: Float,
+    onHueSatChange: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier,
+    wheelSize: Dp = 160.dp,
+) {
+    val latestOnChange by rememberUpdatedState(onHueSatChange)
+    var wheelPx by remember { mutableFloatStateOf(320f) }
+
+    val spectrumColors = remember(value) {
+        val v = value.coerceIn(0.20f, 1.0f)
+        listOf(
+            Color(BlankCanvasPalette.hsvToArgb(0f, 1f, v)),
+            Color(BlankCanvasPalette.hsvToArgb(60f, 1f, v)),
+            Color(BlankCanvasPalette.hsvToArgb(120f, 1f, v)),
+            Color(BlankCanvasPalette.hsvToArgb(180f, 1f, v)),
+            Color(BlankCanvasPalette.hsvToArgb(240f, 1f, v)),
+            Color(BlankCanvasPalette.hsvToArgb(300f, 1f, v)),
+            Color(BlankCanvasPalette.hsvToArgb(360f, 1f, v)),
+        )
+    }
+
+    fun pickAt(pos: Offset) {
+        val half = wheelPx * 0.5f
+        val radius = (half - 10f).coerceAtLeast(1f)
+        val dx = pos.x - half
+        val dy = pos.y - half
+        val dist = hypot(dx, dy)
+        val sat = (dist / radius).coerceIn(0f, 1f)
+        var angle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+        if (angle < 0f) angle += 360f
+        BlankCanvasCoordinator.notifyUiInteraction(260L)
+        latestOnChange(angle, sat)
+    }
+
+    val activeColor = Color(BlankCanvasPalette.hsvToArgb(hueDeg, saturation, value))
+
+    Box(
+        modifier = modifier
+            .size(wheelSize)
+            .onSizeChanged { wheelPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                detectTapGestures { offset -> pickAt(offset) }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    pickAt(change.position)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+            val outerR = (size.minDimension * 0.5f - 8f).coerceAtLeast(10f)
+
+            // Subtle ambient aura ring reflecting active pigment
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(activeColor.copy(alpha = 0.34f), Color.Transparent),
+                    center = center,
+                    radius = size.minDimension * 0.5f,
+                ),
+                radius = size.minDimension * 0.5f,
+                center = center,
+            )
+
+            // Full 360° Hue sweep wheel
+            drawCircle(
+                brush = Brush.sweepGradient(colors = spectrumColors, center = center),
+                radius = outerR,
+                center = center,
+            )
+
+            // Radial saturation fade (pure white/light core -> full chroma rim)
+            val centerTone = Color(BlankCanvasPalette.hsvToArgb(0f, 0f, value.coerceIn(0.20f, 1f)))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to centerTone,
+                    0.22f to centerTone.copy(alpha = 0.82f),
+                    0.72f to centerTone.copy(alpha = 0.14f),
+                    1.0f to Color.Transparent,
+                    center = center,
+                    radius = outerR,
+                ),
+                radius = outerR,
+                center = center,
+            )
+
+            // Crisp studio glass rim
+            drawCircle(
+                color = Color(0x66FFFFFF),
+                radius = outerR,
+                center = center,
+                style = Stroke(width = 2.5f),
+            )
+
+            // Glowing floating laser reticle cursor on the wheel
+            val rad = Math.toRadians(hueDeg.toDouble())
+            val cursorDist = outerR * saturation.coerceIn(0f, 1f)
+            val cx = center.x + (cos(rad) * cursorDist).toFloat()
+            val cy = center.y + (sin(rad) * cursorDist).toFloat()
+            val cursorPos = Offset(cx, cy)
+
+            drawCircle(color = Color(0x99000000), radius = 12f, center = cursorPos)
+            drawCircle(color = activeColor, radius = 9.5f, center = cursorPos)
+            drawCircle(color = Color.White, radius = 10.5f, center = cursorPos, style = Stroke(width = 3f))
+        }
+    }
+}
+
+/**
+ * 3D-shaded floating glass pigment orb showing live specular depth & glow for the selected VR paint.
+ */
+@Composable
+fun SpatialPigmentOrb(
+    color: Color,
+    isEraser: Boolean = false,
+    orbSize: Dp = 66.dp,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.size(orbSize),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+            val r = size.minDimension * 0.42f
+            val base = if (isEraser) Color(0xFFF1F5F9) else color
+
+            // Outer ambient glow halo
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(base.copy(alpha = 0.52f), Color.Transparent),
+                    center = center,
+                    radius = size.minDimension * 0.5f,
+                ),
+                radius = size.minDimension * 0.5f,
+                center = center,
+            )
+
+            // 3D sphere shading (top-left bright key light -> rich midtone -> deep bottom-right shadow)
+            val highlightCenter = Offset(center.x - r * 0.32f, center.y - r * 0.34f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to Color.White.copy(alpha = 0.85f),
+                    0.28f to base,
+                    0.82f to base.copy(
+                        red = base.red * 0.68f,
+                        green = base.green * 0.68f,
+                        blue = base.blue * 0.68f,
+                    ),
+                    1.0f to Color(0xFF0A0F1A).copy(alpha = 0.72f),
+                    center = highlightCenter,
+                    radius = r * 1.48f,
+                ),
+                radius = r,
+                center = center,
+            )
+
+            // Crisp specular rim highlight
+            drawCircle(
+                color = Color.White.copy(alpha = 0.75f),
+                radius = r,
+                center = center,
+                style = Stroke(width = 2.2f),
+            )
+        }
+        if (isEraser) {
+            Text(
+                text = "擦",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Black,
+                color = Color(0xFF0F172A),
+            )
+        }
     }
 }

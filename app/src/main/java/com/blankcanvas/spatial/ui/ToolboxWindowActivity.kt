@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,6 +44,9 @@ import com.blankcanvas.spatial.ui.theme.CloudCrystalTokens
 import com.blankcanvas.spatial.ui.theme.ColorSwatchChip
 import com.blankcanvas.spatial.ui.theme.GlassSegmentPill
 import com.blankcanvas.spatial.ui.theme.GlassTrackSlider
+import com.blankcanvas.spatial.ui.theme.SpatialColorWheel
+import com.blankcanvas.spatial.ui.theme.SpatialPigmentOrb
+import com.blankcanvas.spatial.ui.theme.registerSpatialUiSurface
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Switch
@@ -77,10 +82,20 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
     val gunHoldSource by BlankCanvasCoordinator.gunHoldSource.collectAsState()
     val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
 
-    var currentPage by remember { mutableStateOf(ToolboxPage.MAIN) }
+    val pageIndex by BlankCanvasCoordinator.toolboxPageIndex.collectAsState()
+    val currentPage = ToolboxPage.entries[pageIndex.coerceIn(0, ToolboxPage.entries.lastIndex)]
+    fun navigateTo(page: ToolboxPage) = BlankCanvasCoordinator.setToolboxPageIndex(page.ordinal)
+
+    DisposableEffect(Unit) {
+        BlankCanvasCoordinator.setToolboxMounted(true)
+        onDispose {
+            BlankCanvasCoordinator.setToolboxMounted(false)
+        }
+    }
 
     Column(
         modifier = modifier
+            .registerSpatialUiSurface("toolbox_window")
             .fillMaxSize()
             .clip(RoundedCornerShape(24.dp))
             .background(CloudCrystalTokens.WindowBackdrop)
@@ -158,7 +173,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(CloudCrystalTokens.UnselectedPillFill)
                                 .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(14.dp))
-                                .clickable { currentPage = ToolboxPage.PALETTE }
+                                .clickable { navigateTo(ToolboxPage.PALETTE) }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -167,12 +182,10 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(selectedColor.argb))
-                                        .border(2.dp, CloudCrystalTokens.SelectedBorder, CircleShape),
+                                SpatialPigmentOrb(
+                                    color = Color(selectedColor.argb),
+                                    isEraser = selectedColor.isEraser,
+                                    orbSize = 38.dp,
                                 )
                                 Column {
                                     Text(
@@ -182,7 +195,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                         color = CloudCrystalTokens.TextPrimary,
                                     )
                                     Text(
-                                        text = "24 色调色盘 + 自由混色 / 语义铺底",
+                                        text = "VR 空间色轮 + 36 款灵感色系 / 语义铺底",
                                         fontSize = 11.sp,
                                         color = CloudCrystalTokens.TextSecondary,
                                     )
@@ -466,36 +479,30 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                         label = "空间扫描 →",
                         selected = false,
                         accentColor = CloudCrystalTokens.AccentEmerald,
-                        onClick = { currentPage = ToolboxPage.SPACE },
+                        onClick = { navigateTo(ToolboxPage.SPACE) },
                     )
                 }
             }
 
             ToolboxPage.PALETTE -> {
-                // Dedicated Sub-page 1: 24-Color Studio Palette + Free HSV Mixer + Compact Semantic Fill
-                val startHsv = remember { BlankCanvasPalette.toHueAndTone(selectedColor.argb) }
-                var mixerHue by remember { mutableStateOf(startHsv.first) }
-                var mixerTone by remember { mutableStateOf(startHsv.second) }
+                // VR-Native Spatial Artist Palette: Interactive 360° HSV Color Wheel + 3D Pigment Orb
+                // + 6 Curated Mood Themes (36 colors) + Recent 6 Colors + Compact Semantic Fill
+                val startHsv = remember { BlankCanvasPalette.toHsv(selectedColor.argb) }
+                var wheelHue by remember { mutableStateOf(startHsv.first) }
+                var wheelSat by remember { mutableStateOf(startHsv.second.coerceAtLeast(0.15f)) }
+                var wheelVal by remember { mutableStateOf(startHsv.third.coerceAtLeast(0.25f)) }
+                var selectedThemeIdx by remember { mutableIntStateOf(0) }
 
-                val rainbowColors = remember {
+                val activeTheme = BlankCanvasPalette.moodThemes[selectedThemeIdx]
+                val brightnessGradient = remember(wheelHue, wheelSat) {
                     listOf(
-                        Color(0xFFFF2222),
-                        Color(0xFFFFD600),
-                        Color(0xFF00E57A),
-                        Color(0xFF00D2FF),
-                        Color(0xFF2B6BFF),
-                        Color(0xFFFF2E93),
-                        Color(0xFFFF2222),
-                    )
-                }
-                val toneGradientColors = remember(mixerHue) {
-                    listOf(
-                        Color(BlankCanvasPalette.hsvToArgb(mixerHue, 0.92f, 0.16f)),
-                        Color(BlankCanvasPalette.hsvToArgb(mixerHue, 1.0f, 1.0f)),
-                        Color(BlankCanvasPalette.hsvToArgb(mixerHue, 0.14f, 1.0f)),
+                        Color(BlankCanvasPalette.hsvToArgb(wheelHue, wheelSat, 0.12f)),
+                        Color(BlankCanvasPalette.hsvToArgb(wheelHue, wheelSat, 0.60f)),
+                        Color(BlankCanvasPalette.hsvToArgb(wheelHue, wheelSat, 1.0f)),
                     )
                 }
 
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -505,108 +512,144 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                         label = "← 返回",
                         selected = false,
                         accentColor = CloudCrystalTokens.AccentCyan,
-                        onClick = { currentPage = ToolboxPage.MAIN },
+                        onClick = { navigateTo(ToolboxPage.MAIN) },
                     )
                     Text(
-                        text = "调色盘与自由混色",
+                        text = "VR 空间调色盘",
                         fontSize = 17.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = CloudCrystalTokens.TextPrimary,
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(Color(selectedColor.argb))
-                            .border(2.dp, CloudCrystalTokens.SelectedBorder, CircleShape),
+                    GlassSegmentPill(
+                        label = if (selectedColor.isEraser) "橡皮中" else "漂白橡皮",
+                        selected = selectedColor.isEraser,
+                        accentColor = CloudCrystalTokens.AccentCyan,
+                        onClick = {
+                            if (selectedColor.isEraser) {
+                                BlankCanvasCoordinator.selectColor(
+                                    BlankCanvasPalette.customFromHsv(wheelHue, wheelSat, wheelVal),
+                                )
+                            } else {
+                                BlankCanvasCoordinator.selectColor(BlankCanvasPalette.eraserSwatch)
+                            }
+                        },
                     )
                 }
 
-                CloudCrystalSectionCard(
-                    title = "24 色画室调色盘",
-                    subtitle = selectedColor.nameZh,
+                // Hero Spatial Studio Stage: Luminous 360° Color Wheel + 3D-Shaded Live Pigment Orb
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CloudCrystalTokens.CardSurface)
+                        .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    val rows = BlankCanvasPalette.swatches.chunked(8)
-                    rows.forEach { rowSwatches ->
+                    SpatialColorWheel(
+                        hueDeg = wheelHue,
+                        saturation = wheelSat,
+                        value = wheelVal,
+                        wheelSize = 154.dp,
+                        onHueSatChange = { h, s ->
+                            wheelHue = h
+                            wheelSat = s
+                            BlankCanvasCoordinator.selectColor(
+                                BlankCanvasPalette.customFromHsv(h, s, wheelVal),
+                            )
+                        },
+                    )
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SpatialPigmentOrb(
+                            color = Color(selectedColor.argb),
+                            isEraser = selectedColor.isEraser,
+                            orbSize = 64.dp,
+                        )
+                        Text(
+                            text = selectedColor.nameZh,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = CloudCrystalTokens.TextPrimary,
+                        )
+                        Text(
+                            text = if (selectedColor.isEraser) "激光扫色轮自动切回画笔" else "枪身与激光已同步",
+                            fontSize = 10.sp,
+                            color = CloudCrystalTokens.TextSecondary,
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            rowSwatches.forEach { swatch ->
-                                ColorSwatchChip(
-                                    color = Color(swatch.argb),
-                                    selected = swatch.id == selectedColor.id,
-                                    isEraser = swatch.isEraser,
-                                    chipSize = 31.dp,
-                                    onClick = {
-                                        BlankCanvasCoordinator.selectColor(swatch)
-                                        if (!swatch.isEraser) {
-                                            val (h, t) = BlankCanvasPalette.toHueAndTone(swatch.argb)
-                                            mixerHue = h
-                                            mixerTone = t
-                                        }
-                                    },
-                                )
-                            }
+                            Text(
+                                text = "明度",
+                                fontSize = 11.sp,
+                                color = CloudCrystalTokens.TextSecondary,
+                            )
+                            GlassTrackSlider(
+                                value = ((wheelVal - 0.12f) / 0.88f).coerceIn(0f, 1f),
+                                onValueChange = { t ->
+                                    wheelVal = 0.12f + t * 0.88f
+                                    BlankCanvasCoordinator.selectColor(
+                                        BlankCanvasPalette.customFromHsv(wheelHue, wheelSat, wheelVal),
+                                    )
+                                },
+                                gradientColors = brightnessGradient,
+                                thumbColor = Color(BlankCanvasPalette.hsvToArgb(wheelHue, wheelSat, wheelVal)),
+                                trackHeight = 10.dp,
+                                thumbSize = 18.dp,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
 
+                // Curated Mood Theme Palette (6 Aesthetic Themes x 6 Big VR Pigment Beads + Recent 6)
                 CloudCrystalSectionCard(
-                    title = "自由混色器",
-                    subtitle = if (selectedColor.isEraser) "拖动条自动退出橡皮" else BlankCanvasPalette.formatHexRgb(selectedColor.argb),
+                    title = "灵感色系 · ${activeTheme.nameZh}",
+                    subtitle = "36 款精选颜料",
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Text(
-                            text = "色相",
-                            fontSize = 12.sp,
-                            color = CloudCrystalTokens.TextSecondary,
-                        )
-                        GlassTrackSlider(
-                            value = (mixerHue / 360f).coerceIn(0f, 1f),
-                            onValueChange = { t ->
-                                mixerHue = t * 360f
-                                BlankCanvasCoordinator.selectColor(
-                                    BlankCanvasPalette.customFromHueAndTone(mixerHue, mixerTone),
-                                )
-                            },
-                            gradientColors = rainbowColors,
-                            thumbColor = Color(BlankCanvasPalette.hsvToArgb(mixerHue, 1f, 1f)),
-                            trackHeight = 10.dp,
-                            thumbSize = 18.dp,
-                            modifier = Modifier.weight(1f),
-                        )
+                        BlankCanvasPalette.moodThemes.forEachIndexed { idx, theme ->
+                            GlassSegmentPill(
+                                label = theme.nameZh,
+                                selected = idx == selectedThemeIdx,
+                                accentColor = Color(theme.accentArgb),
+                                onClick = { selectedThemeIdx = idx },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = "深浅",
-                            fontSize = 12.sp,
-                            color = CloudCrystalTokens.TextSecondary,
-                        )
-                        GlassTrackSlider(
-                            value = mixerTone.coerceIn(0f, 1f),
-                            onValueChange = { t ->
-                                mixerTone = t
-                                BlankCanvasCoordinator.selectColor(
-                                    BlankCanvasPalette.customFromHueAndTone(mixerHue, mixerTone),
-                                )
-                            },
-                            gradientColors = toneGradientColors,
-                            thumbColor = Color(selectedColor.argb),
-                            trackHeight = 10.dp,
-                            thumbSize = 18.dp,
-                            modifier = Modifier.weight(1f),
-                        )
+                        activeTheme.colors.forEach { swatch ->
+                            ColorSwatchChip(
+                                color = Color(swatch.argb),
+                                selected = swatch.argb == selectedColor.argb && !selectedColor.isEraser,
+                                chipSize = 40.dp,
+                                onClick = {
+                                    BlankCanvasCoordinator.selectColor(swatch)
+                                    val (h, s, v) = BlankCanvasPalette.toHsv(swatch.argb)
+                                    wheelHue = h
+                                    wheelSat = s
+                                    wheelVal = v
+                                },
+                            )
+                        }
                     }
-                    // Recent 6 Colors Quick Strip (preserves custom HSV pigments across tool switches)
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -622,12 +665,13 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                 ColorSwatchChip(
                                     color = Color(recent.argb),
                                     selected = recent.argb == selectedColor.argb && !selectedColor.isEraser,
-                                    chipSize = 24.dp,
+                                    chipSize = 26.dp,
                                     onClick = {
                                         BlankCanvasCoordinator.selectColor(recent)
-                                        val (h, t) = BlankCanvasPalette.toHueAndTone(recent.argb)
-                                        mixerHue = h
-                                        mixerTone = t
+                                        val (h, s, v) = BlankCanvasPalette.toHsv(recent.argb)
+                                        wheelHue = h
+                                        wheelSat = s
+                                        wheelVal = v
                                     },
                                 )
                             }
@@ -635,6 +679,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                     }
                 }
 
+                // Compact Semantic One-Click Fill Footer
                 CloudCrystalSectionCard(
                     title = "语义一键填色",
                     subtitle = "识别物体，一秒铺底色",
@@ -687,7 +732,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                         label = "← 返回",
                         selected = false,
                         accentColor = CloudCrystalTokens.AccentCyan,
-                        onClick = { currentPage = ToolboxPage.MAIN },
+                        onClick = { navigateTo(ToolboxPage.MAIN) },
                     )
                     Text(
                         text = "空间扫描与网格源",

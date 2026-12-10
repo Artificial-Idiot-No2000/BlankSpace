@@ -35,6 +35,7 @@ import com.blankcanvas.spatial.ui.theme.CloudCrystalTokens
 import com.blankcanvas.spatial.ui.theme.GlassSegmentPill
 import com.blankcanvas.spatial.ui.theme.StatBadge
 import com.blankcanvas.spatial.ui.theme.TerritoryTugBar
+import com.blankcanvas.spatial.ui.theme.registerSpatialUiSurface
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Text
@@ -61,6 +62,7 @@ fun ResultWindowContent(modifier: Modifier = Modifier) {
 
     Column(
         modifier = modifier
+            .registerSpatialUiSurface("result_window")
             .fillMaxSize()
             .clip(RoundedCornerShape(24.dp))
             .background(CloudCrystalTokens.WindowBackdrop)

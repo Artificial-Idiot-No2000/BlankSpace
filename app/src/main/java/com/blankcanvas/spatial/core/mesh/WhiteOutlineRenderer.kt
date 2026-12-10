@@ -268,6 +268,14 @@ class WhiteOutlineRenderer {
         return entityIdToChunkId[entity.id]
     }
 
+    /** Returns true if [entity] belongs to the painted room canvas (per-chunk or baked batch). */
+    fun isCanvasEntity(entity: Entity?): Boolean {
+        if (entity == null) return false
+        if (entityIdToChunkId.containsKey(entity.id)) return true
+        val batch = bakedBatch ?: return false
+        return batch.fillEntity.id == entity.id || batch.containerEntity.id == entity.id
+    }
+
     /**
      * Creates or replaces the white-outline + silhouette entities for [chunk].
      * When [enableCollision] is false (during active SLAM scanning), skips building the expensive

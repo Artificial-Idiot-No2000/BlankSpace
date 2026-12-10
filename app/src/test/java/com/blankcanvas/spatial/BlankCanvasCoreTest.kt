@@ -1,5 +1,6 @@
 package com.blankcanvas.spatial
 
+import com.blankcanvas.spatial.core.InputGuardLogic
 import com.blankcanvas.spatial.core.battle.AiSpiritAgent
 import com.blankcanvas.spatial.core.battle.BattleDifficulty
 import com.blankcanvas.spatial.core.battle.BattlePhase
@@ -638,5 +639,78 @@ class BlankCanvasCoreTest {
         val removedIds = engine.removeChunksBySourceGroup("big_wall")
         assertEquals(splitTiles.size, removedIds.size)
         assertEquals(0, engine.snapshotChunks().size)
+    }
+
+    @Test
+    fun uiPointerIsolationDoubleDrawDedupToolboxResummonAndVrPaletteWork() {
+        // 1. BUG-017: Trigger press while hovering UI (e.g. Undo pill) MUST be suppressed until release
+        val (allowOnUi, supOnUi) = InputGuardLogic.evaluateTriggerSprayAllowed(
+            isSpaceLocked = true,
+            isTriggerHeld = true,
+            wasTriggerHeld = false,
+            isUiActive = true,
+            alreadySuppressed = false,
+            triggerHeldDurationMs = 100L,
+            msSinceSpatialPointer = 500L,
+        )
+        assertFalse(allowOnUi)
+        assertTrue(supOnUi)
+
+        // Even if hand drifts off UI while still holding trigger, suppression stays latched until release
+        val (allowStillHeld, supStillHeld) = InputGuardLogic.evaluateTriggerSprayAllowed(
+            isSpaceLocked = true,
+            isTriggerHeld = true,
+            wasTriggerHeld = true,
+            isUiActive = false,
+            alreadySuppressed = supOnUi,
+            triggerHeldDurationMs = 150L,
+            msSinceSpatialPointer = 500L,
+        )
+        assertFalse(allowStillHeld)
+        assertTrue(supStillHeld)
+
+        // 2. BUG-018: Trigger press MUST NOT double-fire when SpatialView pointer already handled mouse click
+        val (allowDup, _) = InputGuardLogic.evaluateTriggerSprayAllowed(
+            isSpaceLocked = true,
+            isTriggerHeld = true,
+            wasTriggerHeld = true,
+            isUiActive = false,
+            alreadySuppressed = false,
+            triggerHeldDurationMs = 120L,
+            msSinceSpatialPointer = 30L,
+        )
+        assertFalse(allowDup)
+
+        // 3. Normal real-controller trigger hold on locked room fires cleanly after 65ms guard
+        val (allowHold, supHold) = InputGuardLogic.evaluateTriggerSprayAllowed(
+            isSpaceLocked = true,
+            isTriggerHeld = true,
+            wasTriggerHeld = true,
+            isUiActive = false,
+            alreadySuppressed = false,
+            triggerHeldDurationMs = 90L,
+            msSinceSpatialPointer = 400L,
+        )
+        assertTrue(allowHold)
+        assertFalse(supHold)
+
+        // 4. BUG-019: Toolbox off-FOV center re-summon check
+        val anchorInFront = Vec3f(0f, 1.5f, -1.15f)
+        assertFalse(InputGuardLogic.shouldResummonToolboxToCenter(true, anchorInFront, Vec3f(0f, 1.5f, 0f), Vec3f(0f, 0f, -1f)))
+        // Turned 90° right -> outside center FOV -> must re-summon!
+        assertTrue(InputGuardLogic.shouldResummonToolboxToCenter(true, anchorInFront, Vec3f(0f, 1.5f, 0f), Vec3f(1f, 0f, 0f)))
+        // Walked 2.5m back -> too far -> must re-summon!
+        assertTrue(InputGuardLogic.shouldResummonToolboxToCenter(true, anchorInFront, Vec3f(0f, 1.5f, 2.5f), Vec3f(0f, 0f, -1f)))
+        // Not mounted -> no need to close+reopen
+        assertFalse(InputGuardLogic.shouldResummonToolboxToCenter(false, anchorInFront, Vec3f(0f, 1.5f, 0f), Vec3f(1f, 0f, 0f)))
+
+        // 5. VR Spatial Color Wheel HSV round-trip & 6 curated mood themes (36 pigments)
+        assertEquals(6, BlankCanvasPalette.moodThemes.size)
+        assertEquals(36, BlankCanvasPalette.moodThemes.sumOf { it.colors.size })
+        val wheelColor = BlankCanvasPalette.customFromHsv(210f, 0.85f, 0.92f)
+        val (h, s, v) = BlankCanvasPalette.toHsv(wheelColor.argb)
+        assertEquals(210f, h, 2.0f)
+        assertEquals(0.85f, s, 0.02f)
+        assertEquals(0.92f, v, 0.02f)
     }
 }
