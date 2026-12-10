@@ -70,8 +70,22 @@ class WhiteOutlineRenderer {
         var revealSyncAccumSec: Float = 0f,
     )
 
+    private data class BakedBatch(
+        val containerEntity: Entity,
+        val fillEntity: ModelEntity,
+        val fillMesh: MeshResource,
+        val outlineEntity: ModelEntity?,
+        val outlineMesh: MeshResource?,
+        val silhouetteEntity: ModelEntity?,
+        val silhouetteMesh: MeshResource?,
+        val collisionMesh: MeshResource?,
+        val chunks: List<PaintableChunk>,
+        var silhouetteAttached: Boolean = true,
+    )
+
     private val renderedChunks = LinkedHashMap<String, RenderedChunk>()
     private val entityIdToChunkId = HashMap<Long, String>()
+    private var bakedBatch: BakedBatch? = null
 
     private var sharedFillMaterial: UnlitMaterial? = null
     private var sharedOutlineMaterial: UnlitMaterial? = null
@@ -180,7 +194,8 @@ class WhiteOutlineRenderer {
      * (scanning dissolve or Safety Passthrough) so backfaces never bleed through as murky gray.
      */
     private fun applyAlphaToSilhouette(mat: UnlitMaterial, fillAlpha: Float) {
-        if (fillAlpha >= 0.992f) {
+        val opaque = fillAlpha >= 0.992f
+        if (opaque) {
             mat.setBlendingMode(BlendingMode.OPAQUE)
             mat.setOpacity(1.0f)
             mat.setBaseColor(Color4(0.05f, 0.07f, 0.11f, 1.0f))
@@ -190,6 +205,17 @@ class WhiteOutlineRenderer {
             mat.setOpacity(0.0f)
             mat.setBaseColor(Color4(0.05f, 0.07f, 0.11f, 0.0f))
             mat.setDepthWrite(false)
+        }
+        // Detach baked silhouette mesh completely when semi-transparent so GPU skips shading it
+        bakedBatch?.let { batch ->
+            val sil = batch.silhouetteEntity ?: return@let
+            if (opaque && !batch.silhouetteAttached) {
+                batch.containerEntity.addChild(sil)
+                batch.silhouetteAttached = true
+            } else if (!opaque && batch.silhouetteAttached) {
+                batch.containerEntity.removeChild(sil)
+                batch.silhouetteAttached = false
+            }
         }
     }
 
@@ -393,10 +419,372 @@ class WhiteOutlineRenderer {
         )
 
     /**
+     * Merges all locked room chunks into a SINGLE 3-Draw-Call GPU batch (1 dynamic fill mesh +
+     * 1 architectural line outline mesh + 1 curved-surface silhouette mesh + 1 static collider).
+     * Cuts PICO compositor (`com.picoxr.worldspace`) draw calls from ~650 down to 3 (~200x),
+     * eliminating compositor frame lag and visual rubber-banding when walking around the room!
+     */
+    fun bakeLockedRoomBatch(chunks: Collection<PaintableChunk>) {
+        val valid = chunks.filter { it.vertexCount > 0 && it.triangleCount > 0 }
+        if (valid.isEmpty()) return
+
+        var totalFillVerts = 0
+        var totalFillIndices = 0
+        var totalOutlineVerts = 0
+        var totalOutlineIndices = 0
+        var totalSilVerts = 0
+        var totalSilIndices = 0
+
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+
+        for (c in valid) {
+            c.setScanRevealProgress(1.0f)
+            totalFillVerts += c.vertexCount
+            totalFillIndices += c.data.indices.size
+            if (c.data.contourEdges.size >= 2) {
+                totalOutlineVerts += c.vertexCount
+                totalOutlineIndices += c.data.contourEdges.size
+            }
+            if (shouldUseSilhouette(c)) {
+                totalSilVerts += c.vertexCount
+                totalSilIndices += c.data.indices.size
+            }
+            if (c.boundsMin.x < minX) minX = c.boundsMin.x
+            if (c.boundsMin.y < minY) minY = c.boundsMin.y
+            if (c.boundsMin.z < minZ) minZ = c.boundsMin.z
+            if (c.boundsMax.x > maxX) maxX = c.boundsMax.x
+            if (c.boundsMax.y > maxY) maxY = c.boundsMax.y
+            if (c.boundsMax.z > maxZ) maxZ = c.boundsMax.z
+        }
+
+        val center = Vector3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f)
+        val halfExtent = Vector3(
+            ((maxX - minX) * 0.5f + 0.05f).coerceAtLeast(0.5f),
+            ((maxY - minY) * 0.5f + 0.05f).coerceAtLeast(0.5f),
+            ((maxZ - minZ) * 0.5f + 0.05f).coerceAtLeast(0.5f),
+        )
+        val bounds = BoundingBox(center, halfExtent)
+
+        try {
+            // 1. Merged dynamic Fill Mesh (Stream 0: POS+NORM, Stream 1: dynamic COLOR)
+            val fillDesc = RawMeshDescriptorBuilder().use { b ->
+                b
+                    .streamLayout(RawMeshStreamLayout(GEOMETRY_STREAM_SLOT, 0, 24))
+                    .streamLayout(RawMeshStreamLayout(COLOR_STREAM_SLOT, 0, 4))
+                    .streamAttribute(
+                        RawMeshStreamAttribute(
+                            attribute = MeshVertexAttribute.POSITION,
+                            valueType = MeshVertexAttributeType.FLOAT3,
+                            isNormalized = false,
+                            recordByteOffset = 0,
+                            streamLayoutIndex = GEOMETRY_STREAM_SLOT,
+                        ),
+                    )
+                    .streamAttribute(
+                        RawMeshStreamAttribute(
+                            attribute = MeshVertexAttribute.NORMAL,
+                            valueType = MeshVertexAttributeType.FLOAT3,
+                            isNormalized = false,
+                            recordByteOffset = 12,
+                            streamLayoutIndex = GEOMETRY_STREAM_SLOT,
+                        ),
+                    )
+                    .streamAttribute(
+                        RawMeshStreamAttribute(
+                            attribute = MeshVertexAttribute.COLOR,
+                            valueType = MeshVertexAttributeType.UBYTE4,
+                            isNormalized = true,
+                            recordByteOffset = 0,
+                            streamLayoutIndex = COLOR_STREAM_SLOT,
+                        ),
+                    )
+                    .vertexCount(totalFillVerts)
+                    .indexCount(totalFillIndices)
+                    .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                    .isDynamic(true)
+                    .boundingBox(bounds)
+                    .addSubMesh(0, totalFillIndices, 0, "baked_fill_submesh", PrimitiveType.TRIANGLES)
+                    .build()
+            }
+            val rawFill = RawMesh.create(fillDesc)
+            rawFill.populateVertexBuffer(GEOMETRY_STREAM_SLOT) { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                for (c in valid) {
+                    val pos = c.data.positions
+                    val nrm = c.data.normals
+                    var i = 0
+                    while (i < pos.size) {
+                        buffer.putFloat(pos[i])
+                        buffer.putFloat(pos[i + 1])
+                        buffer.putFloat(pos[i + 2])
+                        buffer.putFloat(nrm[i])
+                        buffer.putFloat(nrm[i + 1])
+                        buffer.putFloat(nrm[i + 2])
+                        i += 3
+                    }
+                }
+                true
+            }
+            rawFill.populateVertexBuffer(COLOR_STREAM_SLOT) { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                for (c in valid) {
+                    c.writeColorBytes(buffer)
+                }
+                true
+            }
+            rawFill.populateIndicesBuffer { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                var vOff = 0
+                for (c in valid) {
+                    for (idx in c.data.indices) {
+                        buffer.putInt(idx + vOff)
+                    }
+                    vOff += c.vertexCount
+                }
+                true
+            }
+            val fillMesh = MeshResource.createWithRawMesh(rawFill, "baked_room_fill")
+
+            // 2. Single merged double-sided static Collision Mesh
+            val colDesc = RawMeshDescriptorBuilder().use { b ->
+                b
+                    .streamLayout(RawMeshStreamLayout(0, 0, 12))
+                    .streamAttribute(
+                        RawMeshStreamAttribute(
+                            attribute = MeshVertexAttribute.POSITION,
+                            valueType = MeshVertexAttributeType.FLOAT3,
+                            isNormalized = false,
+                            recordByteOffset = 0,
+                            streamLayoutIndex = 0,
+                        ),
+                    )
+                    .vertexCount(totalFillVerts)
+                    .indexCount(totalFillIndices * 2)
+                    .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                    .isDynamic(false)
+                    .boundingBox(bounds)
+                    .addSubMesh(0, totalFillIndices * 2, 0, "baked_col_submesh", PrimitiveType.TRIANGLES)
+                    .build()
+            }
+            val rawCol = RawMesh.create(colDesc)
+            rawCol.populateVertexBuffer(0) { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                for (c in valid) {
+                    val pos = c.data.positions
+                    for (f in pos) buffer.putFloat(f)
+                }
+                true
+            }
+            rawCol.populateIndicesBuffer { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                var vOff = 0
+                for (c in valid) {
+                    val idx = c.data.indices
+                    var t = 0
+                    while (t + 2 < idx.size) {
+                        val i0 = idx[t] + vOff
+                        val i1 = idx[t + 1] + vOff
+                        val i2 = idx[t + 2] + vOff
+                        buffer.putInt(i0); buffer.putInt(i1); buffer.putInt(i2)
+                        buffer.putInt(i0); buffer.putInt(i2); buffer.putInt(i1)
+                        t += 3
+                    }
+                    vOff += c.vertexCount
+                }
+                true
+            }
+            val collisionMesh = MeshResource.createWithRawMesh(rawCol, "baked_room_col")
+
+            // 3. Single merged Architectural Ink Outline Mesh (PrimitiveType.LINES)
+            val outlineMesh = if (totalOutlineVerts > 0 && totalOutlineIndices >= 2) {
+                val outDesc = RawMeshDescriptorBuilder().use { b ->
+                    b
+                        .streamLayout(RawMeshStreamLayout(0, 0, 12))
+                        .streamAttribute(
+                            RawMeshStreamAttribute(
+                                attribute = MeshVertexAttribute.POSITION,
+                                valueType = MeshVertexAttributeType.FLOAT3,
+                                isNormalized = false,
+                                recordByteOffset = 0,
+                                streamLayoutIndex = 0,
+                            ),
+                        )
+                        .vertexCount(totalOutlineVerts)
+                        .indexCount(totalOutlineIndices)
+                        .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                        .isDynamic(false)
+                        .boundingBox(bounds)
+                        .addSubMesh(0, totalOutlineIndices, 0, "baked_outline_submesh", PrimitiveType.LINES)
+                        .build()
+                }
+                val rawOut = RawMesh.create(outDesc)
+                rawOut.populateVertexBuffer(0) { buffer ->
+                    buffer.order(ByteOrder.nativeOrder())
+                    for (c in valid) {
+                        if (c.data.contourEdges.size < 2) continue
+                        val pos = c.data.positions
+                        val nrm = c.data.normals
+                        var i = 0
+                        while (i < pos.size) {
+                            buffer.putFloat(pos[i] + nrm[i] * NORMAL_OUTLINE_OFFSET)
+                            buffer.putFloat(pos[i + 1] + nrm[i + 1] * NORMAL_OUTLINE_OFFSET)
+                            buffer.putFloat(pos[i + 2] + nrm[i + 2] * NORMAL_OUTLINE_OFFSET)
+                            i += 3
+                        }
+                    }
+                    true
+                }
+                rawOut.populateIndicesBuffer { buffer ->
+                    buffer.order(ByteOrder.nativeOrder())
+                    var vOff = 0
+                    for (c in valid) {
+                        val edges = c.data.contourEdges
+                        if (edges.size < 2) continue
+                        for (idx in edges) buffer.putInt(idx + vOff)
+                        vOff += c.vertexCount
+                    }
+                    true
+                }
+                MeshResource.createWithRawMesh(rawOut, "baked_room_outline")
+            } else {
+                null
+            }
+
+            // 4. Single merged Curved-Surface Silhouette Shell Mesh
+            val silhouetteMesh = if (totalSilVerts > 0 && totalSilIndices >= 3) {
+                val silDesc = RawMeshDescriptorBuilder().use { b ->
+                    b
+                        .streamLayout(RawMeshStreamLayout(0, 0, 12))
+                        .streamAttribute(
+                            RawMeshStreamAttribute(
+                                attribute = MeshVertexAttribute.POSITION,
+                                valueType = MeshVertexAttributeType.FLOAT3,
+                                isNormalized = false,
+                                recordByteOffset = 0,
+                                streamLayoutIndex = 0,
+                            ),
+                        )
+                        .vertexCount(totalSilVerts)
+                        .indexCount(totalSilIndices)
+                        .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                        .isDynamic(false)
+                        .boundingBox(bounds)
+                        .addSubMesh(0, totalSilIndices, 0, "baked_sil_submesh", PrimitiveType.TRIANGLES)
+                        .build()
+                }
+                val rawSil = RawMesh.create(silDesc)
+                rawSil.populateVertexBuffer(0) { buffer ->
+                    buffer.order(ByteOrder.nativeOrder())
+                    for (c in valid) {
+                        if (!shouldUseSilhouette(c)) continue
+                        val pos = c.data.positions
+                        val nrm = c.data.normals
+                        var i = 0
+                        while (i < pos.size) {
+                            buffer.putFloat(pos[i] + nrm[i] * SILHOUETTE_SHELL_OFFSET)
+                            buffer.putFloat(pos[i + 1] + nrm[i + 1] * SILHOUETTE_SHELL_OFFSET)
+                            buffer.putFloat(pos[i + 2] + nrm[i + 2] * SILHOUETTE_SHELL_OFFSET)
+                            i += 3
+                        }
+                    }
+                    true
+                }
+                rawSil.populateIndicesBuffer { buffer ->
+                    buffer.order(ByteOrder.nativeOrder())
+                    var vOff = 0
+                    for (c in valid) {
+                        if (!shouldUseSilhouette(c)) continue
+                        for (idx in c.data.indices) buffer.putInt(idx + vOff)
+                        vOff += c.vertexCount
+                    }
+                    true
+                }
+                MeshResource.createWithRawMesh(rawSil, "baked_room_silhouette")
+            } else {
+                null
+            }
+
+            // Swap out all individual chunk entities for the single 3-Draw-Call batch
+            clearAll()
+
+            val container = Entity().apply { setName("BakedRoomBatch") }
+            val fillEntity = ModelEntity(fillMesh, getOrCreateFillMaterial()).apply {
+                setName("BakedRoomFill")
+                components.set(InteractableComponent())
+                components.set(buildCanvasCollisionComponent(collisionMesh))
+            }
+            val outlineEntity = outlineMesh?.let {
+                ModelEntity(it, getOrCreateOutlineMaterial()).apply { setName("BakedRoomOutline") }
+            }
+            val silhouetteEntity = silhouetteMesh?.let {
+                ModelEntity(it, getOrCreateSilhouetteMaterial()).apply { setName("BakedRoomSilhouette") }
+            }
+
+            val silOpaqueNow = currentRenderedAlpha >= 0.992f
+            container.addChild(fillEntity)
+            outlineEntity?.let { container.addChild(it) }
+            if (silhouetteEntity != null && silOpaqueNow) {
+                container.addChild(silhouetteEntity)
+            }
+            rootEntity.addChild(container)
+
+            valid.forEach { it.clearDirty() }
+            bakedBatch = BakedBatch(
+                containerEntity = container,
+                fillEntity = fillEntity,
+                fillMesh = fillMesh,
+                outlineEntity = outlineEntity,
+                outlineMesh = outlineMesh,
+                silhouetteEntity = silhouetteEntity,
+                silhouetteMesh = silhouetteMesh,
+                collisionMesh = collisionMesh,
+                chunks = valid,
+                silhouetteAttached = silhouetteEntity != null && silOpaqueNow,
+            )
+            Log.i(
+                TAG,
+                "Baked ${valid.size} chunks into 3-Draw-Call room batch (verts=$totalFillVerts, outlineIdx=$totalOutlineIndices, silVerts=$totalSilVerts)",
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to bake locked room batch: ${t.message}", t)
+        }
+    }
+
+    /**
      * Pushes modified per-vertex RGBA colors in-place to the GPU vertex buffer (Stream 1)
      * without recreating meshes or collision shapes. Typically < 0.2ms per dirty chunk.
      */
     fun syncDirtyChunks(chunks: Collection<PaintableChunk>) {
+        val batch = bakedBatch
+        if (batch != null) {
+            var anyBakedDirty = false
+            for (c in batch.chunks) {
+                if (c.isDirty) {
+                    anyBakedDirty = true
+                    break
+                }
+            }
+            if (anyBakedDirty) {
+                val updated = runCatching {
+                    batch.fillMesh.updateRawMeshVertexBuffer(COLOR_STREAM_SLOT) { buffer ->
+                        buffer.order(ByteOrder.nativeOrder())
+                        for (c in batch.chunks) {
+                            c.writeColorBytes(buffer)
+                        }
+                        true
+                    }
+                }.getOrDefault(false)
+                if (updated) {
+                    batch.chunks.forEach { it.clearDirty() }
+                }
+            }
+        }
+
         for (chunk in chunks) {
             if (!chunk.isDirty) continue
             val rendered = renderedChunks[chunk.id] ?: continue
@@ -413,6 +801,16 @@ class WhiteOutlineRenderer {
         }
     }
 
+    private fun clearBakedBatch() {
+        val batch = bakedBatch ?: return
+        bakedBatch = null
+        runCatching { batch.containerEntity.destroy() }
+        runCatching { batch.fillMesh.close() }
+        runCatching { batch.outlineMesh?.close() }
+        runCatching { batch.silhouetteMesh?.close() }
+        runCatching { batch.collisionMesh?.close() }
+    }
+
     fun removeChunk(chunkId: String) {
         val removed = renderedChunks.remove(chunkId) ?: return
         entityIdToChunkId.remove(removed.fillEntity.id)
@@ -425,6 +823,7 @@ class WhiteOutlineRenderer {
     }
 
     fun clearAll() {
+        clearBakedBatch()
         val ids = renderedChunks.keys.toList()
         ids.forEach { removeChunk(it) }
     }

@@ -14,8 +14,8 @@ object SpatialTileSplitter {
 
     fun splitLargeChunkIfNeeded(
         chunk: SpatialMeshChunkData,
-        tileSizeMeters: Float = 1.45f,
-        splitThresholdMeters: Float = 1.85f,
+        tileSizeMeters: Float = 2.25f,
+        splitThresholdMeters: Float = 2.65f,
     ): List<SpatialMeshChunkData> {
         if (chunk.triangleCount < 16) return listOf(chunk)
         val (minB, maxB) = chunk.computeBounds()

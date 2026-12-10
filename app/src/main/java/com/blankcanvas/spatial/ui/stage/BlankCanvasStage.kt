@@ -154,9 +154,9 @@ fun BlankCanvasStage() {
             components.set(TransformComponent())
         }
     }
-    val loggedAlignmentOnce = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val lastAlignedWorldPos = remember { java.util.concurrent.atomic.AtomicReference<Vector3?>(null) }
     val lastAlignedWorldRot = remember { java.util.concurrent.atomic.AtomicReference<Quat?>(null) }
+    val lastAlignedWorldScale = remember { java.util.concurrent.atomic.AtomicReference<Vector3?>(null) }
 
     // Open Toolbox + HUD multi-window workspace & manage lifecycle
     DisposableEffect(lifecycleOwner) {
@@ -289,35 +289,34 @@ fun BlankCanvasStage() {
                     val stageOrigin = content.localSpatialCoordinateSpace.origin
                     val worldOriginPos = stageOrigin.convertPositionFrom(Vector3(0f, 0f, 0f), null)
                     val worldOriginRot = stageOrigin.convertRotationFrom(Quat.identity(), null)
+                    val worldOriginScale = stageOrigin.convertScaleFrom(Vector3(1f, 1f, 1f), null)
                     val prevP = lastAlignedWorldPos.get()
                     val prevR = lastAlignedWorldRot.get()
+                    val prevS = lastAlignedWorldScale.get()
                     val posChanged = prevP == null ||
-                        kotlin.math.abs(worldOriginPos.x - prevP.x) > 1e-4f ||
-                        kotlin.math.abs(worldOriginPos.y - prevP.y) > 1e-4f ||
-                        kotlin.math.abs(worldOriginPos.z - prevP.z) > 1e-4f
+                        kotlin.math.abs(worldOriginPos.x - prevP.x) > 5e-4f ||
+                        kotlin.math.abs(worldOriginPos.y - prevP.y) > 5e-4f ||
+                        kotlin.math.abs(worldOriginPos.z - prevP.z) > 5e-4f
                     val rotChanged = prevR == null ||
-                        kotlin.math.abs(worldOriginRot.x - prevR.x) > 1e-4f ||
-                        kotlin.math.abs(worldOriginRot.y - prevR.y) > 1e-4f ||
-                        kotlin.math.abs(worldOriginRot.z - prevR.z) > 1e-4f ||
-                        kotlin.math.abs(worldOriginRot.w - prevR.w) > 1e-4f
+                        kotlin.math.abs(worldOriginRot.x - prevR.x) > 5e-4f ||
+                        kotlin.math.abs(worldOriginRot.y - prevR.y) > 5e-4f ||
+                        kotlin.math.abs(worldOriginRot.z - prevR.z) > 5e-4f ||
+                        kotlin.math.abs(worldOriginRot.w - prevR.w) > 5e-4f
+                    val scaleChanged = prevS == null ||
+                        kotlin.math.abs(worldOriginScale.x - prevS.x) > 5e-4f ||
+                        kotlin.math.abs(worldOriginScale.y - prevS.y) > 5e-4f ||
+                        kotlin.math.abs(worldOriginScale.z - prevS.z) > 5e-4f
 
-                    if (posChanged || rotChanged) {
+                    if (posChanged || rotChanged || scaleChanged) {
                         lastAlignedWorldPos.set(worldOriginPos)
                         lastAlignedWorldRot.set(worldOriginRot)
+                        lastAlignedWorldScale.set(worldOriginScale)
                         worldRootEntity.components[TransformComponent::class.java]?.apply {
                             position = worldOriginPos
                             setQuaternion(worldOriginRot)
-                            setScaleVector(Vector3(1f, 1f, 1f))
+                            setScaleVector(worldOriginScale)
                         }
-                        if (!loggedAlignmentOnce.get() &&
-                            (kotlin.math.abs(worldOriginPos.x) > 1e-4f ||
-                                kotlin.math.abs(worldOriginPos.y) > 1e-4f ||
-                                kotlin.math.abs(worldOriginPos.z) > 1e-4f ||
-                                kotlin.math.abs(worldOriginRot.w - 1f) > 1e-4f)
-                        ) {
-                            loggedAlignmentOnce.set(true)
-                            Log.i(TAG, "Aligned OpenXR worldRoot: pos=$worldOriginPos rot=$worldOriginRot")
-                        }
+                        Log.i(TAG, "Aligned OpenXR worldRoot: pos=$worldOriginPos rot=$worldOriginRot scale=$worldOriginScale")
                     }
                 }
 
@@ -521,12 +520,16 @@ fun BlankCanvasStage() {
                 val stageOrigin = content.localSpatialCoordinateSpace.origin
                 val worldOriginPos = stageOrigin.convertPositionFrom(Vector3(0f, 0f, 0f), null)
                 val worldOriginRot = stageOrigin.convertRotationFrom(Quat.identity(), null)
+                val worldOriginScale = stageOrigin.convertScaleFrom(Vector3(1f, 1f, 1f), null)
+                lastAlignedWorldPos.set(worldOriginPos)
+                lastAlignedWorldRot.set(worldOriginRot)
+                lastAlignedWorldScale.set(worldOriginScale)
                 worldRootEntity.components[TransformComponent::class.java]?.apply {
                     position = worldOriginPos
                     setQuaternion(worldOriginRot)
-                    setScaleVector(Vector3(1f, 1f, 1f))
+                    setScaleVector(worldOriginScale)
                 }
-                Log.i(TAG, "Initial OpenXR worldRoot: pos=$worldOriginPos rot=$worldOriginRot")
+                Log.i(TAG, "Initial OpenXR worldRoot: pos=$worldOriginPos rot=$worldOriginRot scale=$worldOriginScale")
             }
             worldRootEntity.addChild(BlankCanvasCoordinator.renderer.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.surfaceCanvas.rootEntity)

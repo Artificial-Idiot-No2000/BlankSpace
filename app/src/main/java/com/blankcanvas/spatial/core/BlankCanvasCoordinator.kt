@@ -404,6 +404,7 @@ object BlankCanvasCoordinator {
                     _isSpaceLocked.value = true
                     scanGuideTracker.markLocked()
                     renderer.setScanningPreviewActive(false)
+                    renderer.bakeLockedRoomBatch(paintEngine.snapshotChunks())
                     paintGun.setVisible(true)
                     scanWaveFx.triggerLockCompleteWave(latestEyeOrigin)
                     _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = false)
@@ -445,14 +446,22 @@ object BlankCanvasCoordinator {
         }
     }
 
-    /** Freezes scanned room meshes, dissolves to full white world, reveals Paint Gun, and schedules smooth time-sliced colliders. */
+    /** Freezes scanned room meshes, bakes into a 3-Draw-Call room batch, dissolves to full white world, and reveals Paint Gun. */
     fun lockCurrentSpace() {
         val source = activeMeshSource ?: return
         source.lockSpace()
         _isSpaceLocked.value = true
         scanGuideTracker.markLocked()
-        pendingCollisionAttach = true
+        pendingCollisionAttach = false
+        val currentGen = scanGeneration.get()
+        while (true) {
+            val job = pendingRenderQueue.poll() ?: break
+            if (job.generation == currentGen && !removedSourceChunkIds.contains(job.chunk.data.sourceGroupId)) {
+                paintEngine.upsertPreparedChunk(job.chunk)
+            }
+        }
         renderer.setScanningPreviewActive(false)
+        renderer.bakeLockedRoomBatch(paintEngine.snapshotChunks())
         paintGun.setVisible(true)
         scanWaveFx.triggerLockCompleteWave(latestEyeOrigin)
         soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, latestEyeOrigin + latestEyeForward * 1.2f, 0.85f)
@@ -718,12 +727,17 @@ object BlankCanvasCoordinator {
         val activePaintColor = currentActivePaintColor()
         val activeOwner = currentActivePaintOwner()
 
-        // 2. Semantic One-Click Fill (Creative Mode) — paints underlying white-model base coat
+        // 2. Semantic One-Click Fill (Creative Mode) — resolves chunk from either per-chunk entity or baked BVH raycast
         if (_appMode.value == AppMode.CREATIVE && _semanticFillEnabled.value) {
-            val chunkId = renderer.resolveChunkId(targetEntity)
+            val rayHit = if (renderer.resolveChunkId(targetEntity) == null) {
+                paintEngine.raycast(rayOrigin, aimDirInit, maxDistance = distInit + 0.50f)
+            } else {
+                null
+            }
+            val chunkId = renderer.resolveChunkId(targetEntity) ?: rayHit?.chunkId
             if (chunkId != null) {
                 val chunk = paintEngine.getChunk(chunkId)
-                val cat = chunk?.primaryCategory ?: SemanticCategory.OTHER
+                val cat = rayHit?.semanticCategory ?: chunk?.primaryCategory ?: SemanticCategory.OTHER
                 val modified = paintEngine.paintSemanticAtHit(chunkId, cat, activePaintColor, activeOwner)
                 if (modified > 0) {
                     splashFx.emitBombBurst(hitPosition, activePaintColor, count = 20)

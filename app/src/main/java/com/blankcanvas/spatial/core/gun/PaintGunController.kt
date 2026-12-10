@@ -7,7 +7,6 @@ import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.MeshResource
-import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Quat
@@ -51,8 +50,8 @@ class PaintGunController {
         components.set(TransformComponent())
     }
 
-    private var bodyMat: PhysicallyBasedMaterial? = null
-    private var trimMat: PhysicallyBasedMaterial? = null
+    private var bodyMat: UnlitMaterial? = null
+    private var trimMat: UnlitMaterial? = null
     private var paintGlowMat: UnlitMaterial? = null
     private var sightMat: UnlitMaterial? = null
     private var laserMat: UnlitMaterial? = null
@@ -87,16 +86,14 @@ class PaintGunController {
     fun initialize() {
         if (initialized) return
 
-        val obsidianMat = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+        val obsidianMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
             setBaseColor(Color4(0.11f, 0.14f, 0.20f, 1.0f))
-            setRoughness(0.32f)
-            setMetallic(0.45f)
+            setApplyToneMapping(false)
         }.also { bodyMat = it }
 
-        val gunmetalMat = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+        val gunmetalMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
             setBaseColor(Color4(0.24f, 0.28f, 0.36f, 1.0f))
-            setRoughness(0.25f)
-            setMetallic(0.70f)
+            setApplyToneMapping(false)
         }.also { trimMat = it }
 
         val glowMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {

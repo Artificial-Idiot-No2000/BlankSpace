@@ -843,7 +843,7 @@ class SurfacePaintBuffer(
     }
 
     companion object {
-        const val DEFAULT_MAX_TRIANGLES = 60_000
+        const val DEFAULT_MAX_TRIANGLES = 32_000
         private const val MAX_UNDO_STEPS = 30
         private const val OFFSCREEN_Y = -100f
         private const val BASE_SURFACE_OFFSET = 0.0030f
@@ -893,6 +893,7 @@ class SurfacePaintCanvas(
     private var canvasMaterial: UnlitMaterial? = null
     private var currentOpacityMode: CanvasOpacityMode = CanvasOpacityMode.IMMERSIVE
     private var initialized = false
+    private var entityAttached = false
 
     /** Keeps painted ink synced with Safety Passthrough opacity so people/pets remain visible behind painted walls. */
     fun setCanvasOpacityMode(mode: CanvasOpacityMode) {
@@ -985,7 +986,9 @@ class SurfacePaintCanvas(
 
             canvasEntity = ModelEntity(mesh, mat).apply {
                 setName("FineSurfacePaintMesh")
-            }.also { rootEntity.addChild(it) }
+            }
+            // Attach to scene graph lazily on first paint stroke so GPU never shades empty triangles!
+            entityAttached = false
 
             buffer.clearDirty()
             initialized = true
@@ -997,6 +1000,17 @@ class SurfacePaintCanvas(
     /** Flushes modified fine paint strokes to GPU in-place (1 Draw Call, < 0.2ms). */
     fun syncIfDirty() {
         if (!initialized || !buffer.isDirty) return
+        val entity = canvasEntity
+        if (entity != null) {
+            val hasStrokes = buffer.activeTriangleCount > 0
+            if (hasStrokes && !entityAttached) {
+                rootEntity.addChild(entity)
+                entityAttached = true
+            } else if (!hasStrokes && entityAttached) {
+                rootEntity.removeChild(entity)
+                entityAttached = false
+            }
+        }
         val mesh = canvasMesh ?: return
         val posOk = runCatching {
             mesh.updateRawMeshVertexBuffer(POS_STREAM_SLOT) { bb ->
@@ -1028,6 +1042,7 @@ class SurfacePaintCanvas(
         canvasEntity = null
         canvasMesh = null
         canvasMaterial = null
+        entityAttached = false
         initialized = false
     }
 
