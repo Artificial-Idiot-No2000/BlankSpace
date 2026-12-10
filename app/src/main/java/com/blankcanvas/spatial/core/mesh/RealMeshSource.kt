@@ -51,6 +51,7 @@ class RealMeshSource : SpatialMeshSource {
     private var scope: CoroutineScope? = null
     private var isLocked: Boolean = false
     private var preserveExistingChunks: Boolean = false
+    private val stateLock = Any()
     private val trackedMeshIds = HashSet<String>()
     private val trackedPlaneIds = HashSet<String>()
     private val lastChunkUpdateMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -119,7 +120,7 @@ class RealMeshSource : SpatialMeshSource {
         planeSubscription = null
         runCatching { MeshTrackingManager.stop() }
         runCatching { PlaneTrackingManager.stop() }
-        val total = trackedMeshIds.size + trackedPlaneIds.size
+        val total = synchronized(stateLock) { trackedMeshIds.size + trackedPlaneIds.size }
         _statusMessage.value = "真实空间已锁定（已白模化 $total 块环境网格）"
     }
 
@@ -138,8 +139,10 @@ class RealMeshSource : SpatialMeshSource {
         runCatching { MeshTrackingManager.stop() }
         runCatching { PlaneTrackingManager.stop() }
         if (clearExisting) {
-            trackedMeshIds.clear()
-            trackedPlaneIds.clear()
+            synchronized(stateLock) {
+                trackedMeshIds.clear()
+                trackedPlaneIds.clear()
+            }
             lastChunkUpdateMs.clear()
             _events.tryEmit(SpatialMeshEvent.Cleared)
         }
@@ -151,22 +154,28 @@ class RealMeshSource : SpatialMeshSource {
         when (update.event) {
             AnchorUpdate.Event.ADDED,
             AnchorUpdate.Event.LOADED -> {
-                if (preserveExistingChunks && trackedMeshIds.contains(chunkId)) return
+                val skip = synchronized(stateLock) { preserveExistingChunks && trackedMeshIds.contains(chunkId) }
+                if (skip) return
                 val data = convertAnchorToChunkData(chunkId, anchor) ?: return
                 // Prefer full 3D MeshAnchors over fallback PlaneAnchors to avoid Z-fighting overlap
-                if (trackedMeshIds.isEmpty() && trackedPlaneIds.isNotEmpty()) {
-                    val planesToRemove = trackedPlaneIds.toList()
-                    trackedPlaneIds.clear()
-                    planesToRemove.forEach { _events.tryEmit(SpatialMeshEvent.ChunkRemoved(it)) }
+                val planesToRemove: List<String> = synchronized(stateLock) {
+                    val toRemove = if (trackedMeshIds.isEmpty() && trackedPlaneIds.isNotEmpty()) {
+                        trackedPlaneIds.toList().also { trackedPlaneIds.clear() }
+                    } else {
+                        emptyList()
+                    }
+                    trackedMeshIds.add(chunkId)
+                    toRemove
                 }
-                trackedMeshIds.add(chunkId)
+                planesToRemove.forEach { _events.tryEmit(SpatialMeshEvent.ChunkRemoved(it)) }
                 lastChunkUpdateMs[chunkId] = System.currentTimeMillis()
                 _events.tryEmit(SpatialMeshEvent.ChunkAdded(data))
                 updateScanStatus(data.displayName)
             }
             AnchorUpdate.Event.UPDATED -> {
                 // During incremental rescan, keep already-known chunks untouched so existing paint is preserved
-                if (preserveExistingChunks && trackedMeshIds.contains(chunkId)) return
+                val skip = synchronized(stateLock) { preserveExistingChunks && trackedMeshIds.contains(chunkId) }
+                if (skip) return
                 // Throttle frequent SLAM updates per chunk to prevent main-thread hitching
                 val now = System.currentTimeMillis()
                 val prev = lastChunkUpdateMs[chunkId] ?: 0L
@@ -174,8 +183,11 @@ class RealMeshSource : SpatialMeshSource {
                 lastChunkUpdateMs[chunkId] = now
 
                 val data = convertAnchorToChunkData(chunkId, anchor) ?: return
-                val existed = trackedMeshIds.contains(chunkId)
-                trackedMeshIds.add(chunkId)
+                val existed = synchronized(stateLock) {
+                    val had = trackedMeshIds.contains(chunkId)
+                    trackedMeshIds.add(chunkId)
+                    had
+                }
                 _events.tryEmit(
                     if (existed) SpatialMeshEvent.ChunkUpdated(data)
                     else SpatialMeshEvent.ChunkAdded(data),
@@ -183,7 +195,7 @@ class RealMeshSource : SpatialMeshSource {
             }
             AnchorUpdate.Event.REMOVED -> {
                 if (preserveExistingChunks) return
-                trackedMeshIds.remove(chunkId)
+                synchronized(stateLock) { trackedMeshIds.remove(chunkId) }
                 lastChunkUpdateMs.remove(chunkId)
                 _events.tryEmit(SpatialMeshEvent.ChunkRemoved(chunkId))
             }
@@ -193,28 +205,39 @@ class RealMeshSource : SpatialMeshSource {
 
     private fun handlePlaneAnchorUpdate(update: AnchorUpdate<PlaneAnchor>) {
         // Once full 3D MeshAnchors are streaming, skip duplicate PlaneAnchors
-        if (trackedMeshIds.isNotEmpty()) return
+        if (synchronized(stateLock) { trackedMeshIds.isNotEmpty() }) return
         val anchor = update.anchor
         val chunkId = "plane_${anchor.anchorUUID}"
         when (update.event) {
             AnchorUpdate.Event.ADDED,
             AnchorUpdate.Event.LOADED -> {
                 val data = convertPlaneAnchorToChunkData(chunkId, anchor) ?: return
-                trackedPlaneIds.add(chunkId)
+                val added = synchronized(stateLock) {
+                    if (trackedMeshIds.isNotEmpty()) false
+                    else {
+                        trackedPlaneIds.add(chunkId)
+                        true
+                    }
+                }
+                if (!added) return
                 _events.tryEmit(SpatialMeshEvent.ChunkAdded(data))
                 updateScanStatus(data.displayName)
             }
             AnchorUpdate.Event.UPDATED -> {
                 val data = convertPlaneAnchorToChunkData(chunkId, anchor) ?: return
-                val existed = trackedPlaneIds.contains(chunkId)
-                trackedPlaneIds.add(chunkId)
+                val existed = synchronized(stateLock) {
+                    if (trackedMeshIds.isNotEmpty()) return
+                    val had = trackedPlaneIds.contains(chunkId)
+                    trackedPlaneIds.add(chunkId)
+                    had
+                }
                 _events.tryEmit(
                     if (existed) SpatialMeshEvent.ChunkUpdated(data)
                     else SpatialMeshEvent.ChunkAdded(data),
                 )
             }
             AnchorUpdate.Event.REMOVED -> {
-                trackedPlaneIds.remove(chunkId)
+                synchronized(stateLock) { trackedPlaneIds.remove(chunkId) }
                 _events.tryEmit(SpatialMeshEvent.ChunkRemoved(chunkId))
             }
             AnchorUpdate.Event.UNKNOWN -> Unit
@@ -222,7 +245,7 @@ class RealMeshSource : SpatialMeshSource {
     }
 
     private fun updateScanStatus(latestLabel: String) {
-        val total = trackedMeshIds.size + trackedPlaneIds.size
+        val total = synchronized(stateLock) { trackedMeshIds.size + trackedPlaneIds.size }
         _statusMessage.value = "环境扫描白模化：已识别 [$latestLabel]（共 $total 块）"
     }
 

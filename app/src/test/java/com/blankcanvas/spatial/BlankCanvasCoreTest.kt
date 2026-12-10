@@ -462,4 +462,47 @@ class BlankCanvasCoreTest {
         assertEquals(ScanPhase.LOCKED, locked.phase)
         assertEquals(1f, locked.progress, 1e-4f)
     }
+
+    @Test
+    fun chunkRayBvhAndInkWashRevealSweepWorkCorrectly() {
+        val wallData = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(
+                origin = Vec3f(-2f, 0f, -2f),
+                uAxis = Vec3f(4f, 0f, 0f),
+                vAxis = Vec3f(0f, 2.5f, 0f),
+                stepMeters = 0.08f,
+            )
+        }.build("dense_wall", "Dense Wall")
+
+        val engine = VertexPaintEngine(Random(3))
+        val chunk = engine.upsertChunk(wallData)
+        assertTrue("Expected > 2000 triangles for BVH test, got ${chunk.triangleCount}", chunk.triangleCount > 2000)
+
+        // Multi-ray BVH hit accuracy across the wall
+        val testPoints = listOf(Vec3f(-1.5f, 0.5f, -2f), Vec3f(0f, 1.25f, -2f), Vec3f(1.6f, 2.1f, -2f))
+        val origin = Vec3f(0f, 1.2f, 0.5f)
+        for (target in testPoints) {
+            val dir = (target - origin).normalized()
+            val hit = engine.raycast(origin, dir)
+            assertNotNull("Expected BVH ray hit at $target", hit)
+            assertEquals(target.x, hit!!.position.x, 1e-3f)
+            assertEquals(target.y, hit.position.y, 1e-3f)
+            assertEquals(target.z, hit.position.z, 1e-3f)
+        }
+
+        // Ink-wash reveal sweep: at progress=0.0, bottom vertices glow cyan (B >> R); at 1.0, pure white
+        val buf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
+        chunk.setScanRevealProgress(0.05f)
+        chunk.writeColorBytes(buf)
+        val rEarly = buf.get(0).toInt() and 0xFF
+        val bEarly = buf.get(2).toInt() and 0xFF
+        assertTrue("Expected cyan tint at scan sweep frontier (b=$bEarly > r=$rEarly + 50)", bEarly > rEarly + 50)
+
+        buf.clear()
+        chunk.setScanRevealProgress(1.0f)
+        chunk.writeColorBytes(buf)
+        val rFinal = buf.get(0).toInt() and 0xFF
+        val bFinal = buf.get(2).toInt() and 0xFF
+        assertTrue("Expected settled paper white (r=$rFinal, b=$bFinal)", kotlin.math.abs(bFinal - rFinal) <= 10)
+    }
 }

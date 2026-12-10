@@ -66,6 +66,8 @@ class WhiteOutlineRenderer {
         var collisionMesh: MeshResource?,
         var hasCollision: Boolean,
         val chunkRef: PaintableChunk,
+        var revealElapsedSec: Float = REVEAL_DURATION_SEC,
+        var revealSyncAccumSec: Float = 0f,
     )
 
     private val renderedChunks = LinkedHashMap<String, RenderedChunk>()
@@ -97,23 +99,50 @@ class WhiteOutlineRenderer {
     fun setScanningPreviewActive(active: Boolean) {
         if (scanningPreviewActive == active) return
         scanningPreviewActive = active
+        if (!active) {
+            // Settle any in-flight reveal sweeps immediately to crisp pure white when space locks
+            for (rendered in renderedChunks.values) {
+                if (rendered.revealElapsedSec < REVEAL_DURATION_SEC) {
+                    rendered.revealElapsedSec = REVEAL_DURATION_SEC
+                    rendered.chunkRef.setScanRevealProgress(1f)
+                }
+            }
+        }
         updateTargetAlpha()
     }
 
-    /** Advances smooth opacity dissolve transitions every frame (~0.6s ease). */
+    /** Advances smooth opacity dissolve transitions and per-chunk ink-wash reveal sweeps. */
     fun updateVisualTransitions(deltaTimeSec: Float) {
-        val mat = sharedFillMaterial ?: return
-        val diff = targetRenderedAlpha - currentRenderedAlpha
-        if (kotlin.math.abs(diff) < 0.003f) {
-            if (currentRenderedAlpha != targetRenderedAlpha) {
-                currentRenderedAlpha = targetRenderedAlpha
+        val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
+        val mat = sharedFillMaterial
+        if (mat != null) {
+            val diff = targetRenderedAlpha - currentRenderedAlpha
+            if (kotlin.math.abs(diff) < 0.003f) {
+                if (currentRenderedAlpha != targetRenderedAlpha) {
+                    currentRenderedAlpha = targetRenderedAlpha
+                    applyAlphaToMaterial(mat, currentRenderedAlpha)
+                }
+            } else {
+                val step = (dt * 3.8f).coerceAtMost(1f)
+                currentRenderedAlpha += diff * step
                 applyAlphaToMaterial(mat, currentRenderedAlpha)
             }
-            return
         }
-        val step = (deltaTimeSec.coerceIn(0.001f, 0.05f) * 3.8f).coerceAtMost(1f)
-        currentRenderedAlpha += diff * step
-        applyAlphaToMaterial(mat, currentRenderedAlpha)
+
+        // Advance per-chunk luminous cyan ink-wash sweep rising across newly scanned furniture/walls
+        for (rendered in renderedChunks.values) {
+            if (rendered.revealElapsedSec >= REVEAL_DURATION_SEC) continue
+            rendered.revealElapsedSec = (rendered.revealElapsedSec + dt).coerceAtMost(REVEAL_DURATION_SEC)
+            rendered.revealSyncAccumSec += dt
+            val done = rendered.revealElapsedSec >= REVEAL_DURATION_SEC
+            if (done || rendered.revealSyncAccumSec >= 0.032f) {
+                rendered.revealSyncAccumSec = 0f
+                val t = (rendered.revealElapsedSec / REVEAL_DURATION_SEC).coerceIn(0f, 1f)
+                val inv = 1f - t
+                val eased = 1f - inv * inv * inv
+                rendered.chunkRef.setScanRevealProgress(if (done) 1f else eased)
+            }
+        }
     }
 
     private fun updateTargetAlpha() {
@@ -198,9 +227,19 @@ class WhiteOutlineRenderer {
      * When [enableCollision] is false (during active SLAM scanning), skips building the expensive
      * static mesh collision shape to keep frame rate silky smooth until [attachMissingCollisions].
      */
-    fun upsertChunk(chunk: PaintableChunk, enableCollision: Boolean = true) {
+    fun upsertChunk(
+        chunk: PaintableChunk,
+        enableCollision: Boolean = true,
+        animateReveal: Boolean = false,
+    ) {
         removeChunk(chunk.id)
         if (chunk.vertexCount == 0 || chunk.triangleCount == 0) return
+
+        if (animateReveal) {
+            chunk.setScanRevealProgress(0.02f)
+        } else {
+            chunk.setScanRevealProgress(1.0f)
+        }
 
         try {
             val fillMesh = buildDynamicFillMesh(chunk)
@@ -254,6 +293,7 @@ class WhiteOutlineRenderer {
                 collisionMesh = collisionMesh,
                 hasCollision = collisionMesh != null,
                 chunkRef = chunk,
+                revealElapsedSec = if (animateReveal) 0f else REVEAL_DURATION_SEC,
             )
             entityIdToChunkId[fillEntity.id] = chunk.id
             entityIdToChunkId[container.id] = chunk.id
@@ -626,6 +666,7 @@ class WhiteOutlineRenderer {
     companion object {
         private const val TAG = "WhiteOutlineRenderer"
         private const val SCAN_PREVIEW_ALPHA = 0.72f
+        private const val REVEAL_DURATION_SEC = 1.25f
         private const val GEOMETRY_STREAM_SLOT = 0
         private const val COLOR_STREAM_SLOT = 1
         private const val NORMAL_OUTLINE_OFFSET = 0.0024f

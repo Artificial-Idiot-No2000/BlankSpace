@@ -1,5 +1,6 @@
 package com.blankcanvas.spatial.core.fx
 
+import com.blankcanvas.spatial.core.mesh.ScanGuideTracker
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelEntity
@@ -11,35 +12,56 @@ import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Refined 3D MR spatial scanning radar effect:
- * - Ultra-thin laser filament rings (`outer=1.0, inner=0.992`) with Ease-Out Cubic expansion
- *   and smooth sine-bell alpha fade-in/fade-out (zero harsh popping).
- * - Continuously centers on the user's live standing position.
- * - Plays an emerald-gold celebratory completion sweep when the user locks the scanned room.
+ * Refined 3D MR spatial scanning & frontier guidance effect:
+ * 1. Ultra-thin laser filament rings sweeping smoothly across the room (`Ease-Out Cubic` + sine bell fade).
+ * 2. **8 Floating 3D Spatial Unscanned-Region Beacons** placed 360° around the user:
+ *    - Any direction NOT yet scanned displays a gently hovering luminous Amber-Cyan hollow ring
+ *      inviting the user's gaze directly in 3D space;
+ *    - The instant real white-model meshes materialize in that sector, the beacon flashes bright
+ *      Emerald Green, expands cleanly into a confirmation halo, and dissolves away to reveal the
+ *      pure BlankCanvas white-model artwork behind it!
+ * 3. Emerald-cyan celebratory completion wave sweeping outward when the user locks the room.
  */
 class SpatialScanWaveEffect {
 
     val rootEntity: Entity = Entity().apply { setName("SpatialScanWaveRoot") }
 
+    private data class SectorBeacon(
+        val index: Int,
+        val angleRad: Float,
+        val root: Entity,
+        val ringEntity: ModelEntity,
+        val coreEntity: ModelEntity,
+        val ringMat: UnlitMaterial,
+        val coreMat: UnlitMaterial,
+        var wasCovered: Boolean = false,
+        var confirmProgress: Float = -1f, // 0..1 while playing emerald completion burst
+    )
+
     private var ringEntity: ModelEntity? = null
     private var secondaryRingEntity: ModelEntity? = null
     private var lockRingEntity: ModelEntity? = null
     private var ringMesh: MeshResource? = null
+    private var beaconRingMesh: MeshResource? = null
+    private var beaconCoreMesh: MeshResource? = null
     private var primaryMaterial: UnlitMaterial? = null
     private var secondaryMaterial: UnlitMaterial? = null
     private var lockMaterial: UnlitMaterial? = null
 
+    private val beacons = ArrayList<SectorBeacon>(ScanGuideTracker.SECTOR_COUNT)
+
     private var initialized = false
     private var sweepPhase = 0f
+    private var clockSec = 0f
     private var lockWaveProgress = -1f
     private var origin = Vec3f(0f, 0.12f, 0f)
 
     fun initialize() {
         if (initialized) return
-        // Ultra-sleek laser ring filament (thickness ~8mm at 1m radius)
         val mesh = MeshResource.createTorus(1.0f, 0.992f).also { ringMesh = it }
         val mat1 = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
             setBaseColor(Color4(0.0f, 0.86f, 1.0f, 0.0f))
@@ -61,10 +83,55 @@ class SpatialScanWaveEffect {
         }.also { lockMaterial = it }
 
         val flatRotation = Quat(Vector3(1f, 0f, 0f), (PI / 2.0).toFloat())
-
         ringEntity = createRingEntity("ScanWavePrimaryRing", mesh, mat1, flatRotation)
         secondaryRingEntity = createRingEntity("ScanWaveSecondaryRing", mesh, mat2, flatRotation)
         lockRingEntity = createRingEntity("ScanLockCompletionRing", mesh, matLock, flatRotation)
+
+        // 8 floating 3D frontier beacons around the user (sector 0 = Front -Z, clockwise every 45°)
+        val bRingMesh = MeshResource.createTorus(0.115f, 0.094f).also { beaconRingMesh = it }
+        val bCoreMesh = MeshResource.createSphere(0.022f).also { beaconCoreMesh = it }
+        beacons.clear()
+        for (i in 0 until ScanGuideTracker.SECTOR_COUNT) {
+            val angleRad = (i * PI / 4.0).toFloat()
+            val bRingMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+                setBaseColor(Color4(1.0f, 0.78f, 0.18f, 0f))
+                setApplyToneMapping(false)
+                setDepthWrite(false)
+                toGlobal()
+            }
+            val bCoreMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+                setBaseColor(Color4(0.0f, 0.88f, 1.0f, 0f))
+                setApplyToneMapping(false)
+                setDepthWrite(false)
+                toGlobal()
+            }
+            val bRoot = Entity().apply {
+                setName("ScanFrontierBeacon_$i")
+                components.set(
+                    TransformComponent().apply {
+                        position = Vector3(0f, -10f, 0f)
+                        // Face inward toward the user (torus normal is +Z)
+                        setQuaternion(Quat(Vector3(0f, 1f, 0f), -angleRad))
+                    },
+                )
+            }
+            val bRing = ModelEntity(bRingMesh, bRingMat).apply {
+                setName("ScanBeaconRing_$i")
+                components.set(
+                    TransformComponent().apply {
+                        // Stand torus upright in XY plane so the hollow ring faces straight at the user
+                        setQuaternion(flatRotation)
+                    },
+                )
+            }.also { bRoot.addChild(it) }
+            val bCore = ModelEntity(bCoreMesh, bCoreMat).apply {
+                setName("ScanBeaconCore_$i")
+                components.set(TransformComponent())
+            }.also { bRoot.addChild(it) }
+
+            rootEntity.addChild(bRoot)
+            beacons.add(SectorBeacon(i, angleRad, bRoot, bRing, bCore, bRingMat, bCoreMat))
+        }
 
         initialized = true
     }
@@ -88,17 +155,31 @@ class SpatialScanWaveEffect {
     fun triggerPulse(userOrigin: Vec3f) {
         origin = Vec3f(userOrigin.x, 0.12f, userOrigin.z)
         sweepPhase = 0f
+        for (b in beacons) {
+            b.wasCovered = false
+            b.confirmProgress = -1f
+        }
     }
 
     /** Triggers a celebratory emerald-cyan completion wave sweeping out when space is locked. */
     fun triggerLockCompleteWave(userOrigin: Vec3f) {
         origin = Vec3f(userOrigin.x, 0.18f, userOrigin.z)
         lockWaveProgress = 0f
+        for (b in beacons) {
+            b.confirmProgress = -1f
+            hideEntity(b.root)
+        }
     }
 
-    fun update(deltaTimeSec: Float, isScanning: Boolean, userOrigin: Vec3f? = null) {
+    fun update(
+        deltaTimeSec: Float,
+        isScanning: Boolean,
+        userOrigin: Vec3f? = null,
+        sectorCoverage: List<Boolean> = emptyList(),
+    ) {
         if (!initialized) return
         val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
+        clockSec += dt
         if (userOrigin != null) {
             origin = Vec3f(
                 origin.x + (userOrigin.x - origin.x) * (dt * 4f).coerceAtMost(1f),
@@ -112,7 +193,7 @@ class SpatialScanWaveEffect {
             lockWaveProgress += dt / 0.85f
             if (lockWaveProgress >= 1f) {
                 lockWaveProgress = -1f
-                hideRing(lockRingEntity)
+                hideEntity(lockRingEntity)
             } else {
                 val eased = easeOutCubic(lockWaveProgress)
                 val alpha = sin(lockWaveProgress * PI).toFloat().coerceIn(0f, 1f) * 0.88f
@@ -125,18 +206,62 @@ class SpatialScanWaveEffect {
                 }
             }
         } else {
-            hideRing(lockRingEntity)
+            hideEntity(lockRingEntity)
         }
 
         if (!isScanning) {
-            hideRing(ringEntity)
-            hideRing(secondaryRingEntity)
+            hideEntity(ringEntity)
+            hideEntity(secondaryRingEntity)
+            for (b in beacons) hideEntity(b.root)
             return
         }
 
         sweepPhase = (sweepPhase + dt * 0.42f) % 1.0f
-        updateScanRing(ringEntity, primaryMaterial, sweepPhase, 0.58f, r = 0.0f, g = 0.86f, b = 1.0f)
-        updateScanRing(secondaryRingEntity, secondaryMaterial, (sweepPhase + 0.5f) % 1.0f, 0.38f, r = 0.10f, g = 0.94f, b = 0.78f)
+        updateScanRing(ringEntity, primaryMaterial, sweepPhase, 0.56f, r = 0.0f, g = 0.86f, b = 1.0f)
+        updateScanRing(secondaryRingEntity, secondaryMaterial, (sweepPhase + 0.5f) % 1.0f, 0.36f, r = 0.10f, g = 0.94f, b = 0.78f)
+
+        // Update 8 floating 3D unscanned-region beacons
+        val eyeY = (userOrigin?.y ?: 1.48f) - 0.18f
+        for (b in beacons) {
+            val covered = sectorCoverage.getOrElse(b.index) { false }
+            if (covered && !b.wasCovered) {
+                b.wasCovered = true
+                b.confirmProgress = 0f
+            } else if (!covered) {
+                b.wasCovered = false
+                b.confirmProgress = -1f
+            }
+
+            val bx = origin.x + sin(b.angleRad) * BEACON_RADIUS_M
+            val bz = origin.z - cos(b.angleRad) * BEACON_RADIUS_M
+
+            if (!covered) {
+                // Unscanned sector: gentle breathing amber-cyan beacon inviting user's gaze
+                val bob = sin(clockSec * 2.6f + b.index * 0.8f) * 0.06f
+                val pulse = 0.5f + 0.5f * sin(clockSec * 3.4f + b.index * 0.9f)
+                val ringScale = 0.92f + pulse * 0.18f
+                b.ringMat.setBaseColor(Color4(1.0f, 0.78f, 0.15f, 0.45f + pulse * 0.42f))
+                b.coreMat.setBaseColor(Color4(0.0f, 0.88f, 1.0f, 0.65f + pulse * 0.35f))
+                b.root.components[TransformComponent::class.java]?.apply {
+                    position = Vector3(bx, eyeY + bob, bz)
+                    setScaleVector(Vector3(ringScale, ringScale, ringScale))
+                }
+            } else if (b.confirmProgress in 0f..0.999f) {
+                // Newly scanned sector: crisp emerald confirmation halo expanding & dissolving away!
+                b.confirmProgress = (b.confirmProgress + dt / 0.65f).coerceAtMost(1f)
+                val eased = easeOutCubic(b.confirmProgress)
+                val alpha = (1f - eased).coerceIn(0f, 1f) * 0.92f
+                val scale = 1.0f + eased * 1.45f
+                b.ringMat.setBaseColor(Color4(0.0f, 0.96f, 0.65f, alpha))
+                b.coreMat.setBaseColor(Color4(0.0f, 0.96f, 0.65f, alpha * 0.7f))
+                b.root.components[TransformComponent::class.java]?.apply {
+                    position = Vector3(bx, eyeY, bz)
+                    setScaleVector(Vector3(scale, scale, scale))
+                }
+            } else {
+                hideEntity(b.root)
+            }
+        }
     }
 
     private fun updateScanRing(
@@ -152,7 +277,6 @@ class SpatialScanWaveEffect {
         val eased = easeOutCubic(phase)
         val radius = 0.35f + eased * 4.2f
         val y = 0.06f + eased * 1.75f
-        // Smooth sine-bell fade in & fade out so rings never pop abruptly
         val alpha = sin(phase * PI).toFloat().coerceIn(0f, 1f) * peakAlpha
         material?.setBaseColor(Color4(r, g, b, alpha))
         target.components[TransformComponent::class.java]?.apply {
@@ -166,7 +290,7 @@ class SpatialScanWaveEffect {
         return 1f - inv * inv * inv
     }
 
-    private fun hideRing(entity: ModelEntity?) {
+    private fun hideEntity(entity: Entity?) {
         entity?.components?.get(TransformComponent::class.java)?.apply {
             position = Vector3(0f, -10f, 0f)
             setScaleVector(Vector3(0.001f, 0.001f, 0.001f))
@@ -177,14 +301,24 @@ class SpatialScanWaveEffect {
         runCatching { ringEntity?.destroy() }
         runCatching { secondaryRingEntity?.destroy() }
         runCatching { lockRingEntity?.destroy() }
+        beacons.forEach { runCatching { it.root.destroy() } }
+        beacons.clear()
         runCatching { ringMesh?.close() }
+        runCatching { beaconRingMesh?.close() }
+        runCatching { beaconCoreMesh?.close() }
         ringEntity = null
         secondaryRingEntity = null
         lockRingEntity = null
         ringMesh = null
+        beaconRingMesh = null
+        beaconCoreMesh = null
         primaryMaterial = null
         secondaryMaterial = null
         lockMaterial = null
         initialized = false
+    }
+
+    companion object {
+        private const val BEACON_RADIUS_M = 2.05f
     }
 }

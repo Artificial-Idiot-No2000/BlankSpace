@@ -284,62 +284,19 @@ class VertexPaintEngine(
                 if (!rayIntersectsAabb(origin, dir, chunk.boundsMin, chunk.boundsMax, bestDist)) {
                     continue
                 }
-                val pos = chunk.data.positions
-                val idx = chunk.data.indices
-                var t = 0
-                while (t + 2 < idx.size) {
-                    val i0 = idx[t]
-                    val i1 = idx[t + 1]
-                    val i2 = idx[t + 2]
-                    val p0 = i0 * 3
-                    val p1 = i1 * 3
-                    val p2 = i2 * 3
-
-                    val v0x = pos[p0]; val v0y = pos[p0 + 1]; val v0z = pos[p0 + 2]
-                    val e1x = pos[p1] - v0x; val e1y = pos[p1 + 1] - v0y; val e1z = pos[p1 + 2] - v0z
-                    val e2x = pos[p2] - v0x; val e2y = pos[p2 + 1] - v0y; val e2z = pos[p2 + 2] - v0z
-
-                    val hx = dir.y * e2z - dir.z * e2y
-                    val hy = dir.z * e2x - dir.x * e2z
-                    val hz = dir.x * e2y - dir.y * e2x
-                    val a = e1x * hx + e1y * hy + e1z * hz
-
-                    if (abs(a) > 1e-6f) {
-                        val f = 1f / a
-                        val sx = origin.x - v0x
-                        val sy = origin.y - v0y
-                        val sz = origin.z - v0z
-                        val u = f * (sx * hx + sy * hy + sz * hz)
-                        if (u in 0f..1f) {
-                            val qx = sy * e1z - sz * e1y
-                            val qy = sz * e1x - sx * e1z
-                            val qz = sx * e1y - sy * e1x
-                            val v = f * (dir.x * qx + dir.y * qy + dir.z * qz)
-                            if (v >= 0f && u + v <= 1f) {
-                                val dist = f * (e2x * qx + e2y * qy + e2z * qz)
-                                if (dist in minDistance..bestDist) {
-                                    bestDist = dist
-                                    val hitPos = Vec3f(
-                                        origin.x + dir.x * dist,
-                                        origin.y + dir.y * dist,
-                                        origin.z + dir.z * dist,
-                                    )
-                                    val nx = e1y * e2z - e1z * e2y
-                                    val ny = e1z * e2x - e1x * e2z
-                                    val nz = e1x * e2y - e1y * e2x
-                                    val hitNormal = Vec3f(nx, ny, nz).normalized()
-                                    bestHit = MeshRaycastHit(
-                                        chunkId = chunk.id,
-                                        position = hitPos,
-                                        normal = hitNormal,
-                                        distance = dist,
-                                        semanticCategory = chunk.getVertexSemantic(i0),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    t += 3
+                bestDist = chunk.rayBvh.raycast(origin, dir, minDistance, bestDist) { dist, nx, ny, nz, i0 ->
+                    val hitPos = Vec3f(
+                        origin.x + dir.x * dist,
+                        origin.y + dir.y * dist,
+                        origin.z + dir.z * dist,
+                    )
+                    bestHit = MeshRaycastHit(
+                        chunkId = chunk.id,
+                        position = hitPos,
+                        normal = Vec3f(nx, ny, nz).normalized(),
+                        distance = dist,
+                        semanticCategory = chunk.getVertexSemantic(i0),
+                    )
                 }
             }
             bestHit

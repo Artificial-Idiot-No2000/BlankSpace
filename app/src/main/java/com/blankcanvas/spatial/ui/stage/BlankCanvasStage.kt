@@ -149,6 +149,8 @@ fun BlankCanvasStage() {
         }
     }
     val loggedAlignmentOnce = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val lastAlignedWorldPos = remember { java.util.concurrent.atomic.AtomicReference<Vector3?>(null) }
+    val lastAlignedWorldRot = remember { java.util.concurrent.atomic.AtomicReference<Quat?>(null) }
 
     // Open Toolbox + HUD multi-window workspace & manage lifecycle
     DisposableEffect(lifecycleOwner) {
@@ -200,6 +202,7 @@ fun BlankCanvasStage() {
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
+            BlankCanvasCoordinator.framePoseSync = null
             lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { unregisterSystem<BlankCanvasFrameSystem>() }
             runCatching { hmdProvider.stop() }
@@ -258,28 +261,44 @@ fun BlankCanvasStage() {
         }
     }
 
-    // Continuously align worldRootEntity to OpenXR World Space (from = null) and track
-    // Controller -> Hand -> HMD right-hand assist (~60Hz) for the 3D handheld Paint Gun.
-    LaunchedEffect(hmdProvider, controllerProvider, handProvider) {
-        while (isActive) {
+    // Frame-locked VSync pose synchronization (runs directly inside BlankCanvasFrameSystem.update()
+    // so worldRootEntity is NEVER dirtied redundantly and gun/HMD poses have zero 16ms coroutine judder).
+    DisposableEffect(hmdProvider, controllerProvider, handProvider) {
+        BlankCanvasCoordinator.framePoseSync = {
             runCatching {
                 spatialViewContent?.let { content ->
                     val stageOrigin = content.localSpatialCoordinateSpace.origin
                     val worldOriginPos = stageOrigin.convertPositionFrom(Vector3(0f, 0f, 0f), null)
                     val worldOriginRot = stageOrigin.convertRotationFrom(Quat.identity(), null)
-                    worldRootEntity.components[TransformComponent::class.java]?.apply {
-                        position = worldOriginPos
-                        setQuaternion(worldOriginRot)
-                        setScaleVector(Vector3(1f, 1f, 1f))
-                    }
-                    if (!loggedAlignmentOnce.get() &&
-                        (kotlin.math.abs(worldOriginPos.x) > 1e-4f ||
-                            kotlin.math.abs(worldOriginPos.y) > 1e-4f ||
-                            kotlin.math.abs(worldOriginPos.z) > 1e-4f ||
-                            kotlin.math.abs(worldOriginRot.w - 1f) > 1e-4f)
-                    ) {
-                        loggedAlignmentOnce.set(true)
-                        Log.i(TAG, "Aligned OpenXR worldRoot: pos=$worldOriginPos rot=$worldOriginRot")
+                    val prevP = lastAlignedWorldPos.get()
+                    val prevR = lastAlignedWorldRot.get()
+                    val posChanged = prevP == null ||
+                        kotlin.math.abs(worldOriginPos.x - prevP.x) > 1e-4f ||
+                        kotlin.math.abs(worldOriginPos.y - prevP.y) > 1e-4f ||
+                        kotlin.math.abs(worldOriginPos.z - prevP.z) > 1e-4f
+                    val rotChanged = prevR == null ||
+                        kotlin.math.abs(worldOriginRot.x - prevR.x) > 1e-4f ||
+                        kotlin.math.abs(worldOriginRot.y - prevR.y) > 1e-4f ||
+                        kotlin.math.abs(worldOriginRot.z - prevR.z) > 1e-4f ||
+                        kotlin.math.abs(worldOriginRot.w - prevR.w) > 1e-4f
+
+                    if (posChanged || rotChanged) {
+                        lastAlignedWorldPos.set(worldOriginPos)
+                        lastAlignedWorldRot.set(worldOriginRot)
+                        worldRootEntity.components[TransformComponent::class.java]?.apply {
+                            position = worldOriginPos
+                            setQuaternion(worldOriginRot)
+                            setScaleVector(Vector3(1f, 1f, 1f))
+                        }
+                        if (!loggedAlignmentOnce.get() &&
+                            (kotlin.math.abs(worldOriginPos.x) > 1e-4f ||
+                                kotlin.math.abs(worldOriginPos.y) > 1e-4f ||
+                                kotlin.math.abs(worldOriginPos.z) > 1e-4f ||
+                                kotlin.math.abs(worldOriginRot.w - 1f) > 1e-4f)
+                        ) {
+                            loggedAlignmentOnce.set(true)
+                            Log.i(TAG, "Aligned OpenXR worldRoot: pos=$worldOriginPos rot=$worldOriginRot")
+                        }
                     }
                 }
 
@@ -362,7 +381,6 @@ fun BlankCanvasStage() {
                                 pos.y + right.y * 0.21f - up.y * 0.17f + fwd.y * 0.36f,
                                 pos.z + right.z * 0.21f - up.z * 0.17f + fwd.z * 0.36f,
                             )
-                            // Slight inward yaw so the gun barrel converges neatly on the forward aim line
                             val convergeYaw = Quat(Vector3(0f, 1f, 0f), 0.06f)
                             BlankCanvasCoordinator.updateGunTrackingPose(
                                 position = gunPos,
@@ -374,7 +392,9 @@ fun BlankCanvasStage() {
                     }
                 }
             }
-            delay(16L)
+        }
+        onDispose {
+            BlankCanvasCoordinator.framePoseSync = null
         }
     }
 

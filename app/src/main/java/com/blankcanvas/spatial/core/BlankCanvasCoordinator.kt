@@ -30,6 +30,7 @@ import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.blankcanvas.spatial.core.paint.BrushSize
 import com.blankcanvas.spatial.core.paint.BrushSizeRange
 import com.blankcanvas.spatial.core.paint.BrushType
+import com.blankcanvas.spatial.core.paint.MeshRaycastHit
 import com.blankcanvas.spatial.core.paint.PaintAreaStats
 import com.blankcanvas.spatial.core.paint.PaintOwner
 import com.blankcanvas.spatial.core.paint.PaintSnapshot
@@ -165,6 +166,22 @@ object BlankCanvasCoordinator {
     private var wasTriggerHeld: Boolean = false
     private val sprayRandom = Random.Default
 
+    // VSync-locked pose sync callback registered by BlankCanvasStage (eliminates 16ms coroutine judder)
+    @Volatile
+    var framePoseSync: (() -> Unit)? = null
+
+    // Cached passive reticle raycast (avoids redundant raycasts when aim is steady)
+    private var lastAimRayOrigin: Vec3f = Vec3f(Float.NaN, 0f, 0f)
+    private var lastAimRayDir: Vec3f = Vec3f(0f, 0f, -1f)
+    private var cachedAimSurfaceHit: MeshRaycastHit? = null
+
+    // Lightweight frame-time telemetry for emulator/device smoothness verification
+    private var perfFrameCount: Int = 0
+    private var perfFrameDtAccumSec: Float = 0f
+    private var perfRaycastNsAccum: Long = 0L
+    private var perfRaycastCount: Int = 0
+    private var perfLastLogMs: Long = 0L
+
     private val surfaceProbe = SurfaceProbeFn { origin, dir, maxDist ->
         paintEngine.raycast(origin, dir, maxDistance = maxDist, minDistance = 0.001f)?.let {
             SurfaceProbeHit(it.position, it.normal)
@@ -285,11 +302,18 @@ object BlankCanvasCoordinator {
                             is SpatialMeshEvent.ChunkUpdated -> event.chunk
                             else -> return@collect
                         }
+                        val isNewScanChunk = event is SpatialMeshEvent.ChunkAdded && !_isSpaceLocked.value
                         val chunk = paintEngine.upsertChunk(meshData)
                         scanGuideTracker.recordScannedChunk(meshData, latestEyeOrigin)
                         // Defer expensive StaticMesh collision building while real SLAM scanning is active
                         val buildCollisionNow = effectiveMode != MeshSourceMode.REAL_DEVICE || _isSpaceLocked.value
-                        renderer.upsertChunk(chunk, enableCollision = buildCollisionNow)
+                        renderer.upsertChunk(
+                            chunk = chunk,
+                            enableCollision = buildCollisionNow,
+                            animateReveal = isNewScanChunk,
+                        )
+                        cachedAimSurfaceHit = null
+                        lastAimRayOrigin = Vec3f(Float.NaN, 0f, 0f)
                         _scanGuideState.value = scanGuideTracker.buildState(
                             paintEngine.areaStats.value,
                             isScanning = _isScanning.value,
@@ -859,15 +883,26 @@ object BlankCanvasCoordinator {
         wasTriggerHeld = isTriggerHeld
     }
 
-    /** Per-frame update invoked by [BlankCanvasFrameSystem] at 60–90 FPS. */
+    /** Per-frame update invoked by [BlankCanvasFrameSystem] at native 60–90 FPS VSync. */
     internal fun onFrameUpdate(deltaTime: Float) {
-        val dt = deltaTime.coerceIn(0.001f, 0.08f)
+        // Guard against SDK builds that pass deltaTime in milliseconds (> 1.0f) vs seconds
+        val rawSec = if (deltaTime > 1.5f) deltaTime * 0.001f else deltaTime
+        val dt = rawSec.coerceIn(0.001f, 0.08f)
+
+        // 1. Frame-locked HMD / Controller / Hand / worldRoot pose sync (zero coroutine-vs-VSync judder)
+        framePoseSync?.invoke()
 
         splashFx.update(dt)
-        scanWaveFx.update(dt, _isScanning.value, latestEyeOrigin)
+        val scanningActive = _isScanning.value && !_isSpaceLocked.value
+        scanWaveFx.update(
+            deltaTimeSec = dt,
+            isScanning = scanningActive,
+            userOrigin = latestEyeOrigin,
+            sectorCoverage = _scanGuideState.value.sectorCoverage,
+        )
         renderer.updateVisualTransitions(dt)
 
-        if (_isScanning.value && !_isSpaceLocked.value) {
+        if (scanningActive) {
             val nowMs = java.lang.System.currentTimeMillis()
             if (nowMs - lastScanGuideRefreshMs >= 140L) {
                 lastScanGuideRefreshMs = nowMs
@@ -877,15 +912,31 @@ object BlankCanvasCoordinator {
             }
         }
 
-        // Update handheld Paint Gun recoil, aiming laser beam, and 3D surface reticle
+        // 2. Update handheld Paint Gun recoil, aiming laser beam, and 3D surface reticle.
+        // Skip passive raycast completely while scanning (gun is tucked away), and cache when aim is steady.
         val muzzle = paintGun.muzzleOrigin
         val dir = paintGun.aimDirection
-        val spiritHit = if (battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
+        val spiritHit = if (!scanningActive && battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
             aiSpiritSystem.raycastSpirit(muzzle, dir)
         } else {
             null
         }
-        val surfaceHit = if (spiritHit == null) paintEngine.raycast(muzzle, dir) else null
+        val surfaceHit = if (!scanningActive && spiritHit == null) {
+            val originMovedSq = (muzzle - lastAimRayOrigin).lengthSquared()
+            val dirChanged = (dir.dot(lastAimRayDir) < 0.99999f)
+            if (!lastAimRayOrigin.x.isFinite() || originMovedSq > 2.5e-6f || dirChanged) {
+                val t0 = java.lang.System.nanoTime()
+                val hit = paintEngine.raycast(muzzle, dir)
+                perfRaycastNsAccum += (java.lang.System.nanoTime() - t0)
+                perfRaycastCount++
+                lastAimRayOrigin = muzzle
+                lastAimRayDir = dir
+                cachedAimSurfaceHit = hit
+            }
+            cachedAimSurfaceHit
+        } else {
+            null
+        }
         val aimPoint = spiritHit?.second ?: surfaceHit?.position
         val aimNormal = if (spiritHit != null) (dir * -1f) else surfaceHit?.normal
         paintGun.updateVisuals(
@@ -894,6 +945,28 @@ object BlankCanvasCoordinator {
             hitNormal = aimNormal,
             brushRadiusMeters = _brushRadiusMeters.value,
         )
+
+        // Lightweight wall-clock performance telemetry every 4 seconds
+        perfFrameCount++
+        perfFrameDtAccumSec += dt
+        val nowPerfMs = java.lang.System.currentTimeMillis()
+        if (perfLastLogMs == 0L) perfLastLogMs = nowPerfMs
+        val elapsedMs = nowPerfMs - perfLastLogMs
+        if (elapsedMs >= 4000L && perfFrameCount > 0) {
+            val wallFps = perfFrameCount * 1000f / elapsedMs
+            val wallAvgMs = elapsedMs.toFloat() / perfFrameCount
+            val avgRayUs = if (perfRaycastCount > 0) (perfRaycastNsAccum / perfRaycastCount) / 1000L else 0L
+            val stats = paintEngine.areaStats.value
+            Log.i(
+                "BlankCanvasPerf",
+                "wallFps=${"%.1f".format(wallFps)} wallMs=${"%.1f".format(wallAvgMs)} rawDt=${"%.4f".format(deltaTime)} raycastUs=$avgRayUs chunks=${stats.chunkCount} verts=${stats.totalVertices}",
+            )
+            perfFrameCount = 0
+            perfFrameDtAccumSec = 0f
+            perfRaycastNsAccum = 0L
+            perfRaycastCount = 0
+            perfLastLogMs = nowPerfMs
+        }
 
         val currentBattle = battleStateMachine.state.value
         if (currentBattle.phase == BattlePhase.ACTIVE) {
