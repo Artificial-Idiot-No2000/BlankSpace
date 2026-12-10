@@ -103,6 +103,7 @@ class SpatialMeshChunkData(
     val vertexSemantics: Array<SemanticCategory>,
     val primaryCategory: SemanticCategory,
     val contourEdges: IntArray = IntArray(0),
+    val hasExtractedContours: Boolean = contourEdges.isNotEmpty(),
 ) {
     val vertexCount: Int
         get() = positions.size / 3

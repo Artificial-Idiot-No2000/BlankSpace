@@ -376,6 +376,7 @@ class RealMeshSource : SpatialMeshSource {
             vertexSemantics = rawVertexSemantics,
             primaryCategory = primaryCategory,
             contourEdges = contourEdges,
+            hasExtractedContours = true,
         )
     }
 

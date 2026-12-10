@@ -123,6 +123,7 @@ object SpatialTileSplitter {
                     vertexSemantics = tileSem.toTypedArray(),
                     primaryCategory = chunk.primaryCategory,
                     contourEdges = tileOutline.toIntArray(),
+                    hasExtractedContours = true,
                 ),
             )
             tileIdx++

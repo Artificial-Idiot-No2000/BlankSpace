@@ -59,8 +59,8 @@ class WhiteOutlineRenderer {
         val containerEntity: Entity,
         val fillEntity: ModelEntity,
         val fillMesh: MeshResource,
-        val outlineEntity: ModelEntity,
-        val outlineMesh: MeshResource,
+        val outlineEntity: ModelEntity?,
+        val outlineMesh: MeshResource?,
         val silhouetteEntity: ModelEntity?,
         val silhouetteMesh: MeshResource?,
         var collisionMesh: MeshResource?,
@@ -243,7 +243,8 @@ class WhiteOutlineRenderer {
 
         try {
             val fillMesh = buildDynamicFillMesh(chunk)
-            val outlineMesh = buildOutlineMesh(chunk)
+            val skipOutline = chunk.data.hasExtractedContours && chunk.data.contourEdges.size < 2
+            val outlineMesh = if (skipOutline) null else buildOutlineMesh(chunk)
             val fillMat = getOrCreateFillMaterial()
             val outlineMat = getOrCreateOutlineMaterial()
 
@@ -258,8 +259,12 @@ class WhiteOutlineRenderer {
                 }
             }
 
-            val outlineEntity = ModelEntity(outlineMesh, outlineMat).apply {
-                setName("Outline_${chunk.id}")
+            val outlineEntity = if (outlineMesh != null) {
+                ModelEntity(outlineMesh, outlineMat).apply {
+                    setName("Outline_${chunk.id}")
+                }
+            } else {
+                null
             }
 
             // Inverted-hull silhouette shell for curved-surface safety outlines (skip flat floor/ceiling)
@@ -275,7 +280,9 @@ class WhiteOutlineRenderer {
             }
 
             container.addChild(fillEntity)
-            container.addChild(outlineEntity)
+            if (outlineEntity != null) {
+                container.addChild(outlineEntity)
+            }
             if (silhouetteEntity != null) {
                 container.addChild(silhouetteEntity)
             }
@@ -372,7 +379,7 @@ class WhiteOutlineRenderer {
         entityIdToChunkId.remove(removed.containerEntity.id)
         runCatching { removed.containerEntity.destroy() }
         runCatching { removed.fillMesh.close() }
-        runCatching { removed.outlineMesh.close() }
+        runCatching { removed.outlineMesh?.close() }
         runCatching { removed.silhouetteMesh?.close() }
         runCatching { removed.collisionMesh?.close() }
     }
