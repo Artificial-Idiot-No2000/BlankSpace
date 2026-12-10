@@ -324,9 +324,18 @@ class PaintableChunk(
         }
     }
 
-    fun writeColorBytes(buffer: ByteBuffer) {
+    fun markDirty() {
+        isDirty = true
+    }
+
+    fun writeColorBytes(
+        buffer: ByteBuffer,
+        style: com.blankcanvas.spatial.core.mesh.WorldVisualStyle = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.PURE_WHITE_INK,
+        scanVeilMode: Boolean = false,
+    ) {
         val normals = data.normals
         val positions = data.positions
+        val semantics = data.vertexSemantics
         val reveal = scanRevealProgress
         val revealing = reveal < 0.995f
         val minY = boundsMin.y
@@ -339,23 +348,35 @@ class PaintableChunk(
                 val nx = normals[nBase]
                 val ny = normals[nBase + 1]
                 val nz = normals[nBase + 2]
-                // Gentle architectural studio key light (0.35, 0.85, 0.40) -> brightness [0.85..1.00]
-                val ndotl = (nx * 0.35f + ny * 0.85f + nz * 0.40f).coerceIn(-1f, 1f)
-                val shade = 0.925f + ndotl * 0.075f
-                var rf = shade * 252f
-                var gf = shade * 254f
-                var bf = shade * 255f
+                var rf: Float
+                var gf: Float
+                var bf: Float
+
+                if (scanVeilMode) {
+                    // Holographic translucent glass veil tint during scanning (clearly distinct from real walls)
+                    val ndotl = (nx * 0.35f + ny * 0.85f + nz * 0.40f).coerceIn(-1f, 1f)
+                    val sheen = 0.84f + ndotl * 0.16f
+                    rf = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.SCAN_VEIL_R * sheen * 255f
+                    gf = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.SCAN_VEIL_G * sheen * 255f
+                    bf = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.SCAN_VEIL_B * sheen * 255f
+                } else {
+                    val cat = if (v < semantics.size) semantics[v] else primaryCategory
+                    val (sr, sg, sb) = style.shadeUnpaintedVertex(nx, ny, nz, cat)
+                    rf = sr.toFloat()
+                    gf = sg.toFloat()
+                    bf = sb.toFloat()
+                }
 
                 if (revealing) {
                     val hNorm = ((positions[nBase + 1] - minY) * invHeight).coerceIn(0f, 1f)
                     val bandDist = kotlin.math.abs(hNorm - reveal)
-                    // Luminous cyan architectural sweep band rising from bottom to top of each scanned object
-                    val bandGlow = (1f - bandDist / 0.26f).coerceIn(0f, 1f)
-                    val tailTint = (1f - reveal) * 0.28f
-                    val cyanMix = (bandGlow * 0.85f + tailTint).coerceIn(0f, 0.92f)
-                    rf = rf * (1f - cyanMix) + 28f * cyanMix
-                    gf = gf * (1f - cyanMix) + 234f * cyanMix
-                    bf = bf * (1f - cyanMix) + 255f * cyanMix
+                    // Luminous cyan-pearl architectural sweep band rising from bottom to top of each scanned object
+                    val bandGlow = (1f - bandDist / 0.28f).coerceIn(0f, 1f)
+                    val tailTint = (1f - reveal) * 0.32f
+                    val mix = (bandGlow * 0.88f + tailTint).coerceIn(0f, 0.94f)
+                    rf = rf * (1f - mix) + 185f * mix
+                    gf = gf * (1f - mix) + 250f * mix
+                    bf = bf * (1f - mix) + 255f * mix
                 }
 
                 buffer.put(rf.toInt().coerceIn(0, 255).toByte())

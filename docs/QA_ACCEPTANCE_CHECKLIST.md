@@ -3,6 +3,7 @@
 > **使用规范**：
 > 1. 每次在开发或体验过程中发现新 Bug 或交互痛点，必须立即追加为新的 `BUG-XXX` 条目，记录**现象、根因、修复位置、自动化/实机验证方法**。
 > 2. 当用户要求进行**「整体验收」**时，必须逐条检查本清单中的**全部条目**（单元测试 + PICO Emulator 截图/遥测实测 + 代码静态确认），给出逐项 PASS / FAIL 报告，绝不遗漏任何历史问题。
+> 3. **工程 Git 铁律**：在开启任何大版本功能开发或大改前，必须先将当前稳定版本提交并推送到 `main`（含版本 Tag），再新建独立特性分支开发，无需用户提醒。
 
 ---
 
@@ -30,14 +31,16 @@
 | **BUG-018** | 双重绘制 | 点一下鼠标（尤其是正常人按住 120–300ms 的点击）会在鼠标点击位置和喷枪指向位置分别各画一次（一次点击产生两个点） | [BlankCanvasCoordinator.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/core/BlankCanvasCoordinator.kt) `InputGuardLogic` 在模拟器下彻底禁用偏移手柄的原始 `triggerPressed` 补射，真机下 `SpatialView` 命中即锁死至松手 + [BlankCanvasStage.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/ui/stage/BlankCanvasStage.kt) 去重 `detectSpatialPointerEvent` 与 `detectSpatialTapGesture` | 单测 + 模拟器执行 **300ms 慢点击** 1 次，确认只出现 1 个落点，枪口激光处绝对零杂点 | PASS | v1.3.3 |
 | **BUG-019** | 菜单召回 | 菜单已处于打开状态但用户转身/走动使其不在当前视野内时，点「打开菜单」不会将菜单移回视野中央 | [BlankCanvasCoordinator.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/core/BlankCanvasCoordinator.kt) `shouldResummonToolboxToCenter()` + [BlankCanvasStage.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/ui/stage/BlankCanvasStage.kt) 超出 28° 视锥或距离异常时自动关闭并重新在视野正中打开，同时保留当前子页 | 单测 + 打开菜单 -> 转身使菜单移出视野 -> 点击底部 Dock「打开菜单」-> 菜单立刻回到眼前正中央 | PASS | v1.3.2 |
 | **BUG-020** | 长按连喷 | 修复双点问题禁用模拟器偏移手柄补射后，长按鼠标不移动时不再连续喷涂 | [BlankCanvasCoordinator.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/core/BlankCanvasCoordinator.kt) `updateActiveSpatialPointerHold` + `onFrameUpdate` 42ms 连续在精确光标位置补喷（松手自动停止并封笔），彻底兼顾「单点单落点」与「长按/拖拽丝滑连喷」 | 模拟器长按拖动与定点长按（散弹/炸弹/笔刷），确认连续喷涂流畅、松手即停、枪口零杂点 | PASS | v1.3.4 |
+| **BUG-021** | 撤销体验 | 第一次点击底部 Dock「撤销」后，因状态文本变短导致撤销按钮水平位移，不便连续点击；缺少长按连续撤销 | [BlankCanvasStage.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/ui/stage/BlankCanvasStage.kt) 底部 Dock 状态文字定宽 `228.dp`（单行省略）+「撤销」常驻定宽 `54.dp` 槽位 + [CloudCrystalComponents.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/ui/theme/CloudCrystalComponents.kt) `pressAndHoldRepeat` 支持单点撤销与长按 `115ms` 连续回退 | 模拟器点击「撤销」前后对比按钮坐标完全零偏移；长按连续撤销顺滑回退多步 | PASS | v2.0.0 |
 
 ---
 
 ## 二、核心功能与体验验收项（每次整体验收必测）
 
 1. **编译与单元测试**：`.\gradlew.bat assembleDebug testDebugUnitTest --no-daemon --offline` 全部通过，0 Error。
-2. **扫描 -> 锁定 -> 自由创作主链路**：渐进扫描 -> 覆盖度就绪 -> 锁定进入 3-Draw-Call 纯白世界 -> 单次点击仅画 1 笔 -> 点击「撤销」准确撤销该笔 -> 连续撤销/重做正常。
-3. **VR 空间调色盘**：360° 发光色轮点选与拖动、3D 颜料球实时反光预览、明度条调节、6 大灵感色系（36 色）切换、最近使用 6 色、漂白橡皮切换、枪身与激光颜色实时同步、整页零裁切。
-4. **菜单召回与安全透视**：菜单移出视野后点击「打开菜单」立即回到视野正中；`沉浸100%` / `轻透视80%` / `安全55%` 切换时白模与颜料透明度同步、无灰矩形阴影。
-5. **白界争锋（90s 对战）**：开局弹出顶部相对占比拔河条，AI 精灵按真实房间边界巡逻并喷涂 Splatoon 有机墨滴，3 连击爆裂生效，结算与画廊快照（v2 全量精细笔触）保存/载入正常。
-6. **运行稳定性**：全流程 `adb logcat -s AndroidRuntime:E` 无任何未捕获异常或崩溃。
+2. **统一场景表示 + 全息扫描面纱 + 4 大视觉风格**：扫描阶段以半透明冰青全息玻璃面纱 + 电光青建筑轮廓线呈现（直接复用全部目标风格共享的统一几何轮廓）；锁定后支持 `纯白墨线` / `建筑蓝图` / `赛博暗夜` / `暖陶素描` 4 种风格一键秒切且保留全部涂鸦笔迹。
+3. **3D 悬浮星环空间调色盘**：底部 Dock 与菜单均可呼出纯 3D 悬浮内凹色球星环（12 色球 + 中心主色球旋转光环 + 3 明度球 + 主题棱镜 + 橡皮方块 + 关闭球），点击取色即时生效且零穿透到后方墙面；传统 2D VR 色轮子页同样零裁切可用。
+4. **定宽长按撤销 + Git 风格时间线与多分支**：底部 Dock「撤销」位置恒定不位移，支持单点与长按连续撤销；菜单「时间线」子页支持多步滑条回溯、历史节点手动/自动无损建分支、分支秒切还原 3D 笔迹与画廊快照保存。
+5. **菜单召回与安全透视**：菜单移出视野后点击「打开菜单」立即回到视野正中；`沉浸100%` / `轻透视80%` / `安全55%` 切换时表面与颜料透明度同步、无灰矩形阴影。
+6. **白界争锋（90s 对战）**：开局弹出顶部相对占比拔河条，AI 精灵按真实房间边界巡逻并喷涂 Splatoon 有机墨滴，3 连击爆裂生效，结算与画廊快照（v2 全量精细笔触）保存/载入正常。
+7. **运行稳定性**：全流程 `adb logcat -s AndroidRuntime:E` 无任何未捕获异常或崩溃。

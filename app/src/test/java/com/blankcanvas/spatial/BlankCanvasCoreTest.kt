@@ -18,19 +18,23 @@ import com.blankcanvas.spatial.core.mesh.SemanticHudGroup
 import com.blankcanvas.spatial.core.mesh.SpatialTileSplitter
 import com.blankcanvas.spatial.core.mesh.SubdividedMeshBuilder
 import com.blankcanvas.spatial.core.mesh.Vec3f
+import com.blankcanvas.spatial.core.mesh.WorldVisualStyle
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.blankcanvas.spatial.core.paint.BrushRule
 import com.blankcanvas.spatial.core.paint.BrushSize
 import com.blankcanvas.spatial.core.paint.BrushSizeRange
 import com.blankcanvas.spatial.core.paint.BrushType
+import com.blankcanvas.spatial.core.paint.CreativeTimelineGraph
 import com.blankcanvas.spatial.core.paint.PaintOwner
 import com.blankcanvas.spatial.core.paint.PaintSnapshotCodec
 import com.blankcanvas.spatial.core.paint.PaintableChunk
 import com.blankcanvas.spatial.core.paint.SpatialHashGrid
 import com.blankcanvas.spatial.core.paint.SurfacePaintBuffer
+import com.blankcanvas.spatial.core.paint.SurfacePaintSnapshot
 import com.blankcanvas.spatial.core.paint.SurfaceProbeFn
 import com.blankcanvas.spatial.core.paint.SurfaceProbeHit
 import com.blankcanvas.spatial.core.paint.VertexPaintEngine
+import com.blankcanvas.spatial.core.palette.SpatialPalette3D
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -731,5 +735,106 @@ class BlankCanvasCoreTest {
         assertEquals(210f, h, 2.0f)
         assertEquals(0.85f, s, 0.02f)
         assertEquals(0.92f, v, 0.02f)
+    }
+
+    @Test
+    fun unifiedWorldVisualStylesAndHolographicScanVeilWork() {
+        // 1. Exactly 4 built-in styles sharing the unified scanned scene representation
+        assertEquals(4, WorldVisualStyle.entries.size)
+        val distinctSurfaces = WorldVisualStyle.entries.map { Triple(it.surfaceR, it.surfaceG, it.surfaceB) }.toSet()
+        val distinctContours = WorldVisualStyle.entries.map { Triple(it.contourR, it.contourG, it.contourB) }.toSet()
+        assertEquals(4, distinctSurfaces.size)
+        assertEquals(4, distinctContours.size)
+
+        // 2. Holographic glass veil scan mode is translucent (< 0.35 alpha) and bright cyan-tinted
+        assertTrue(WorldVisualStyle.SCAN_VEIL_ALPHA in 0.15f..0.35f)
+        assertTrue("Scan veil must be cool cyan-tinted (b >= r)", WorldVisualStyle.SCAN_VEIL_B >= WorldVisualStyle.SCAN_VEIL_R)
+        assertTrue("Scan veil must be bright enough to read geometry", WorldVisualStyle.SCAN_VEIL_G > 0.7f)
+
+        // 3. PaintableChunk color byte output changes across styles while preserving painted vertex colors
+        val chunk = PaintableChunk(MockRoomMeshSource.buildDefaultStudioRoom().first())
+        val whiteBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
+        val neonBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
+        val veilBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
+        chunk.writeColorBytes(whiteBuf, WorldVisualStyle.PURE_WHITE_INK, scanVeilMode = false)
+        chunk.writeColorBytes(neonBuf, WorldVisualStyle.CYBER_NEON, scanVeilMode = false)
+        chunk.writeColorBytes(veilBuf, WorldVisualStyle.PURE_WHITE_INK, scanVeilMode = true)
+        assertTrue(
+            "Pure White surface luminance should be much brighter than Cyber Neon dark void",
+            (whiteBuf.get(0).toInt() and 0xFF) > (neonBuf.get(0).toInt() and 0xFF) + 120,
+        )
+        assertTrue(
+            "Holographic scan veil should be cyan-dominant (B > R)",
+            (veilBuf.get(2).toInt() and 0xFF) > (veilBuf.get(0).toInt() and 0xFF),
+        )
+    }
+
+    @Test
+    fun creativeTimelineGraphSupportsMultiStepScrubAutoBranchAndSwitching() {
+        val graph = CreativeTimelineGraph()
+        val init = graph.snapshotUiState()
+        assertEquals(1, init.branches.size)
+        assertEquals(CreativeTimelineGraph.MAIN_BRANCH_ID, init.activeBranchId)
+        assertFalse(init.canUndo)
+        assertFalse(init.canRedo)
+
+        fun fakeSnap(triCount: Int) = SurfacePaintSnapshot(
+            triangleCoords = FloatArray(triCount * 9) { it.toFloat() * 0.01f },
+            triangleArgb = IntArray(triCount) { 0xFF00D2FF.toInt() },
+            playerFineAreaSqm = triCount * 0.02f,
+        )
+
+        // Commit 3 strokes on main
+        val (c1, _) = graph.recordCommit("电光青 笔迹", 0xFF00D2FF.toInt(), fakeSnap(10))
+        val (c2, _) = graph.recordCommit("洋红 笔迹", 0xFFFF2E93.toInt(), fakeSnap(20))
+        val (c3, s3) = graph.recordCommit("金色 笔迹", 0xFFFFD600.toInt(), fakeSnap(30))
+        assertEquals(4, s3.activeBranchHistory.size) // root #0 + c1 + c2 + c3
+        assertEquals(c3.id, s3.currentCommitId)
+        assertTrue(s3.canUndo)
+        assertFalse(s3.canRedo)
+
+        // Step back 2 commits to c1 (simulating rapid long-press undo)
+        val (back1, _) = graph.stepBack()
+        val (back2, sBack) = graph.stepBack()
+        assertEquals(c2.id, back1?.id)
+        assertEquals(c1.id, back2?.id)
+        assertTrue(sBack.isDetachedFromTip)
+        assertTrue(sBack.canRedo)
+
+        // Paint from historical commit c1 -> MUST non-destructively auto-fork a new branch!
+        val (c4, sForked) = graph.recordCommit("翡翠绿 笔迹", 0xFF00E5A3.toInt(), fakeSnap(15))
+        assertEquals(2, sForked.branches.size)
+        assertTrue(sForked.activeBranchId != CreativeTimelineGraph.MAIN_BRANCH_ID)
+        assertEquals(c1.id, c4.parentId)
+        assertEquals(15, c4.surfaceSnapshot.triangleCount)
+
+        // Switch back to main -> original c3 (30 triangles) is 100% intact!
+        val (mainHead, sMain) = graph.checkoutBranch(CreativeTimelineGraph.MAIN_BRANCH_ID)
+        assertEquals(c3.id, mainHead?.id)
+        assertEquals(30, mainHead?.surfaceSnapshot?.triangleCount)
+        assertEquals(CreativeTimelineGraph.MAIN_BRANCH_ID, sMain.activeBranchId)
+
+        // Explicit branch creation + deletion
+        val (customBranch, sCustom) = graph.createBranchFromCurrent("暖色方案")
+        assertEquals(3, sCustom.branches.size)
+        assertEquals("暖色方案", customBranch.nameZh)
+        val (_, sAfterDel) = graph.deleteBranch(customBranch.id)
+        assertEquals(2, sAfterDel.branches.size)
+        assertEquals(CreativeTimelineGraph.MAIN_BRANCH_ID, sAfterDel.activeBranchId)
+    }
+
+    @Test
+    fun spatialPalette3DBuilds12OrbitalSwatchesAcrossThemesAndTones() {
+        for (themeIdx in BlankCanvasPalette.moodThemes.indices) {
+            val deep = SpatialPalette3D.buildOrbitalPaletteSwatches(themeIdx, toneMode = 0)
+            val vivid = SpatialPalette3D.buildOrbitalPaletteSwatches(themeIdx, toneMode = 1)
+            val pastel = SpatialPalette3D.buildOrbitalPaletteSwatches(themeIdx, toneMode = 2)
+            assertEquals(SpatialPalette3D.ORBIT_COLOR_COUNT, deep.size)
+            assertEquals(SpatialPalette3D.ORBIT_COLOR_COUNT, vivid.size)
+            assertEquals(SpatialPalette3D.ORBIT_COLOR_COUNT, pastel.size)
+            assertTrue(deep.none { it.isEraser })
+            assertTrue(vivid.none { it.isEraser })
+            assertTrue(pastel.none { it.isEraser })
+        }
     }
 }

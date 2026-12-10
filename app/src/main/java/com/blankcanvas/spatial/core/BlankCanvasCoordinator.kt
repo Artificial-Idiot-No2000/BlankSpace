@@ -27,10 +27,12 @@ import com.blankcanvas.spatial.core.mesh.SpatialMeshEvent
 import com.blankcanvas.spatial.core.mesh.SpatialMeshSource
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.core.mesh.WhiteOutlineRenderer
+import com.blankcanvas.spatial.core.mesh.WorldVisualStyle
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.blankcanvas.spatial.core.paint.BrushSize
 import com.blankcanvas.spatial.core.paint.BrushSizeRange
 import com.blankcanvas.spatial.core.paint.BrushType
+import com.blankcanvas.spatial.core.paint.CreativeTimelineGraph
 import com.blankcanvas.spatial.core.paint.MeshRaycastHit
 import com.blankcanvas.spatial.core.paint.PaintAreaStats
 import com.blankcanvas.spatial.core.paint.PaintOwner
@@ -42,7 +44,10 @@ import com.blankcanvas.spatial.core.paint.SurfacePaintCanvas
 import com.blankcanvas.spatial.core.paint.SurfaceProbeFn
 import com.blankcanvas.spatial.core.paint.SurfaceProbeHit
 import com.blankcanvas.spatial.core.paint.TeamColorPreset
+import com.blankcanvas.spatial.core.paint.TimelineUiState
 import com.blankcanvas.spatial.core.paint.VertexPaintEngine
+import com.blankcanvas.spatial.core.palette.Palette3DSelection
+import com.blankcanvas.spatial.core.palette.SpatialPalette3D
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.SceneUpdateContext
 import com.pico.spatial.core.ecs.System
@@ -170,7 +175,9 @@ object BlankCanvasCoordinator {
     val splashFx: PaintSplashSystem by lazy { PaintSplashSystem() }
     val scanWaveFx: SpatialScanWaveEffect by lazy { SpatialScanWaveEffect() }
     val paintGun: PaintGunController by lazy { PaintGunController() }
+    val spatialPalette3D: SpatialPalette3D by lazy { SpatialPalette3D() }
     val soundManager: SpatialSoundManager by lazy { SpatialSoundManager() }
+    private val timelineGraph = CreativeTimelineGraph()
 
     private var appContext: Context? = null
     private var snapshotStorage: PaintSnapshotStorage? = null
@@ -198,6 +205,22 @@ object BlankCanvasCoordinator {
 
     private val _canvasUsagePercent = MutableStateFlow(0f)
     val canvasUsagePercent: StateFlow<Float> = _canvasUsagePercent.asStateFlow()
+
+    private val _worldVisualStyle = MutableStateFlow(WorldVisualStyle.PURE_WHITE_INK)
+    val worldVisualStyle: StateFlow<WorldVisualStyle> = _worldVisualStyle.asStateFlow()
+
+    private val _isPalette3DVisible = MutableStateFlow(false)
+    val isPalette3DVisible: StateFlow<Boolean> = _isPalette3DVisible.asStateFlow()
+
+    private val _timelineState = MutableStateFlow(timelineGraph.snapshotUiState())
+    val timelineState: StateFlow<TimelineUiState> = _timelineState.asStateFlow()
+
+    @Volatile
+    private var strokeModifiedThisChain: Boolean = false
+    @Volatile
+    private var lastStrokeLabelZh: String = "喷涂笔迹"
+    @Volatile
+    private var lastStrokeColorArgb: Int = BlankCanvasPalette.swatches.first().argb
 
     @Volatile
     private var temporaryEraserHeld: Boolean = false
@@ -347,7 +370,10 @@ object BlankCanvasCoordinator {
         splashFx.initialize()
         scanWaveFx.initialize()
         paintGun.initialize()
+        spatialPalette3D.initialize()
+        spatialPalette3D.setActiveColor(_selectedColor.value)
         renderer.setCanvasOpacityMode(_canvasOpacityMode.value)
+        renderer.setWorldVisualStyle(_worldVisualStyle.value, emptyList())
         syncGunColor()
         mainScope.launch {
             soundManager.loadAndPrepare()
@@ -367,6 +393,8 @@ object BlankCanvasCoordinator {
         activeMeshSource?.stop()
 
         _isSpaceLocked.value = false
+        setSpatialPalette3DVisible(false)
+        resetCreativeTimeline()
         battleStateMachine.stopBattle()
         aiSpiritSystem.clearSpirits()
 
@@ -538,7 +566,7 @@ object BlankCanvasCoordinator {
         scanWaveFx.triggerLockCompleteWave(latestEyeOrigin)
         soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, latestEyeOrigin + latestEyeForward * 1.2f, 0.85f)
         _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = false)
-        showWelcomeToast("白界空间已锁定 · 直接扣扳机 / 捏合 / 拖曳即可自由创作，随时点「打开菜单」调画笔与颜色")
+        showWelcomeToast("${_worldVisualStyle.value.nameZh}已锁定 · 直接扣扳机 / 拖曳即可自由创作，随时点「3D色盘」或「打开菜单」")
     }
 
     /** Resumes scanning to fill in missed corners while preserving existing white models & paint. */
@@ -549,6 +577,7 @@ object BlankCanvasCoordinator {
             return
         }
         _isSpaceLocked.value = false
+        setSpatialPalette3DVisible(false)
         scanGuideTracker.markResumed()
         renderer.setScanningPreviewActive(true)
         paintGun.setVisible(false)
@@ -599,7 +628,72 @@ object BlankCanvasCoordinator {
         if (!swatch.isEraser) {
             recordRecentColor(swatch)
         }
+        spatialPalette3D.setActiveColor(swatch)
         syncGunColor()
+    }
+
+    /** Switches the unified spatial scene renderer between the 4 built-in visual styles with zero paint loss. */
+    fun selectWorldVisualStyle(style: WorldVisualStyle) {
+        notifyUiInteraction(260L)
+        if (_worldVisualStyle.value == style) return
+        _worldVisualStyle.value = style
+        renderer.setWorldVisualStyle(style, paintEngine.snapshotChunks())
+        soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.9f, 0.55f)
+        _statusBanner.value = "空间风格已切换：${style.nameZh}（保留全部笔迹）"
+    }
+
+    fun toggleSpatialPalette3D() {
+        setSpatialPalette3DVisible(!_isPalette3DVisible.value)
+    }
+
+    fun setSpatialPalette3DVisible(show: Boolean) {
+        notifyUiInteraction(260L)
+        val allowShow = show && _isSpaceLocked.value
+        _isPalette3DVisible.value = allowShow
+        spatialPalette3D.setVisible(allowShow, latestEyeOrigin, latestEyeForward)
+        if (allowShow) {
+            spatialPalette3D.setActiveColor(_selectedColor.value)
+            soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.6f, 0.55f)
+            _statusBanner.value = "3D 悬浮星环色盘已呼出 · 直接瞄准色球点击取色"
+        }
+    }
+
+    private fun applyPalette3DSelection(selection: Palette3DSelection) {
+        notifyUiInteraction(280L)
+        clearActiveSpatialPointerHold()
+        when (selection) {
+            is Palette3DSelection.PickColor -> {
+                selectColor(selection.swatch)
+                splashFx.emitSplash(selection.worldPos, latestEyeForward * -1f, PaintColor.fromArgb(selection.swatch.argb), count = 8)
+                soundManager.playAt(SpatialSoundManager.SoundEffect.POP, selection.worldPos, 0.65f)
+                _statusBanner.value = "3D色盘取色：${selection.swatch.nameZh}"
+            }
+            is Palette3DSelection.ToggleEraser -> {
+                if (_selectedColor.value.isEraser) {
+                    val fallback = _recentColors.value.firstOrNull() ?: BlankCanvasPalette.swatches.first()
+                    selectColor(fallback)
+                    _statusBanner.value = "已切回画笔：${fallback.nameZh}"
+                } else {
+                    selectColor(BlankCanvasPalette.eraserSwatch)
+                    _statusBanner.value = "已切换为漂白橡皮擦"
+                }
+                soundManager.playAt(SpatialSoundManager.SoundEffect.POP, selection.worldPos, 0.6f)
+            }
+            is Palette3DSelection.CycleTheme -> {
+                splashFx.emitSplash(selection.worldPos, latestEyeForward * -1f, currentActivePaintColor(), count = 6)
+                soundManager.playAt(SpatialSoundManager.SoundEffect.POP, selection.worldPos, 0.6f)
+                _statusBanner.value = "3D色盘色系切换：${selection.themeNameZh}"
+            }
+            is Palette3DSelection.SetToneLevel -> {
+                soundManager.playAt(SpatialSoundManager.SoundEffect.POP, selection.worldPos, 0.55f)
+                _statusBanner.value = "3D色盘明度倾向：${selection.toneLabelZh}"
+            }
+            is Palette3DSelection.DismissPalette -> {
+                _isPalette3DVisible.value = false
+                soundManager.playAt(SpatialSoundManager.SoundEffect.POP, selection.worldPos, 0.45f)
+                _statusBanner.value = "已收起 3D 悬浮色盘"
+            }
+        }
     }
 
     private fun recordRecentColor(swatch: PaletteColor) {
@@ -634,7 +728,7 @@ object BlankCanvasCoordinator {
     }
 
     fun setToolboxPageIndex(index: Int) {
-        _toolboxPageIndex.value = index.coerceIn(0, 2)
+        _toolboxPageIndex.value = index.coerceIn(0, 3)
     }
 
     fun setToolboxMounted(mounted: Boolean) {
@@ -739,9 +833,19 @@ object BlankCanvasCoordinator {
         msSinceSpatialPointer = msSinceSpatialPointer,
     )
 
-    /** Undoes the last completed fine-canvas stroke/splat/erase gesture (up to 30 steps). */
+    /** Steps 1 commit backward along the active creative timeline branch (supports tap & long-press rapid Undo). */
     fun undoLastStroke(): Boolean {
         notifyUiInteraction(280L)
+        if (strokeModifiedThisChain) {
+            breakFineStrokeChain()
+        }
+        val (targetCommit, nextTimeline) = timelineGraph.stepBack()
+        if (targetCommit != null) {
+            applyTimelineCommit(targetCommit, nextTimeline)
+            soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.8f, 0.45f)
+            _statusBanner.value = "已回退至 #${targetCommit.id} ${targetCommit.labelZh}"
+            return true
+        }
         val ok = surfaceCanvas.buffer.undo()
         if (ok) {
             paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
@@ -752,9 +856,16 @@ object BlankCanvasCoordinator {
         return ok
     }
 
-    /** Re-applies the last undone fine-canvas stroke/splat/erase gesture. */
+    /** Steps 1 commit forward along the active creative timeline branch (Redo). */
     fun redoLastStroke(): Boolean {
         notifyUiInteraction(280L)
+        val (targetCommit, nextTimeline) = timelineGraph.stepForward()
+        if (targetCommit != null) {
+            applyTimelineCommit(targetCommit, nextTimeline)
+            soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.8f, 0.45f)
+            _statusBanner.value = "已前进至 #${targetCommit.id} ${targetCommit.labelZh}"
+            return true
+        }
         val ok = surfaceCanvas.buffer.redo()
         if (ok) {
             paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
@@ -765,9 +876,76 @@ object BlankCanvasCoordinator {
         return ok
     }
 
+    /** Jumps instantaneously to any historical commit on the timeline scrubber. */
+    fun checkoutTimelineCommit(commitId: Int) {
+        notifyUiInteraction(260L)
+        if (strokeModifiedThisChain) breakFineStrokeChain()
+        val (commit, nextTimeline) = timelineGraph.checkoutCommit(commitId)
+        if (commit != null) {
+            applyTimelineCommit(commit, nextTimeline)
+            soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.8f, 0.45f)
+            _statusBanner.value = "时间线定位：#${commit.id} ${commit.labelZh}"
+        }
+    }
+
+    /** Explicitly forks a new Git-style creative branch from the current canvas commit. */
+    fun createTimelineBranch(customNameZh: String? = null) {
+        notifyUiInteraction(260L)
+        if (strokeModifiedThisChain) breakFineStrokeChain()
+        val accent = _selectedColor.value.takeIf { !it.isEraser }?.argb
+        val (branch, nextTimeline) = timelineGraph.createBranchFromCurrent(customNameZh, accent)
+        _timelineState.value = nextTimeline
+        syncUndoAndUsageState()
+        soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.8f, 0.6f)
+        _statusBanner.value = "已创建新分支「${branch.nameZh}」，可大胆尝试不同涂装方案"
+    }
+
+    /** Switches live between creative branches, restoring that branch's latest 3D strokes in < 2ms. */
+    fun checkoutTimelineBranch(branchId: String) {
+        notifyUiInteraction(260L)
+        if (strokeModifiedThisChain) breakFineStrokeChain()
+        val (commit, nextTimeline) = timelineGraph.checkoutBranch(branchId)
+        if (commit != null) {
+            applyTimelineCommit(commit, nextTimeline)
+            soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.8f, 0.55f)
+            _statusBanner.value = "已切换至「${nextTimeline.activeBranch?.nameZh ?: branchId}」"
+        }
+    }
+
+    /** Removes a non-main branch and returns cleanly to `main` if it was active. */
+    fun deleteTimelineBranch(branchId: String) {
+        notifyUiInteraction(260L)
+        val (commit, nextTimeline) = timelineGraph.deleteBranch(branchId)
+        if (commit != null) {
+            applyTimelineCommit(commit, nextTimeline)
+        } else {
+            _timelineState.value = nextTimeline
+            syncUndoAndUsageState()
+        }
+        _statusBanner.value = "已删除分支"
+    }
+
+    private fun applyTimelineCommit(
+        commit: com.blankcanvas.spatial.core.paint.CanvasCommit,
+        nextTimeline: TimelineUiState,
+    ) {
+        surfaceCanvas.buffer.restoreActiveSnapshot(commit.surfaceSnapshot)
+        surfaceCanvas.syncIfDirty()
+        paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
+        _timelineState.value = nextTimeline
+        syncUndoAndUsageState()
+    }
+
+    private fun resetCreativeTimeline() {
+        strokeModifiedThisChain = false
+        _timelineState.value = timelineGraph.reset()
+        syncUndoAndUsageState()
+    }
+
     private fun syncUndoAndUsageState() {
-        _canUndo.value = surfaceCanvas.buffer.canUndo
-        _canRedo.value = surfaceCanvas.buffer.canRedo
+        val timeline = _timelineState.value
+        _canUndo.value = timeline.canUndo || strokeModifiedThisChain || surfaceCanvas.buffer.canUndo
+        _canRedo.value = timeline.canRedo || surfaceCanvas.buffer.canRedo
         _canvasUsagePercent.value = surfaceCanvas.buffer.usagePercent
     }
 
@@ -834,6 +1012,8 @@ object BlankCanvasCoordinator {
         }
         paintEngine.resetAllToWhite()
         surfaceCanvas.clearAll()
+        resetCreativeTimeline()
+        setSpatialPalette3DVisible(false)
         renderer.syncDirtyChunks(paintEngine.snapshotChunks())
 
         val cfg = battleStateMachine.state.value
@@ -868,15 +1048,29 @@ object BlankCanvasCoordinator {
     fun bleachResetRoom() {
         paintEngine.resetAllToWhite()
         surfaceCanvas.clearAll()
-        syncUndoAndUsageState()
+        resetCreativeTimeline()
         renderer.syncDirtyChunks(paintEngine.snapshotChunks())
         soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, Vec3f(0f, 1.4f, -1.0f), 0.75f)
         _statusBanner.value = "房间已一键漂白重置"
     }
 
-    /** Ends the active continuous precision brush ribbon and seals the Undo group. */
+    /** Ends the active continuous precision brush ribbon and records a Git-style timeline commit. */
     fun breakFineStrokeChain() {
         surfaceCanvas.buffer.breakStrokeChain()
+        if (strokeModifiedThisChain && _appMode.value == AppMode.CREATIVE) {
+            strokeModifiedThisChain = false
+            val wasDetached = _timelineState.value.isDetachedFromTip
+            val prevBranchId = _timelineState.value.activeBranchId
+            val (_, nextTimeline) = timelineGraph.recordCommit(
+                labelZh = lastStrokeLabelZh,
+                colorArgb = lastStrokeColorArgb,
+                surfaceSnapshot = surfaceCanvas.buffer.exportActiveSnapshot(),
+            )
+            _timelineState.value = nextTimeline
+            if (wasDetached && nextTimeline.activeBranchId != prevBranchId) {
+                _statusBanner.value = "已从历史节点自动创建「${nextTimeline.activeBranch?.nameZh ?: "新分支"}」"
+            }
+        }
         syncUndoAndUsageState()
     }
 
@@ -890,11 +1084,24 @@ object BlankCanvasCoordinator {
         targetEntity: Entity? = null,
         rayOrigin: Vec3f = if (_gunHoldSource.value == GunHoldSource.HMD_ASSIST) latestEyeOrigin else latestAimOrigin,
     ) {
-        paintGun.triggerRecoil()
-        // 1. Check if player hit an AI Spirit directly in Battle Mode (both entity ID and fast ray-sphere test)
+        // 0. Check pure-3D Volumetric Orbital Spatial Palette FIRST so clicking a 3D orb NEVER paints behind it!
         val toHitInit = hitPosition - rayOrigin
         val distInit = toHitInit.length()
         val aimDirInit = if (distInit > 1e-4f) toHitInit * (1f / distInit) else latestAimDirection
+        if (_isPalette3DVisible.value) {
+            val eyeToHit = hitPosition - latestEyeOrigin
+            val eyeDir = if (eyeToHit.lengthSquared() > 1e-6f) eyeToHit.normalized() else latestEyeForward
+            val paletteSel = spatialPalette3D.trySelectAlongRay(latestEyeOrigin, eyeDir)
+                ?: spatialPalette3D.trySelectAlongRay(rayOrigin, aimDirInit)
+                ?: spatialPalette3D.trySelectNearPoint(hitPosition)
+            if (paletteSel != null) {
+                applyPalette3DSelection(paletteSel)
+                return
+            }
+        }
+
+        paintGun.triggerRecoil()
+        // 1. Check if player hit an AI Spirit directly in Battle Mode (both entity ID and fast ray-sphere test)
         if (battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
             val spiritId = aiSpiritSystem.resolveSpiritId(targetEntity)
                 ?: aiSpiritSystem.raycastSpirit(rayOrigin, aimDirInit, maxDistance = distInit + 0.5f)?.first
@@ -967,6 +1174,13 @@ object BlankCanvasCoordinator {
         origin: Vec3f = latestAimOrigin,
         direction: Vec3f = latestAimDirection,
     ) {
+        if (_isPalette3DVisible.value) {
+            val paletteSel = spatialPalette3D.trySelectAlongRay(origin, direction)
+            if (paletteSel != null) {
+                applyPalette3DSelection(paletteSel)
+                return
+            }
+        }
         paintGun.triggerRecoil()
         if (battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
             val spiritHit = aiSpiritSystem.raycastSpirit(origin, direction)
@@ -1037,10 +1251,21 @@ object BlankCanvasCoordinator {
                 color = color,
                 owner = PaintOwner.UNPAINTED,
             )
+            strokeModifiedThisChain = true
+            lastStrokeLabelZh = "橡皮擦除"
+            lastStrokeColorArgb = 0xFFF8FAFC.toInt()
             paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
             syncUndoAndUsageState()
             soundManager.playAt(SpatialSoundManager.SoundEffect.SPRAY, hitPos, 0.55f)
             return
+        }
+
+        strokeModifiedThisChain = true
+        lastStrokeColorArgb = color.toArgbInt()
+        lastStrokeLabelZh = when (_brushType.value) {
+            BrushType.BOMB -> "颜料炸弹"
+            BrushType.SCATTER -> "飞溅涂鸦"
+            BrushType.PRECISION -> "${_selectedColor.value.nameZh} 笔迹"
         }
 
         when (_brushType.value) {
@@ -1191,6 +1416,14 @@ object BlankCanvasCoordinator {
         val count = paintEngine.restoreSnapshot(snapshot, surfaceBuffer = surfaceCanvas.buffer)
         surfaceCanvas.syncIfDirty()
         renderer.syncDirtyChunks(paintEngine.snapshotChunks())
+        timelineGraph.reset()
+        val (_, nextTimeline) = timelineGraph.recordCommit(
+            labelZh = "载入「${snapshot.title.take(10)}」",
+            colorArgb = 0xFF38BDF8.toInt(),
+            surfaceSnapshot = surfaceCanvas.buffer.exportActiveSnapshot(),
+        )
+        _timelineState.value = nextTimeline
+        strokeModifiedThisChain = false
         syncUndoAndUsageState()
         soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, Vec3f(0f, 1.4f, -1.2f))
         _statusBanner.value = "已载入作品「${snapshot.title}」（恢复 $count 块底色 + ${snapshot.surfacePaint.triangleCount} 片精细笔迹）"
@@ -1390,16 +1623,21 @@ object BlankCanvasCoordinator {
             }
         }
 
-        // 2. Update handheld Paint Gun recoil, aiming laser beam, and 3D surface reticle.
+        // 2. Update 3D Orbital Palette floating animation & hover feedback, plus Paint Gun visuals.
         // Skip passive raycast completely while scanning (gun is tucked away), and cache when aim is steady.
         val muzzle = paintGun.muzzleOrigin
         val dir = paintGun.aimDirection
-        val spiritHit = if (!scanningActive && battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
+        val paletteHoverPos = if (!scanningActive && _isPalette3DVisible.value) {
+            spatialPalette3D.update(dt, muzzle, dir)
+        } else {
+            null
+        }
+        val spiritHit = if (!scanningActive && paletteHoverPos == null && battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
             aiSpiritSystem.raycastSpirit(muzzle, dir)
         } else {
             null
         }
-        val surfaceHit = if (!scanningActive && spiritHit == null) {
+        val surfaceHit = if (!scanningActive && paletteHoverPos == null && spiritHit == null) {
             val originMovedSq = (muzzle - lastAimRayOrigin).lengthSquared()
             val dirChanged = (dir.dot(lastAimRayDir) < 0.99999f)
             if (!lastAimRayOrigin.x.isFinite() || originMovedSq > 2.5e-6f || dirChanged) {
@@ -1415,8 +1653,12 @@ object BlankCanvasCoordinator {
         } else {
             null
         }
-        val aimPoint = spiritHit?.second ?: surfaceHit?.position
-        val aimNormal = if (spiritHit != null) (dir * -1f) else surfaceHit?.normal
+        val aimPoint = paletteHoverPos ?: spiritHit?.second ?: surfaceHit?.position
+        val aimNormal = when {
+            paletteHoverPos != null -> (dir * -1f)
+            spiritHit != null -> (dir * -1f)
+            else -> surfaceHit?.normal
+        }
         paintGun.updateVisuals(
             deltaTimeSec = dt,
             hitPoint = aimPoint,
@@ -1483,6 +1725,7 @@ object BlankCanvasCoordinator {
         scanCollectJob?.cancel()
         activeMeshSource?.stop()
         aiSpiritSystem.clearSpirits()
+        spatialPalette3D.destroy()
         renderer.clearAll()
         surfaceCanvas.clearAll()
         soundManager.release()

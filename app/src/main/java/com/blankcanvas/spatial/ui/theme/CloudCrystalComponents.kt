@@ -29,8 +29,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -596,6 +600,58 @@ fun SpatialPigmentOrb(
                 fontWeight = FontWeight.Black,
                 color = Color(0xFF0F172A),
             )
+        }
+    }
+}
+
+/**
+ * Tap + Press-and-Hold continuous repeat gesture (e.g., rapid continuous Undo without re-clicking).
+ * Fires once immediately on pointer down, then repeats every [repeatIntervalMs] after [initialDelayMs]
+ * while pressed, cancelling cleanly as soon as the pointer releases or leaves.
+ */
+fun Modifier.pressAndHoldRepeat(
+    enabled: Boolean,
+    initialDelayMs: Long = 350L,
+    repeatIntervalMs: Long = 115L,
+    onTrigger: () -> Boolean,
+): Modifier = composed {
+    val scope = rememberCoroutineScope()
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestOnTrigger by rememberUpdatedState(onTrigger)
+    pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val down = awaitPointerEvent(PointerEventPass.Main)
+                if (down.type == PointerEventType.Press && down.changes.any { it.pressed }) {
+                    down.changes.forEach { it.consume() }
+                    BlankCanvasCoordinator.notifyUiInteraction(320L)
+                    var repeatJob: kotlinx.coroutines.Job? = null
+                    if (latestEnabled) {
+                        val firstOk = latestOnTrigger()
+                        if (firstOk) {
+                            repeatJob = scope.launch {
+                                delay(initialDelayMs)
+                                while (isActive && latestEnabled) {
+                                    BlankCanvasCoordinator.notifyUiInteraction(320L)
+                                    val more = latestOnTrigger()
+                                    if (!more) break
+                                    delay(repeatIntervalMs)
+                                }
+                            }
+                        }
+                    }
+                    try {
+                        while (true) {
+                            val next = awaitPointerEvent(PointerEventPass.Main)
+                            if (next.type == PointerEventType.Exit || next.changes.none { it.pressed }) {
+                                break
+                            }
+                        }
+                    } finally {
+                        repeatJob?.cancel()
+                    }
+                }
+            }
         }
     }
 }

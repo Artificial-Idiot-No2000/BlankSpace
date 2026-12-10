@@ -91,14 +91,27 @@ class WhiteOutlineRenderer {
     private var sharedOutlineMaterial: UnlitMaterial? = null
     private var sharedSilhouetteMaterial: UnlitMaterial? = null
     private var currentOpacityMode: CanvasOpacityMode = CanvasOpacityMode.IMMERSIVE
+    private var currentWorldStyle: WorldVisualStyle = WorldVisualStyle.PURE_WHITE_INK
     private var scanningPreviewActive: Boolean = false
     private var currentRenderedAlpha: Float = 1.0f
     private var targetRenderedAlpha: Float = 1.0f
 
     /**
+     * Switches the active [WorldVisualStyle] instantaneously across the entire scanned room
+     * without losing any fine 3D paint strokes or semantic base fills!
+     */
+    fun setWorldVisualStyle(style: WorldVisualStyle, chunks: Collection<PaintableChunk>) {
+        if (currentWorldStyle == style) return
+        currentWorldStyle = style
+        applyActiveStyleToLineAndSilhouetteMaterials()
+        chunks.forEach { it.markDirty() }
+        syncDirtyChunks(chunks)
+    }
+
+    /**
      * Switches white-model fill opacity in O(1) across all chunks so users can blend the
-     * white-outline world with live real-world passthrough (Route A safety mode) while keeping
-     * dark architectural outlines and curved-surface silhouettes razor sharp.
+     * stylized world with live real-world passthrough (Route A safety mode) while keeping
+     * architectural outlines and curved-surface silhouettes razor sharp.
      */
     fun setCanvasOpacityMode(mode: CanvasOpacityMode) {
         currentOpacityMode = mode
@@ -106,23 +119,56 @@ class WhiteOutlineRenderer {
     }
 
     /**
-     * Enables soft semi-transparent sketch preview (~72% white fill) while scanning so the user
-     * sees real furniture safely while dark architectural outlines wrap around the room;
-     * smoothly dissolves to full white world when scanning locks!
+     * Enables the dedicated Holographic Glass Veil scan mode (~24% translucent ice-cyan veil +
+     * luminous cyan architectural contour edges) while scanning so the user sees the real room
+     * clearly and unmistakably verifies contour completeness before locking into the target style!
      */
     fun setScanningPreviewActive(active: Boolean) {
         if (scanningPreviewActive == active) return
         scanningPreviewActive = active
         if (!active) {
-            // Settle any in-flight reveal sweeps immediately to crisp pure white when space locks
+            // Settle any in-flight reveal sweeps immediately when space locks into target style
             for (rendered in renderedChunks.values) {
                 if (rendered.revealElapsedSec < REVEAL_DURATION_SEC) {
                     rendered.revealElapsedSec = REVEAL_DURATION_SEC
-                    rendered.chunkRef.setScanRevealProgress(1f)
                 }
+                rendered.chunkRef.setScanRevealProgress(1f)
+                rendered.chunkRef.markDirty()
+            }
+        } else {
+            // Start holographic scan veil directly at translucent 24% without flashing opaque white
+            currentRenderedAlpha = WorldVisualStyle.SCAN_VEIL_ALPHA
+            for (rendered in renderedChunks.values) {
+                rendered.chunkRef.markDirty()
             }
         }
+        applyActiveStyleToLineAndSilhouetteMaterials()
         updateTargetAlpha()
+    }
+
+    private fun applyActiveStyleToLineAndSilhouetteMaterials() {
+        sharedOutlineMaterial?.let { mat ->
+            if (scanningPreviewActive) {
+                mat.setBaseColor(
+                    Color4(
+                        WorldVisualStyle.SCAN_CONTOUR_R,
+                        WorldVisualStyle.SCAN_CONTOUR_G,
+                        WorldVisualStyle.SCAN_CONTOUR_B,
+                        1.0f,
+                    ),
+                )
+            } else {
+                mat.setBaseColor(
+                    Color4(
+                        currentWorldStyle.contourR,
+                        currentWorldStyle.contourG,
+                        currentWorldStyle.contourB,
+                        1.0f,
+                    ),
+                )
+            }
+        }
+        sharedSilhouetteMaterial?.let { applyAlphaToSilhouette(it, currentRenderedAlpha) }
     }
 
     /** Advances smooth opacity dissolve transitions and per-chunk ink-wash reveal sweeps. */
@@ -161,7 +207,7 @@ class WhiteOutlineRenderer {
 
     private fun updateTargetAlpha() {
         targetRenderedAlpha = if (scanningPreviewActive) {
-            kotlin.math.min(currentOpacityMode.alpha, SCAN_PREVIEW_ALPHA)
+            WorldVisualStyle.SCAN_VEIL_ALPHA
         } else {
             currentOpacityMode.alpha
         }
@@ -174,7 +220,7 @@ class WhiteOutlineRenderer {
     }
 
     private fun applyAlphaToMaterial(mat: UnlitMaterial, alpha: Float) {
-        val a = alpha.coerceIn(0.25f, 1.0f)
+        val a = alpha.coerceIn(0.18f, 1.0f)
         if (a >= 0.992f) {
             mat.setBlendingMode(BlendingMode.OPAQUE)
             mat.setOpacity(1.0f)
@@ -184,26 +230,29 @@ class WhiteOutlineRenderer {
             mat.setBlendingMode(BlendingMode.TRANSPARENT)
             mat.setOpacity(a)
             mat.setBaseColor(Color4(1f, 1f, 1f, a))
-            mat.setDepthWrite(true)
+            mat.setDepthWrite(a > 0.35f)
         }
         sharedSilhouetteMaterial?.let { applyAlphaToSilhouette(it, a) }
     }
 
     /**
-     * Hides the dark inverted-hull backface shell whenever the white canvas is semi-transparent
-     * (scanning dissolve or Safety Passthrough) so backfaces never bleed through as murky gray.
+     * Hides the inverted-hull backface shell whenever the surface is semi-transparent
+     * (Holographic Scan Veil or Safety Passthrough) so backfaces never bleed through.
      */
     private fun applyAlphaToSilhouette(mat: UnlitMaterial, fillAlpha: Float) {
-        val opaque = fillAlpha >= 0.992f
+        val opaque = fillAlpha >= 0.992f && !scanningPreviewActive
+        val sr = currentWorldStyle.silhouetteR
+        val sg = currentWorldStyle.silhouetteG
+        val sb = currentWorldStyle.silhouetteB
         if (opaque) {
             mat.setBlendingMode(BlendingMode.OPAQUE)
             mat.setOpacity(1.0f)
-            mat.setBaseColor(Color4(0.05f, 0.07f, 0.11f, 1.0f))
+            mat.setBaseColor(Color4(sr, sg, sb, 1.0f))
             mat.setDepthWrite(true)
         } else {
             mat.setBlendingMode(BlendingMode.TRANSPARENT)
             mat.setOpacity(0.0f)
-            mat.setBaseColor(Color4(0.05f, 0.07f, 0.11f, 0.0f))
+            mat.setBaseColor(Color4(sr, sg, sb, 0.0f))
             mat.setDepthWrite(false)
         }
         // Detach baked silhouette mesh completely when semi-transparent so GPU skips shading it
@@ -235,8 +284,13 @@ class WhiteOutlineRenderer {
     private fun getOrCreateOutlineMaterial(): UnlitMaterial {
         val existing = sharedOutlineMaterial
         if (existing != null) return existing
+        val col = if (scanningPreviewActive) {
+            Color4(WorldVisualStyle.SCAN_CONTOUR_R, WorldVisualStyle.SCAN_CONTOUR_G, WorldVisualStyle.SCAN_CONTOUR_B, 1.0f)
+        } else {
+            Color4(currentWorldStyle.contourR, currentWorldStyle.contourG, currentWorldStyle.contourB, 1.0f)
+        }
         return UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.06f, 0.08f, 0.12f, 1.0f))
+            setBaseColor(col)
             setPolygonFillMode(PolygonFillMode.LINE)
             setCullingMode(MaterialCullingMode.NONE)
             setApplyToneMapping(false)
@@ -541,7 +595,7 @@ class WhiteOutlineRenderer {
             rawFill.populateVertexBuffer(COLOR_STREAM_SLOT) { buffer ->
                 buffer.order(ByteOrder.nativeOrder())
                 for (c in valid) {
-                    c.writeColorBytes(buffer)
+                    c.writeColorBytes(buffer, currentWorldStyle, scanVeilMode = false)
                 }
                 true
             }
@@ -609,16 +663,27 @@ class WhiteOutlineRenderer {
             val collisionMesh = MeshResource.createWithRawMesh(rawCol, "baked_room_col")
 
             // 3. Single merged Architectural Ink Outline Mesh (PrimitiveType.LINES)
+            // Includes explicit UBYTE4 white COLOR so UnlitMaterial multiplies baseColor * (1,1,1,1)
+            // cleanly with zero uninitialized vertex-color RGB rainbow artifacts.
             val outlineMesh = if (totalOutlineVerts > 0 && totalOutlineIndices >= 2) {
                 val outDesc = RawMeshDescriptorBuilder().use { b ->
                     b
-                        .streamLayout(RawMeshStreamLayout(0, 0, 12))
+                        .streamLayout(RawMeshStreamLayout(0, 0, 16))
                         .streamAttribute(
                             RawMeshStreamAttribute(
                                 attribute = MeshVertexAttribute.POSITION,
                                 valueType = MeshVertexAttributeType.FLOAT3,
                                 isNormalized = false,
                                 recordByteOffset = 0,
+                                streamLayoutIndex = 0,
+                            ),
+                        )
+                        .streamAttribute(
+                            RawMeshStreamAttribute(
+                                attribute = MeshVertexAttribute.COLOR,
+                                valueType = MeshVertexAttributeType.UBYTE4,
+                                isNormalized = true,
+                                recordByteOffset = 12,
                                 streamLayoutIndex = 0,
                             ),
                         )
@@ -642,6 +707,7 @@ class WhiteOutlineRenderer {
                             buffer.putFloat(pos[i] + nrm[i] * NORMAL_OUTLINE_OFFSET)
                             buffer.putFloat(pos[i + 1] + nrm[i + 1] * NORMAL_OUTLINE_OFFSET)
                             buffer.putFloat(pos[i + 2] + nrm[i + 2] * NORMAL_OUTLINE_OFFSET)
+                            buffer.putInt(-1) // 0xFFFFFFFF pure white RGBA
                             i += 3
                         }
                     }
@@ -663,17 +729,26 @@ class WhiteOutlineRenderer {
                 null
             }
 
-            // 4. Single merged Curved-Surface Silhouette Shell Mesh
+            // 4. Single merged Curved-Surface Silhouette Shell Mesh (with explicit pure-white COLOR)
             val silhouetteMesh = if (totalSilVerts > 0 && totalSilIndices >= 3) {
                 val silDesc = RawMeshDescriptorBuilder().use { b ->
                     b
-                        .streamLayout(RawMeshStreamLayout(0, 0, 12))
+                        .streamLayout(RawMeshStreamLayout(0, 0, 16))
                         .streamAttribute(
                             RawMeshStreamAttribute(
                                 attribute = MeshVertexAttribute.POSITION,
                                 valueType = MeshVertexAttributeType.FLOAT3,
                                 isNormalized = false,
                                 recordByteOffset = 0,
+                                streamLayoutIndex = 0,
+                            ),
+                        )
+                        .streamAttribute(
+                            RawMeshStreamAttribute(
+                                attribute = MeshVertexAttribute.COLOR,
+                                valueType = MeshVertexAttributeType.UBYTE4,
+                                isNormalized = true,
+                                recordByteOffset = 12,
                                 streamLayoutIndex = 0,
                             ),
                         )
@@ -697,6 +772,7 @@ class WhiteOutlineRenderer {
                             buffer.putFloat(pos[i] + nrm[i] * SILHOUETTE_SHELL_OFFSET)
                             buffer.putFloat(pos[i + 1] + nrm[i + 1] * SILHOUETTE_SHELL_OFFSET)
                             buffer.putFloat(pos[i + 2] + nrm[i + 2] * SILHOUETTE_SHELL_OFFSET)
+                            buffer.putInt(-1) // 0xFFFFFFFF pure white RGBA
                             i += 3
                         }
                     }
@@ -782,7 +858,7 @@ class WhiteOutlineRenderer {
                     batch.fillMesh.updateRawMeshVertexBuffer(COLOR_STREAM_SLOT) { buffer ->
                         buffer.order(ByteOrder.nativeOrder())
                         for (c in batch.chunks) {
-                            c.writeColorBytes(buffer)
+                            c.writeColorBytes(buffer, currentWorldStyle, scanVeilMode = false)
                         }
                         true
                     }
@@ -799,7 +875,7 @@ class WhiteOutlineRenderer {
             val updated = runCatching {
                 rendered.fillMesh.updateRawMeshVertexBuffer(COLOR_STREAM_SLOT) { buffer ->
                     buffer.order(ByteOrder.nativeOrder())
-                    chunk.writeColorBytes(buffer)
+                    chunk.writeColorBytes(buffer, currentWorldStyle, scanVeilMode = scanningPreviewActive)
                     true
                 }
             }.getOrDefault(false)
@@ -918,7 +994,7 @@ class WhiteOutlineRenderer {
         }
         rawMesh.populateVertexBuffer(COLOR_STREAM_SLOT) { buffer ->
             buffer.order(ByteOrder.nativeOrder())
-            chunk.writeColorBytes(buffer)
+            chunk.writeColorBytes(buffer, currentWorldStyle, scanVeilMode = scanningPreviewActive)
             true
         }
         rawMesh.populateIndicesBuffer { buffer ->
@@ -951,13 +1027,22 @@ class WhiteOutlineRenderer {
 
         val descriptor = RawMeshDescriptorBuilder().use { builder ->
             builder
-                .streamLayout(RawMeshStreamLayout(0, 0, 12))
+                .streamLayout(RawMeshStreamLayout(0, 0, 16))
                 .streamAttribute(
                     RawMeshStreamAttribute(
                         attribute = MeshVertexAttribute.POSITION,
                         valueType = MeshVertexAttributeType.FLOAT3,
                         isNormalized = false,
                         recordByteOffset = 0,
+                        streamLayoutIndex = 0,
+                    ),
+                )
+                .streamAttribute(
+                    RawMeshStreamAttribute(
+                        attribute = MeshVertexAttribute.COLOR,
+                        valueType = MeshVertexAttributeType.UBYTE4,
+                        isNormalized = true,
+                        recordByteOffset = 12,
                         streamLayoutIndex = 0,
                     ),
                 )
@@ -981,6 +1066,7 @@ class WhiteOutlineRenderer {
                 buffer.putFloat(pos[i] + nrm[i] * NORMAL_OUTLINE_OFFSET)
                 buffer.putFloat(pos[i + 1] + nrm[i + 1] * NORMAL_OUTLINE_OFFSET)
                 buffer.putFloat(pos[i + 2] + nrm[i + 2] * NORMAL_OUTLINE_OFFSET)
+                buffer.putInt(-1) // 0xFFFFFFFF pure white RGBA
                 i += 3
             }
             true
@@ -1015,13 +1101,22 @@ class WhiteOutlineRenderer {
 
         val descriptor = RawMeshDescriptorBuilder().use { builder ->
             builder
-                .streamLayout(RawMeshStreamLayout(0, 0, 12))
+                .streamLayout(RawMeshStreamLayout(0, 0, 16))
                 .streamAttribute(
                     RawMeshStreamAttribute(
                         attribute = MeshVertexAttribute.POSITION,
                         valueType = MeshVertexAttributeType.FLOAT3,
                         isNormalized = false,
                         recordByteOffset = 0,
+                        streamLayoutIndex = 0,
+                    ),
+                )
+                .streamAttribute(
+                    RawMeshStreamAttribute(
+                        attribute = MeshVertexAttribute.COLOR,
+                        valueType = MeshVertexAttributeType.UBYTE4,
+                        isNormalized = true,
+                        recordByteOffset = 12,
                         streamLayoutIndex = 0,
                     ),
                 )
@@ -1044,6 +1139,7 @@ class WhiteOutlineRenderer {
                 buffer.putFloat(pos[i] + nrm[i] * SILHOUETTE_SHELL_OFFSET)
                 buffer.putFloat(pos[i + 1] + nrm[i + 1] * SILHOUETTE_SHELL_OFFSET)
                 buffer.putFloat(pos[i + 2] + nrm[i + 2] * SILHOUETTE_SHELL_OFFSET)
+                buffer.putInt(-1) // 0xFFFFFFFF pure white RGBA
                 i += 3
             }
             true

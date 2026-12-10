@@ -44,6 +44,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -65,6 +66,7 @@ import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.ui.theme.CloudCrystalTokens
 import com.blankcanvas.spatial.ui.theme.TerritoryTugBar
+import com.blankcanvas.spatial.ui.theme.pressAndHoldRepeat
 import com.blankcanvas.spatial.ui.theme.registerSpatialUiSurface
 import com.pico.spatial.core.container.SpatialViewContent
 import com.pico.spatial.core.ecs.AnchorComponent
@@ -124,6 +126,7 @@ fun BlankCanvasStage() {
     val welcomeToastText by BlankCanvasCoordinator.welcomeToastText.collectAsState()
     val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
     val canUndo by BlankCanvasCoordinator.canUndo.collectAsState()
+    val isPalette3DVisible by BlankCanvasCoordinator.isPalette3DVisible.collectAsState()
 
     // Tracks last SpatialView pointer press timestamp to deduplicate tap-on-release double painting
     val lastSpatialPointerPressMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
@@ -587,6 +590,7 @@ fun BlankCanvasStage() {
             worldRootEntity.addChild(BlankCanvasCoordinator.splashFx.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.scanWaveFx.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.paintGun.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.spatialPalette3D.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.soundManager.rootEntity)
             content.addEntity(worldRootEntity)
             content.addEntity(headAnchor)
@@ -751,7 +755,7 @@ fun BlankCanvasStage() {
                 }
             }
 
-            // 2. Pinned Bottom Dock: active color + status + always-available "打开菜单" recall button
+            // 2. Pinned Bottom Dock: active color + fixed-width status + fixed-slot press-and-hold Undo + 3D Palette + Menu
             AttachmentPanel(id = ATTACHMENT_RETICLE) {
                 Row(
                     modifier = Modifier
@@ -761,7 +765,7 @@ fun BlankCanvasStage() {
                         .border(1.dp, CloudCrystalTokens.WindowBorder, RoundedCornerShape(24.dp))
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -769,26 +773,75 @@ fun BlankCanvasStage() {
                             .clip(CircleShape)
                             .background(activeIndicatorColor),
                     )
+                    // Fixed width prevents Undo & action buttons from EVER shifting horizontally (BUG-021)
                     Text(
-                        text = "${gunHoldSource.labelZh}  ·  $statusBanner",
+                        text = "${gunHoldSource.labelZh} · $statusBanner",
                         color = CloudCrystalTokens.TextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(228.dp),
                     )
-                    if (canUndo && appMode == AppMode.CREATIVE && isSpaceLocked) {
+                    if (appMode == AppMode.CREATIVE) {
+                        val undoEnabled = canUndo && isSpaceLocked
                         Box(
                             modifier = Modifier
+                                .width(54.dp)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(CloudCrystalTokens.UnselectedPillFill)
-                                .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(14.dp))
-                                .clickable { BlankCanvasCoordinator.undoLastStroke() }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                .background(
+                                    if (undoEnabled) Color(0xE61E3A5F)
+                                    else Color(0x661E293B),
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (undoEnabled) CloudCrystalTokens.AccentCyan else CloudCrystalTokens.CardBorder.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                                .pressAndHoldRepeat(enabled = undoEnabled) {
+                                    BlankCanvasCoordinator.undoLastStroke()
+                                }
+                                .padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = "撤销",
-                                color = CloudCrystalTokens.TextPrimary,
+                                color = if (undoEnabled) CloudCrystalTokens.TextPrimary else CloudCrystalTokens.TextSecondary.copy(alpha = 0.55f),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(60.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    when {
+                                        isPalette3DVisible -> CloudCrystalTokens.AccentCyan
+                                        isSpaceLocked -> CloudCrystalTokens.UnselectedPillFill
+                                        else -> Color(0x661E293B)
+                                    },
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isPalette3DVisible) Color.White else CloudCrystalTokens.CardBorder,
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                                .clickable(enabled = isSpaceLocked) {
+                                    BlankCanvasCoordinator.toggleSpatialPalette3D()
+                                }
+                                .padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "3D色盘",
+                                color = when {
+                                    isPalette3DVisible -> CloudCrystalTokens.TextOnAccent
+                                    isSpaceLocked -> CloudCrystalTokens.TextPrimary
+                                    else -> CloudCrystalTokens.TextSecondary.copy(alpha = 0.55f)
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
                             )
                         }
                     }
@@ -969,7 +1022,7 @@ private fun GuidedScanCompassBanner(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (guide.isReadyToLock) "进入白界创作" else "直接锁定",
+                    text = if (guide.isReadyToLock) "进入创作空间" else "直接锁定",
                     color = ctaTextColor,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold,

@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.blankcanvas.spatial.core.BlankCanvasCoordinator
@@ -36,9 +37,11 @@ import com.blankcanvas.spatial.core.battle.BattlePhase
 import com.blankcanvas.spatial.core.mesh.CanvasOpacityMode
 import com.blankcanvas.spatial.core.mesh.MeshSourceMode
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
+import com.blankcanvas.spatial.core.mesh.WorldVisualStyle
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.blankcanvas.spatial.core.paint.BrushSizeRange
 import com.blankcanvas.spatial.core.paint.BrushType
+import com.blankcanvas.spatial.core.paint.CreativeTimelineGraph
 import com.blankcanvas.spatial.ui.theme.CloudCrystalSectionCard
 import com.blankcanvas.spatial.ui.theme.CloudCrystalTokens
 import com.blankcanvas.spatial.ui.theme.ColorSwatchChip
@@ -46,6 +49,7 @@ import com.blankcanvas.spatial.ui.theme.GlassSegmentPill
 import com.blankcanvas.spatial.ui.theme.GlassTrackSlider
 import com.blankcanvas.spatial.ui.theme.SpatialColorWheel
 import com.blankcanvas.spatial.ui.theme.SpatialPigmentOrb
+import com.blankcanvas.spatial.ui.theme.pressAndHoldRepeat
 import com.blankcanvas.spatial.ui.theme.registerSpatialUiSurface
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
@@ -55,6 +59,7 @@ import com.pico.spatial.ui.design.Text
 private enum class ToolboxPage {
     MAIN,
     PALETTE,
+    TIMELINE,
     SPACE,
 }
 
@@ -81,6 +86,9 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
     val areaStats by BlankCanvasCoordinator.areaStats.collectAsState()
     val gunHoldSource by BlankCanvasCoordinator.gunHoldSource.collectAsState()
     val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
+    val worldVisualStyle by BlankCanvasCoordinator.worldVisualStyle.collectAsState()
+    val isPalette3DVisible by BlankCanvasCoordinator.isPalette3DVisible.collectAsState()
+    val timelineState by BlankCanvasCoordinator.timelineState.collectAsState()
 
     val pageIndex by BlankCanvasCoordinator.toolboxPageIndex.collectAsState()
     val currentPage = ToolboxPage.entries[pageIndex.coerceIn(0, ToolboxPage.entries.lastIndex)]
@@ -100,8 +108,8 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
             .clip(RoundedCornerShape(24.dp))
             .background(CloudCrystalTokens.WindowBackdrop)
             .border(1.5.dp, CloudCrystalTokens.WindowBorder, RoundedCornerShape(24.dp))
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         when (currentPage) {
             ToolboxPage.MAIN -> {
@@ -162,58 +170,84 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                 }
 
                 if (appMode == AppMode.CREATIVE) {
-                    // Current Paint Color Summary -> Click to open dedicated Palette page
+                    // Unified Spatial Scene Style Switcher (4 built-in styles sharing 1 scanned scene)
                     CloudCrystalSectionCard(
-                        title = "当前颜料",
-                        subtitle = if (semanticFillEnabled) "语义整块填色已开" else "点击右侧切换颜色",
+                        title = "空间视觉风格",
+                        subtitle = worldVisualStyle.subtitleZh,
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(CloudCrystalTokens.UnselectedPillFill)
-                                .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(14.dp))
-                                .clickable { navigateTo(ToolboxPage.PALETTE) }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                SpatialPigmentOrb(
-                                    color = Color(selectedColor.argb),
-                                    isEraser = selectedColor.isEraser,
-                                    orbSize = 38.dp,
+                            WorldVisualStyle.entries.forEach { style ->
+                                GlassSegmentPill(
+                                    label = style.shortNameZh,
+                                    selected = worldVisualStyle == style,
+                                    accentColor = when (style) {
+                                        WorldVisualStyle.PURE_WHITE_INK -> CloudCrystalTokens.AccentCyan
+                                        WorldVisualStyle.WARM_CLAY_SKETCH -> Color(0xFFF59E0B)
+                                        else -> Color(style.previewAccentArgb)
+                                    },
+                                    onClick = { BlankCanvasCoordinator.selectWorldVisualStyle(style) },
+                                    modifier = Modifier.weight(1f),
                                 )
-                                Column {
-                                    Text(
-                                        text = selectedColor.nameZh,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = CloudCrystalTokens.TextPrimary,
-                                    )
-                                    Text(
-                                        text = "VR 空间色轮 + 36 款灵感色系 / 语义铺底",
-                                        fontSize = 11.sp,
-                                        color = CloudCrystalTokens.TextSecondary,
-                                    )
-                                }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(CloudCrystalTokens.AccentCyan)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
+                        }
+                    }
+
+                    // Current Paint Color Summary -> Summon 3D Floating Orbital Palette OR open 2D Color Wheel
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CloudCrystalTokens.CardSurface)
+                            .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            SpatialPigmentOrb(
+                                color = Color(selectedColor.argb),
+                                isEraser = selectedColor.isEraser,
+                                orbSize = 36.dp,
+                            )
+                            Column {
                                 Text(
-                                    text = "调色盘 →",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = CloudCrystalTokens.TextOnAccent,
+                                    text = selectedColor.nameZh,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CloudCrystalTokens.TextPrimary,
+                                )
+                                Text(
+                                    text = if (semanticFillEnabled) "语义整块填色已开" else "3D悬浮星环 / 空间色轮",
+                                    fontSize = 11.sp,
+                                    color = CloudCrystalTokens.TextSecondary,
                                 )
                             }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GlassSegmentPill(
+                                label = if (isPalette3DVisible) "收3D盘" else "3D色盘",
+                                selected = isPalette3DVisible,
+                                accentColor = CloudCrystalTokens.AccentEmerald,
+                                onClick = {
+                                    val nextShow = !isPalette3DVisible
+                                    BlankCanvasCoordinator.setSpatialPalette3DVisible(nextShow)
+                                    if (nextShow) {
+                                        BlankCanvasCoordinator.closeToolboxWindow()
+                                    }
+                                },
+                            )
+                            GlassSegmentPill(
+                                label = "色轮 →",
+                                selected = true,
+                                accentColor = CloudCrystalTokens.AccentCyan,
+                                onClick = { navigateTo(ToolboxPage.PALETTE) },
+                            )
                         }
                     }
 
@@ -221,7 +255,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                     val brushAccent = Color(selectedColor.argb).takeIf { !selectedColor.isEraser }
                         ?: CloudCrystalTokens.AccentCyan
                     CloudCrystalSectionCard(
-                        title = "喷涂枪形态与笔刷粗细",
+                        title = "喷涂枪与笔刷粗细",
                         subtitle = "${brushType.labelZh} · 半径 ${BrushSizeRange.formatLabel(brushRadiusMeters)}",
                     ) {
                         Row(
@@ -287,46 +321,65 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                         }
                     }
 
-                    // Core Quick Actions: Undo / Redo / Bleach / Gallery (single crisp row)
+                    // Core Quick Actions: Long-press Undo / Redo / Git Timeline / Bleach (single crisp row)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        GlassSegmentPill(
-                            label = "撤销",
-                            selected = canUndo,
-                            accentColor = CloudCrystalTokens.AccentCyan,
-                            onClick = { BlankCanvasCoordinator.undoLastStroke() },
-                            modifier = Modifier.weight(0.9f),
-                        )
+                        val undoShape = RoundedCornerShape(14.dp)
+                        Box(
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .clip(undoShape)
+                                .background(
+                                    if (canUndo) CloudCrystalTokens.AccentCyan.copy(alpha = 0.90f)
+                                    else CloudCrystalTokens.UnselectedPillFill,
+                                )
+                                .border(
+                                    width = if (canUndo) 1.5.dp else 1.dp,
+                                    color = if (canUndo) CloudCrystalTokens.SelectedBorder else CloudCrystalTokens.CardBorder,
+                                    shape = undoShape,
+                                )
+                                .pressAndHoldRepeat(enabled = canUndo) {
+                                    BlankCanvasCoordinator.undoLastStroke()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "长按撤销",
+                                fontSize = 12.sp,
+                                fontWeight = if (canUndo) FontWeight.Bold else FontWeight.Medium,
+                                color = if (canUndo) CloudCrystalTokens.TextOnAccent else CloudCrystalTokens.TextSecondary,
+                            )
+                        }
                         GlassSegmentPill(
                             label = "重做",
                             selected = canRedo,
                             accentColor = CloudCrystalTokens.AccentEmerald,
                             onClick = { BlankCanvasCoordinator.redoLastStroke() },
-                            modifier = Modifier.weight(0.9f),
+                            modifier = Modifier.weight(0.75f),
+                        )
+                        val branchBadge = if (timelineState.branches.size > 1) {
+                            "时间线·${timelineState.branches.size}"
+                        } else {
+                            "时间线"
+                        }
+                        GlassSegmentPill(
+                            label = branchBadge,
+                            selected = timelineState.branches.size > 1 || timelineState.isDetachedFromTip,
+                            accentColor = CloudCrystalTokens.AccentGold,
+                            onClick = { navigateTo(ToolboxPage.TIMELINE) },
+                            modifier = Modifier.weight(1.1f),
                         )
                         GlassSegmentPill(
-                            label = "漂白重置",
+                            label = "漂白",
                             selected = false,
                             accentColor = CloudCrystalTokens.AccentMagenta,
                             onClick = { BlankCanvasCoordinator.bleachResetRoom() },
-                            modifier = Modifier.weight(1.1f),
-                        )
-                        GlassSegmentPill(
-                            label = "画廊快照",
-                            selected = false,
-                            accentColor = CloudCrystalTokens.AccentGold,
-                            onClick = { BlankCanvasCoordinator.openGalleryWindow() },
-                            modifier = Modifier.weight(1.1f),
+                            modifier = Modifier.weight(0.75f),
                         )
                     }
-
-                    Text(
-                        text = "快捷操作：手柄摇杆调粗细 · A/X 撤销 · 握持键临时橡皮 · B/Y 菜单",
-                        fontSize = 11.sp,
-                        color = CloudCrystalTokens.TextSecondary,
-                    )
                 } else {
                     // Battle Mode Setup (Clean single screen)
                     CloudCrystalSectionCard(
@@ -470,7 +523,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                             ""
                         }
                         Text(
-                            text = "${areaStats.chunkCount} 块白模 · 覆盖 ${"%.0f".format(areaStats.paintedPercent)}%$usageSuffix",
+                            text = "${worldVisualStyle.shortNameZh} · ${areaStats.chunkCount} 块 · ${"%.0f".format(areaStats.paintedPercent)}%$usageSuffix",
                             fontSize = 12.sp,
                             color = CloudCrystalTokens.TextSecondary,
                         )
@@ -721,6 +774,265 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                 }
             }
 
+            ToolboxPage.TIMELINE -> {
+                // Dedicated Git-style Creative Timeline & Branching DAG Sub-page
+                val history = timelineState.activeBranchHistory
+                val curIdx = timelineState.currentIndexInBranch.coerceIn(0, (history.size - 1).coerceAtLeast(0))
+                val curCommit = history.getOrNull(curIdx)
+                val activeBranch = timelineState.activeBranch
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    GlassSegmentPill(
+                        label = "← 返回",
+                        selected = false,
+                        accentColor = CloudCrystalTokens.AccentCyan,
+                        onClick = { navigateTo(ToolboxPage.MAIN) },
+                    )
+                    Text(
+                        text = "创作时间线 · Git 分支",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = CloudCrystalTokens.TextPrimary,
+                    )
+                    GlassSegmentPill(
+                        label = "+ 新建分支",
+                        selected = true,
+                        accentColor = CloudCrystalTokens.AccentEmerald,
+                        onClick = { BlankCanvasCoordinator.createTimelineBranch() },
+                    )
+                }
+
+                // Branch Switcher Card
+                CloudCrystalSectionCard(
+                    title = "画布分支（共 ${timelineState.branches.size} 条）",
+                    subtitle = activeBranch?.nameZh ?: "主线 main",
+                ) {
+                    val branchRows = timelineState.branches.chunked(3)
+                    branchRows.forEach { rowBranches ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            rowBranches.forEach { branch ->
+                                val isCurrent = branch.id == timelineState.activeBranchId
+                                GlassSegmentPill(
+                                    label = branch.nameZh,
+                                    selected = isCurrent,
+                                    accentColor = Color(branch.accentArgb),
+                                    onClick = { BlankCanvasCoordinator.checkoutTimelineBranch(branch.id) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    if (timelineState.activeBranchId != CreativeTimelineGraph.MAIN_BRANCH_ID) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "源自节点 #${activeBranch?.forkedFromCommitId ?: 0} · 切换分支毫秒还原 3D 笔迹",
+                                fontSize = 11.sp,
+                                color = CloudCrystalTokens.TextSecondary,
+                            )
+                            GlassSegmentPill(
+                                label = "删除分支",
+                                selected = false,
+                                accentColor = CloudCrystalTokens.AccentMagenta,
+                                onClick = { BlankCanvasCoordinator.deleteTimelineBranch(timelineState.activeBranchId) },
+                            )
+                        }
+                    }
+                }
+
+                // Interactive Multi-Step Scrubber Card
+                CloudCrystalSectionCard(
+                    title = "历史回溯进度",
+                    subtitle = "第 ${curIdx + 1} / ${history.size.coerceAtLeast(1)} 步",
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color(curCommit?.colorArgb ?: 0xFF94A3B8.toInt())),
+                        )
+                        Text(
+                            text = if (curCommit != null) "#${curCommit.id} ${curCommit.labelZh}" else "#0 空白画布",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CloudCrystalTokens.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (timelineState.isDetachedFromTip) "历史节点(续画自动分叉)" else "最新 HEAD",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (timelineState.isDetachedFromTip) CloudCrystalTokens.AccentGold else CloudCrystalTokens.AccentEmerald,
+                        )
+                    }
+
+                    val sliderMax = (history.size - 1).coerceAtLeast(1)
+                    val sliderVal = if (history.size <= 1) 1f else curIdx.toFloat() / sliderMax.toFloat()
+                    GlassTrackSlider(
+                        value = sliderVal,
+                        onValueChange = { t ->
+                            if (history.size > 1) {
+                                val targetIdx = kotlin.math.round(t * (history.size - 1)).toInt()
+                                    .coerceIn(0, history.lastIndex)
+                                val targetCommit = history[targetIdx]
+                                if (targetCommit.id != timelineState.currentCommitId) {
+                                    BlankCanvasCoordinator.checkoutTimelineCommit(targetCommit.id)
+                                }
+                            }
+                        },
+                        accentColor = Color(activeBranch?.accentArgb ?: 0xFF00D2FF.toInt()),
+                        thumbColor = CloudCrystalTokens.AccentGold,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val backShape = RoundedCornerShape(14.dp)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(backShape)
+                                .background(
+                                    if (timelineState.canUndo) CloudCrystalTokens.AccentCyan.copy(alpha = 0.9f)
+                                    else CloudCrystalTokens.UnselectedPillFill,
+                                )
+                                .border(
+                                    1.dp,
+                                    if (timelineState.canUndo) CloudCrystalTokens.SelectedBorder else CloudCrystalTokens.CardBorder,
+                                    backShape,
+                                )
+                                .pressAndHoldRepeat(enabled = timelineState.canUndo) {
+                                    BlankCanvasCoordinator.undoLastStroke()
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "← 连续回退",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (timelineState.canUndo) CloudCrystalTokens.TextOnAccent else CloudCrystalTokens.TextSecondary,
+                            )
+                        }
+                        GlassSegmentPill(
+                            label = "前进 →",
+                            selected = timelineState.canRedo,
+                            accentColor = CloudCrystalTokens.AccentEmerald,
+                            onClick = { BlankCanvasCoordinator.redoLastStroke() },
+                            modifier = Modifier.weight(0.85f),
+                        )
+                        GlassSegmentPill(
+                            label = "从此分叉",
+                            selected = false,
+                            accentColor = CloudCrystalTokens.AccentGold,
+                            onClick = { BlankCanvasCoordinator.createTimelineBranch() },
+                            modifier = Modifier.weight(0.95f),
+                        )
+                    }
+                }
+
+                // Compact Commit Node List (up to 4 nodes centered around current commit — zero overflow)
+                CloudCrystalSectionCard(
+                    title = "提交节点快照",
+                    subtitle = "点击节点秒切画布",
+                ) {
+                    val windowStart = (curIdx - 2).coerceAtLeast(0)
+                    val windowEnd = (windowStart + 3).coerceAtMost(history.lastIndex)
+                    val visibleCommits = if (history.isEmpty()) emptyList() else history.subList(windowStart, windowEnd + 1).reversed()
+                    visibleCommits.forEach { node ->
+                        val isHere = node.id == timelineState.currentCommitId
+                        val isBranchHead = node.id == activeBranch?.headCommitId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isHere) CloudCrystalTokens.AccentCyan.copy(alpha = 0.22f)
+                                    else CloudCrystalTokens.DarkPillFill,
+                                )
+                                .border(
+                                    width = if (isHere) 1.2.dp else 1.dp,
+                                    color = if (isHere) CloudCrystalTokens.AccentCyan else CloudCrystalTokens.CardBorder,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .clickable { BlankCanvasCoordinator.checkoutTimelineCommit(node.id) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(node.colorArgb)),
+                            )
+                            Text(
+                                text = "#${node.id} ${node.labelZh}",
+                                fontSize = 12.sp,
+                                fontWeight = if (isHere) FontWeight.Bold else FontWeight.Medium,
+                                color = CloudCrystalTokens.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = when {
+                                    isHere && isBranchHead -> "当前 · HEAD"
+                                    isHere -> "当前"
+                                    isBranchHead -> "HEAD"
+                                    else -> "${node.surfaceSnapshot.triangleCount}片"
+                                },
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isHere) CloudCrystalTokens.AccentCyan else CloudCrystalTokens.TextSecondary,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Persistent Snapshot Gallery actions
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassSegmentPill(
+                        label = "保存作品快照",
+                        selected = true,
+                        accentColor = CloudCrystalTokens.AccentEmerald,
+                        onClick = { BlankCanvasCoordinator.saveCurrentSnapshot() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassSegmentPill(
+                        label = "打开画廊 →",
+                        selected = false,
+                        accentColor = CloudCrystalTokens.AccentGold,
+                        onClick = { BlankCanvasCoordinator.openGalleryWindow() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
             ToolboxPage.SPACE -> {
                 // Dedicated Sub-page 2: Spatial Scanning & Mesh Source
                 Row(
@@ -809,8 +1121,8 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                 }
 
                 CloudCrystalSectionCard(
-                    title = "雷达扫描控制",
-                    subtitle = if (isSpaceLocked) "空间白模已锁定" else "雷达波扫描中...",
+                    title = "全息雷达扫描控制",
+                    subtitle = if (isSpaceLocked) "空间已锁定 · ${worldVisualStyle.shortNameZh}" else "全息玻璃网格扫描中...",
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -825,7 +1137,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                 color = CloudCrystalTokens.TextPrimary,
                             )
                             Text(
-                                text = "按头显视线逐步白模化，还原真机环顾扫图手感",
+                                text = "按视线逐步呈现全息轮廓，还原真机环顾扫图手感",
                                 fontSize = 11.sp,
                                 color = CloudCrystalTokens.TextSecondary,
                             )
@@ -845,7 +1157,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                             ),
                         ) {
                             Text(
-                                text = "完成扫描并锁定白模",
+                                text = "完成扫描并进入创作空间",
                                 fontWeight = FontWeight.Bold,
                             )
                         }
