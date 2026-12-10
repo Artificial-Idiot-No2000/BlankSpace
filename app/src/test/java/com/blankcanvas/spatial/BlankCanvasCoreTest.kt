@@ -645,12 +645,13 @@ class BlankCanvasCoreTest {
     fun uiPointerIsolationDoubleDrawDedupToolboxResummonAndVrPaletteWork() {
         // 1. BUG-017: Trigger press while hovering UI (e.g. Undo pill) MUST be suppressed until release
         val (allowOnUi, supOnUi) = InputGuardLogic.evaluateTriggerSprayAllowed(
+            isEmulator = false,
             isSpaceLocked = true,
             isTriggerHeld = true,
             wasTriggerHeld = false,
             isUiActive = true,
             alreadySuppressed = false,
-            triggerHeldDurationMs = 100L,
+            triggerHeldDurationMs = 200L,
             msSinceSpatialPointer = 500L,
         )
         assertFalse(allowOnUi)
@@ -658,38 +659,56 @@ class BlankCanvasCoreTest {
 
         // Even if hand drifts off UI while still holding trigger, suppression stays latched until release
         val (allowStillHeld, supStillHeld) = InputGuardLogic.evaluateTriggerSprayAllowed(
+            isEmulator = false,
             isSpaceLocked = true,
             isTriggerHeld = true,
             wasTriggerHeld = true,
             isUiActive = false,
             alreadySuppressed = supOnUi,
-            triggerHeldDurationMs = 150L,
+            triggerHeldDurationMs = 300L,
             msSinceSpatialPointer = 500L,
         )
         assertFalse(allowStillHeld)
         assertTrue(supStillHeld)
 
-        // 2. BUG-018: Trigger press MUST NOT double-fire when SpatialView pointer already handled mouse click
-        val (allowDup, _) = InputGuardLogic.evaluateTriggerSprayAllowed(
+        // 2. BUG-018: Emulator raw trigger MUST NEVER double-fire at offset gun muzzle (even on slow 350ms click!)
+        val (allowEmu, supEmu) = InputGuardLogic.evaluateTriggerSprayAllowed(
+            isEmulator = true,
             isSpaceLocked = true,
             isTriggerHeld = true,
             wasTriggerHeld = true,
             isUiActive = false,
             alreadySuppressed = false,
-            triggerHeldDurationMs = 120L,
+            triggerHeldDurationMs = 350L,
+            msSinceSpatialPointer = 5000L,
+        )
+        assertFalse(allowEmu)
+        assertTrue(supEmu)
+
+        // Real headset: once SpatialView claims a press, suppression latches until release even > 300ms
+        val (allowDup, supDup) = InputGuardLogic.evaluateTriggerSprayAllowed(
+            isEmulator = false,
+            isSpaceLocked = true,
+            isTriggerHeld = true,
+            wasTriggerHeld = true,
+            isUiActive = false,
+            alreadySuppressed = false,
+            triggerHeldDurationMs = 220L,
             msSinceSpatialPointer = 30L,
         )
         assertFalse(allowDup)
+        assertTrue(supDup)
 
-        // 3. Normal real-controller trigger hold on locked room fires cleanly after 65ms guard
+        // 3. Normal real-controller trigger hold on locked room fires cleanly after guard window
         val (allowHold, supHold) = InputGuardLogic.evaluateTriggerSprayAllowed(
+            isEmulator = false,
             isSpaceLocked = true,
             isTriggerHeld = true,
             wasTriggerHeld = true,
             isUiActive = false,
             alreadySuppressed = false,
-            triggerHeldDurationMs = 90L,
-            msSinceSpatialPointer = 400L,
+            triggerHeldDurationMs = 200L,
+            msSinceSpatialPointer = 600L,
         )
         assertTrue(allowHold)
         assertFalse(supHold)

@@ -84,10 +84,11 @@ sealed class SpatialWindowCommand {
 
 /** Pure-Kotlin input arbitration & toolbox FOV recall logic (100% JVM unit-testable without Android Main looper). */
 object InputGuardLogic {
-    const val TRIGGER_UI_GUARD_MS = 65L
-    const val SPATIAL_POINTER_DEDUP_MS = 220L
+    const val TRIGGER_UI_GUARD_MS = 160L
+    const val SPATIAL_POINTER_DEDUP_MS = 260L
 
     fun evaluateTriggerSprayAllowed(
+        isEmulator: Boolean,
         isSpaceLocked: Boolean,
         isTriggerHeld: Boolean,
         wasTriggerHeld: Boolean,
@@ -97,9 +98,13 @@ object InputGuardLogic {
         msSinceSpatialPointer: Long,
     ): Pair<Boolean, Boolean> {
         if (!isTriggerHeld) return Pair(false, false)
-        val suppressed = alreadySuppressed || isUiActive || !isSpaceLocked
+        // On PICO Emulator, mouse clicks/drags are routed directly to SpatialView at the cursor ray
+        // while ControllerAction.triggerPressed mirrors at a separate offset controller pose —
+        // suppress raw trigger spraying on emulator so 1 mouse click ALWAYS draws exactly 1 dot.
+        if (isEmulator) return Pair(false, true)
+        val claimedBySpatialPointer = msSinceSpatialPointer < SPATIAL_POINTER_DEDUP_MS
+        val suppressed = alreadySuppressed || isUiActive || !isSpaceLocked || claimedBySpatialPointer
         if (suppressed) return Pair(false, true)
-        if (msSinceSpatialPointer < SPATIAL_POINTER_DEDUP_MS) return Pair(false, false)
         if (!wasTriggerHeld || triggerHeldDurationMs < TRIGGER_UI_GUARD_MS) return Pair(false, false)
         return Pair(true, false)
     }
@@ -689,6 +694,7 @@ object BlankCanvasCoordinator {
 
     /** Pure-logic decision gate for controller trigger spraying (unit-tested for BUG-017 & BUG-018). */
     internal fun evaluateTriggerSprayAllowed(
+        isEmulator: Boolean,
         isSpaceLocked: Boolean,
         isTriggerHeld: Boolean,
         wasTriggerHeld: Boolean,
@@ -697,6 +703,7 @@ object BlankCanvasCoordinator {
         triggerHeldDurationMs: Long,
         msSinceSpatialPointer: Long,
     ): Pair<Boolean, Boolean> = InputGuardLogic.evaluateTriggerSprayAllowed(
+        isEmulator = isEmulator,
         isSpaceLocked = isSpaceLocked,
         isTriggerHeld = isTriggerHeld,
         wasTriggerHeld = wasTriggerHeld,
@@ -1216,6 +1223,7 @@ object BlankCanvasCoordinator {
             triggerHeldStartMs = nowMs
         }
         val (allowSpray, nextSuppressed) = evaluateTriggerSprayAllowed(
+            isEmulator = isSpatialEmulator,
             isSpaceLocked = _isSpaceLocked.value,
             isTriggerHeld = isTriggerHeld,
             wasTriggerHeld = wasTriggerHeld,
