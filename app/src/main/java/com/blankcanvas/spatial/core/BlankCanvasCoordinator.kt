@@ -111,6 +111,7 @@ object BlankCanvasCoordinator {
 
     private val gazeScanSimulator = GazeScanSimulator()
     private val pendingRenderQueue = java.util.concurrent.ConcurrentLinkedQueue<PreparedChunkJob>()
+    private val removedSourceChunkIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val scanGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile
     private var pendingCollisionAttach: Boolean = false
@@ -137,6 +138,23 @@ object BlankCanvasCoordinator {
 
     private val _selectedColor = MutableStateFlow(BlankCanvasPalette.swatches.first())
     val selectedColor: StateFlow<PaletteColor> = _selectedColor.asStateFlow()
+
+    private val _recentColors = MutableStateFlow(
+        BlankCanvasPalette.swatches.filter { !it.isEraser }.take(6),
+    )
+    val recentColors: StateFlow<List<PaletteColor>> = _recentColors.asStateFlow()
+
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+
+    private val _canRedo = MutableStateFlow(false)
+    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
+    private val _canvasUsagePercent = MutableStateFlow(0f)
+    val canvasUsagePercent: StateFlow<Float> = _canvasUsagePercent.asStateFlow()
+
+    @Volatile
+    private var temporaryEraserHeld: Boolean = false
 
     private val _brushSize = MutableStateFlow(BrushSize.MEDIUM)
     val brushSize: StateFlow<BrushSize> = _brushSize.asStateFlow()
@@ -253,6 +271,7 @@ object BlankCanvasCoordinator {
     /** Called once when the Full Space 3D Stage mounts its entities. */
     fun initializeStageScene() {
         surfaceCanvas.initialize()
+        surfaceCanvas.setCanvasOpacityMode(_canvasOpacityMode.value)
         splashFx.initialize()
         scanWaveFx.initialize()
         paintGun.initialize()
@@ -293,6 +312,7 @@ object BlankCanvasCoordinator {
         val isRealScan = effectiveMode == MeshSourceMode.REAL_DEVICE
         val generation = scanGeneration.incrementAndGet()
         pendingRenderQueue.clear()
+        removedSourceChunkIds.clear()
         gazeScanSimulator.clear()
         pendingCollisionAttach = false
         scanGuideTracker.reset()
@@ -319,6 +339,7 @@ object BlankCanvasCoordinator {
                 when (event) {
                     SpatialMeshEvent.Cleared -> {
                         pendingRenderQueue.clear()
+                        removedSourceChunkIds.clear()
                         gazeScanSimulator.clear()
                         pendingCollisionAttach = false
                         paintEngine.clearAll()
@@ -332,6 +353,8 @@ object BlankCanvasCoordinator {
                             is SpatialMeshEvent.ChunkUpdated -> event.chunk
                             else -> return@collect
                         }
+                        removedSourceChunkIds.remove(meshData.sourceGroupId)
+                        gazeScanSimulator.markSourceActive(meshData.sourceGroupId)
                         val isNewScanChunk = event is SpatialMeshEvent.ChunkAdded && !_isSpaceLocked.value
                         val buildCollisionNow = effectiveMode != MeshSourceMode.REAL_DEVICE || _isSpaceLocked.value
                         val useGazeSim = effectiveMode == MeshSourceMode.REAL_DEVICE &&
@@ -341,11 +364,14 @@ object BlankCanvasCoordinator {
                         // Build BVH / SpatialHash / spatial tiles OFF the main thread so VR rendering stays 60-90 FPS
                         bgScope.launch {
                             if (scanGeneration.get() != generation) return@launch
+                            if (removedSourceChunkIds.contains(meshData.sourceGroupId)) return@launch
                             if (useGazeSim) {
                                 gazeScanSimulator.stageChunk(meshData)
                             } else {
                                 val prepared = com.blankcanvas.spatial.core.paint.PaintableChunk(meshData)
-                                if (scanGeneration.get() == generation) {
+                                if (scanGeneration.get() == generation &&
+                                    !removedSourceChunkIds.contains(meshData.sourceGroupId)
+                                ) {
                                     pendingRenderQueue.offer(
                                         PreparedChunkJob(
                                             chunk = prepared,
@@ -359,7 +385,10 @@ object BlankCanvasCoordinator {
                         }
                     }
                     is SpatialMeshEvent.ChunkRemoved -> {
-                        paintEngine.removeChunk(event.chunkId)
+                        removedSourceChunkIds.add(event.chunkId)
+                        gazeScanSimulator.removeSourceChunk(event.chunkId)
+                        val removedIds = paintEngine.removeChunksBySourceGroup(event.chunkId)
+                        removedIds.forEach { renderer.removeChunk(it) }
                         renderer.removeChunk(event.chunkId)
                     }
                 }
@@ -486,7 +515,71 @@ object BlankCanvasCoordinator {
 
     fun selectColor(swatch: PaletteColor) {
         _selectedColor.value = swatch
+        if (!swatch.isEraser) {
+            recordRecentColor(swatch)
+        }
         syncGunColor()
+    }
+
+    private fun recordRecentColor(swatch: PaletteColor) {
+        if (swatch.isEraser) return
+        val current = _recentColors.value
+        if (current.firstOrNull()?.argb == swatch.argb) return
+        val updated = buildList(6) {
+            add(swatch)
+            for (item in current) {
+                if (item.argb != swatch.argb && size < 6) add(item)
+            }
+        }
+        _recentColors.value = updated
+    }
+
+    /** Temporary Grip-held eraser shortcut on PICO controllers (releases cleanly back to active color). */
+    fun setTemporaryEraserHeld(held: Boolean) {
+        if (temporaryEraserHeld == held) return
+        temporaryEraserHeld = held
+        syncGunColor()
+        if (held) {
+            _statusBanner.value = "临时橡皮擦模式（松开握持键恢复画笔）"
+        }
+    }
+
+    /** Smoothly adjusts brush radius from controller thumbstick Y-axis without opening the menu. */
+    fun adjustBrushRadiusByThumbstick(axisY: Float, dtSec: Float) {
+        if (kotlin.math.abs(axisY) < 0.25f) return
+        val curT = BrushSizeRange.radiusToSlider(_brushRadiusMeters.value)
+        val nextT = (curT + axisY * dtSec * 0.65f).coerceIn(0f, 1f)
+        setBrushRadiusMeters(BrushSizeRange.sliderToRadius(nextT))
+    }
+
+    /** Undoes the last completed fine-canvas stroke/splat/erase gesture (up to 30 steps). */
+    fun undoLastStroke(): Boolean {
+        val ok = surfaceCanvas.buffer.undo()
+        if (ok) {
+            paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
+            syncUndoAndUsageState()
+            soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.8f, 0.45f)
+            _statusBanner.value = "已撤销上一笔"
+        }
+        return ok
+    }
+
+    /** Re-applies the last undone fine-canvas stroke/splat/erase gesture. */
+    fun redoLastStroke(): Boolean {
+        val ok = surfaceCanvas.buffer.redo()
+        if (ok) {
+            paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
+            syncUndoAndUsageState()
+            soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.8f, 0.45f)
+            _statusBanner.value = "已重做笔迹"
+        }
+        return ok
+    }
+
+    private fun syncUndoAndUsageState() {
+        _canUndo.value = surfaceCanvas.buffer.canUndo
+        _canRedo.value = surfaceCanvas.buffer.canRedo
+        _canvasUsagePercent.value = surfaceCanvas.buffer.usagePercent
     }
 
     fun selectBrushSize(size: BrushSize) {
@@ -520,6 +613,7 @@ object BlankCanvasCoordinator {
     fun setCanvasOpacityMode(mode: CanvasOpacityMode) {
         _canvasOpacityMode.value = mode
         renderer.setCanvasOpacityMode(mode)
+        surfaceCanvas.setCanvasOpacityMode(mode)
         _statusBanner.value = "视觉模式已切换：${mode.labelZh}"
     }
 
@@ -585,14 +679,16 @@ object BlankCanvasCoordinator {
     fun bleachResetRoom() {
         paintEngine.resetAllToWhite()
         surfaceCanvas.clearAll()
+        syncUndoAndUsageState()
         renderer.syncDirtyChunks(paintEngine.snapshotChunks())
         soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, Vec3f(0f, 1.4f, -1.0f), 0.75f)
         _statusBanner.value = "房间已一键漂白重置"
     }
 
-    /** Ends the active continuous precision brush ribbon when the pointer or trigger is released. */
+    /** Ends the active continuous precision brush ribbon and seals the Undo group. */
     fun breakFineStrokeChain() {
         surfaceCanvas.buffer.breakStrokeChain()
+        syncUndoAndUsageState()
     }
 
     /**
@@ -606,11 +702,17 @@ object BlankCanvasCoordinator {
         rayOrigin: Vec3f = if (_gunHoldSource.value == GunHoldSource.HMD_ASSIST) latestEyeOrigin else latestAimOrigin,
     ) {
         paintGun.triggerRecoil()
-        // 1. Check if player hit an AI Spirit directly in Battle Mode
-        val spiritId = aiSpiritSystem.resolveSpiritId(targetEntity)
-        if (spiritId != null && battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
-            triggerSpiritHit(spiritId)
-            return
+        // 1. Check if player hit an AI Spirit directly in Battle Mode (both entity ID and fast ray-sphere test)
+        val toHitInit = hitPosition - rayOrigin
+        val distInit = toHitInit.length()
+        val aimDirInit = if (distInit > 1e-4f) toHitInit * (1f / distInit) else latestAimDirection
+        if (battleStateMachine.state.value.phase == BattlePhase.ACTIVE) {
+            val spiritId = aiSpiritSystem.resolveSpiritId(targetEntity)
+                ?: aiSpiritSystem.raycastSpirit(rayOrigin, aimDirInit, maxDistance = distInit + 0.5f)?.first
+            if (spiritId != null) {
+                triggerSpiritHit(spiritId)
+                return
+            }
         }
 
         val activePaintColor = currentActivePaintColor()
@@ -724,7 +826,12 @@ object BlankCanvasCoordinator {
         owner: Byte,
     ) {
         val size = _brushSize.value
-        val fineRadius = _brushRadiusMeters.value
+        // In 90s Territory Battle, enforce at least 4.5cm turf-war radius so battles feel punchy
+        val fineRadius = if (_appMode.value == AppMode.BATTLE) {
+            maxOf(_brushRadiusMeters.value, 0.045f)
+        } else {
+            _brushRadiusMeters.value
+        }
         val orientedNormal = SurfacePaintBuffer.orientNormalTowardView(hitPos, hitNormal, rayOrigin)
 
         if (owner == PaintOwner.UNPAINTED) {
@@ -737,6 +844,7 @@ object BlankCanvasCoordinator {
                 owner = PaintOwner.UNPAINTED,
             )
             paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
+            syncUndoAndUsageState()
             soundManager.playAt(SpatialSoundManager.SoundEffect.SPRAY, hitPos, 0.55f)
             return
         }
@@ -806,6 +914,7 @@ object BlankCanvasCoordinator {
             }
         }
         paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
+        syncUndoAndUsageState()
     }
 
     /**
@@ -876,19 +985,21 @@ object BlankCanvasCoordinator {
             id = "snap_$now",
             title = title,
             timestampMs = now,
+            surfaceBuffer = surfaceCanvas.buffer,
         )
         storage.save(snap)
         refreshSnapshots()
-        _statusBanner.value = "已保存空间涂色快照：「$title」"
+        _statusBanner.value = "已保存空间涂色快照：「$title」（含 ${snap.surfacePaint.triangleCount} 片精细笔迹）"
         return snap
     }
 
     fun loadSnapshot(snapshot: PaintSnapshot) {
-        surfaceCanvas.clearAll()
-        val count = paintEngine.restoreSnapshot(snapshot)
+        val count = paintEngine.restoreSnapshot(snapshot, surfaceBuffer = surfaceCanvas.buffer)
+        surfaceCanvas.syncIfDirty()
         renderer.syncDirtyChunks(paintEngine.snapshotChunks())
+        syncUndoAndUsageState()
         soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, Vec3f(0f, 1.4f, -1.2f))
-        _statusBanner.value = "已载入作品「${snapshot.title}」（恢复 $count 块网格）"
+        _statusBanner.value = "已载入作品「${snapshot.title}」（恢复 $count 块底色 + ${snapshot.surfacePaint.triangleCount} 片精细笔迹）"
     }
 
     fun deleteSnapshot(snapshotId: String) {
@@ -978,15 +1089,18 @@ object BlankCanvasCoordinator {
                 bgScope.launch {
                     for (tile in revealed) {
                         if (scanGeneration.get() != gen) break
+                        if (removedSourceChunkIds.contains(tile.sourceGroupId)) continue
                         val prepared = com.blankcanvas.spatial.core.paint.PaintableChunk(tile)
-                        pendingRenderQueue.offer(
-                            PreparedChunkJob(
-                                chunk = prepared,
-                                enableCollision = false,
-                                animateReveal = true,
-                                generation = gen,
-                            ),
-                        )
+                        if (!removedSourceChunkIds.contains(tile.sourceGroupId)) {
+                            pendingRenderQueue.offer(
+                                PreparedChunkJob(
+                                    chunk = prepared,
+                                    enableCollision = false,
+                                    animateReveal = true,
+                                    generation = gen,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -998,6 +1112,7 @@ object BlankCanvasCoordinator {
         while (uploadedThisFrame < 2) {
             val job = pendingRenderQueue.poll() ?: break
             if (job.generation != currentGen) continue
+            if (removedSourceChunkIds.contains(job.chunk.data.sourceGroupId)) continue
             paintEngine.upsertPreparedChunk(job.chunk)
             scanGuideTracker.recordScannedChunk(job.chunk.data, latestEyeOrigin)
             renderer.upsertChunk(
@@ -1103,19 +1218,14 @@ object BlankCanvasCoordinator {
             val hudSpirits = aiSpiritSystem.update(
                 dt = dt,
                 difficulty = currentBattle.difficulty,
+                useFineSurfaceCanvas = true,
                 onEnemyPaintSplash = { splashPos, aiColor ->
-                    val proj = paintEngine.raycast(splashPos + Vec3f(0f, 0.35f, 0f), Vec3f(0f, -1f, 0f), 1.2f)
-                    surfaceCanvas.buffer.addOrganicSplat(
-                        hitPos = proj?.position ?: splashPos,
-                        rawNormal = proj?.normal ?: (latestEyeOrigin - splashPos).normalized(),
-                        radiusMeters = 0.14f,
+                    stampOmnidirectionalSplatoonBurst(
+                        origin = splashPos + Vec3f(0f, 0.25f, 0f),
+                        rayCount = 5,
+                        splatRadius = (currentBattle.difficulty.paintRadiusMeters * 0.40f).coerceIn(0.11f, 0.22f),
                         color = aiColor,
                         owner = PaintOwner.AI,
-                        semanticCategory = proj?.semanticCategory ?: SemanticCategory.FLOOR,
-                        viewOrigin = latestEyeOrigin,
-                        includeSatelliteDrops = true,
-                        recordCoverage = false,
-                        probe = surfaceProbe,
                     )
                     splashFx.emitSplash(splashPos, Vec3f.UP, aiColor, count = 6)
                     soundManager.playAt(SpatialSoundManager.SoundEffect.POP, splashPos, 0.55f)
@@ -1146,16 +1256,80 @@ object BlankCanvasCoordinator {
     }
 
     private fun triggerSpiritHit(spiritId: String) {
-        val (pos, burst) = aiSpiritSystem.hitSpirit(spiritId) ?: return
+        val (pos, burst) = aiSpiritSystem.hitSpirit(spiritId, paintLegacyVertexBurst = false) ?: return
         val playerColor = battleStateMachine.state.value.teamPreset.playerColor
         if (burst) {
             battleStateMachine.recordSpiritBurst()
+            stampOmnidirectionalSplatoonBurst(
+                origin = pos,
+                rayCount = 14,
+                splatRadius = 0.22f,
+                color = playerColor,
+                owner = PaintOwner.PLAYER,
+            )
             splashFx.emitBombBurst(pos, playerColor, count = 30)
             soundManager.playAt(SpatialSoundManager.SoundEffect.SPIRIT_BURST, pos)
             _statusBanner.value = "颜料爆裂！AI 精灵眩晕 3 秒并炸出大片己方领地！"
         } else {
             splashFx.emitSplash(pos, Vec3f.UP, playerColor, count = 10)
             soundManager.playAt(SpatialSoundManager.SoundEffect.SPIRIT_HIT, pos)
+        }
+    }
+
+    /**
+     * Stamps crisp Splatoon-style organic ink splats radially onto nearby floors, walls, and furniture
+     * around [origin] (used for unified AI Spirit ink attacks and 3-hit Player Paint Bursts).
+     */
+    private fun stampOmnidirectionalSplatoonBurst(
+        origin: Vec3f,
+        rayCount: Int,
+        splatRadius: Float,
+        color: PaintColor,
+        owner: Byte,
+    ) {
+        val twoPi = (PI * 2.0).toFloat()
+        var stamped = 0
+        // Always probe straight downward first so floor beneath the spirit is reliably painted
+        val downHit = paintEngine.raycast(origin, Vec3f(0f, -1f, 0f), maxDistance = 2.6f)
+        if (downHit != null) {
+            surfaceCanvas.buffer.addOrganicSplat(
+                hitPos = downHit.position,
+                rawNormal = downHit.normal,
+                radiusMeters = splatRadius * 1.15f,
+                color = color,
+                owner = owner,
+                semanticCategory = downHit.semanticCategory,
+                viewOrigin = latestEyeOrigin,
+                includeSatelliteDrops = true,
+                recordCoverage = true,
+                probe = surfaceProbe,
+                recordUndo = false,
+            )
+            stamped++
+        }
+        for (i in 0 until rayCount) {
+            val az = twoPi * i / rayCount + sprayRandom.nextFloat() * 0.4f
+            val pitch = -0.65f + sprayRandom.nextFloat() * 0.95f
+            val dir = Vec3f(cos(az), pitch, sin(az)).normalized()
+            val hit = paintEngine.raycast(origin, dir, maxDistance = 2.4f) ?: continue
+            surfaceCanvas.buffer.addOrganicSplat(
+                hitPos = hit.position,
+                rawNormal = hit.normal,
+                radiusMeters = splatRadius * (0.70f + sprayRandom.nextFloat() * 0.45f),
+                color = color,
+                owner = owner,
+                semanticCategory = hit.semanticCategory,
+                viewOrigin = latestEyeOrigin,
+                includeSatelliteDrops = false,
+                recordCoverage = true,
+                probe = surfaceProbe,
+                recordUndo = false,
+            )
+            stamped++
+        }
+        if (stamped > 0) {
+            paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
+            syncUndoAndUsageState()
         }
     }
 
@@ -1170,7 +1344,7 @@ object BlankCanvasCoordinator {
 
     private fun syncGunColor() {
         val color = currentActivePaintColor()
-        val isEraser = _appMode.value == AppMode.CREATIVE && _selectedColor.value.isEraser
+        val isEraser = _appMode.value == AppMode.CREATIVE && (temporaryEraserHeld || _selectedColor.value.isEraser)
         paintGun.setActiveColor(color, isEraser)
     }
 
@@ -1178,11 +1352,12 @@ object BlankCanvasCoordinator {
         if (_appMode.value == AppMode.BATTLE) {
             return battleStateMachine.state.value.teamPreset.playerColor
         }
+        if (temporaryEraserHeld) return PaintColor.WHITE
         return _selectedColor.value.paintColor
     }
 
     private fun currentActivePaintOwner(): Byte {
-        if (_appMode.value == AppMode.CREATIVE && _selectedColor.value.isEraser) {
+        if (_appMode.value == AppMode.CREATIVE && (temporaryEraserHeld || _selectedColor.value.isEraser)) {
             return PaintOwner.UNPAINTED
         }
         return PaintOwner.PLAYER

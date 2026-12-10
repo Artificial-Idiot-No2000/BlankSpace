@@ -9,6 +9,16 @@ data class ChunkPaintSnapshot(
     val vertices: List<PaintedVertexRecord>,
 )
 
+data class SurfacePaintSnapshot(
+    val triangleCoords: FloatArray = FloatArray(0),
+    val triangleArgb: IntArray = IntArray(0),
+    val playerFineAreaSqm: Float = 0f,
+    val aiFineAreaSqm: Float = 0f,
+) {
+    val triangleCount: Int
+        get() = triangleArgb.size
+}
+
 data class PaintSnapshot(
     val id: String,
     val title: String,
@@ -17,18 +27,19 @@ data class PaintSnapshot(
     val playerAreaSqm: Float,
     val aiAreaSqm: Float,
     val chunks: List<ChunkPaintSnapshot>,
+    val surfacePaint: SurfacePaintSnapshot = SurfacePaintSnapshot(),
 ) {
     val paintedVertexCount: Int
-        get() = chunks.sumOf { it.vertices.size }
+        get() = chunks.sumOf { it.vertices.size } + surfacePaint.triangleCount * 3
 }
 
 /**
  * Compact JSON codec for saving and reloading BlankCanvas spatial artworks.
- * Uses flat integer triplets `[vertexIndex, ownerByte, argbInt, ...]` per chunk to keep
- * snapshot files lightweight and fast to parse.
+ * Schema v2 stores both underlying semantic base-coat vertex colors AND exact 3D fine surface
+ * strokes (`surfacePaint`) while staying 100% backward-compatible with v1 snapshots.
  */
 object PaintSnapshotCodec {
-    private const val SCHEMA_VERSION = 1
+    private const val SCHEMA_VERSION = 2
 
     fun encode(snapshot: PaintSnapshot): String {
         val root = JSONObject().apply {
@@ -56,6 +67,27 @@ object PaintSnapshotCodec {
             )
         }
         root.put("chunks", chunksArray)
+        if (snapshot.surfacePaint.triangleCount > 0) {
+            val sp = snapshot.surfacePaint
+            // Quantize coordinates to integer millimeters for ultra-compact, fast JSON serialization
+            val mmCoords = JSONArray()
+            for (v in sp.triangleCoords) {
+                mmCoords.put(kotlin.math.round(v * 1000f).toInt())
+            }
+            val argbArr = JSONArray()
+            for (c in sp.triangleArgb) {
+                argbArr.put(c)
+            }
+            root.put(
+                "surfacePaint",
+                JSONObject().apply {
+                    put("coordsMm", mmCoords)
+                    put("argb", argbArr)
+                    put("playerFineAreaSqm", sp.playerFineAreaSqm.toDouble())
+                    put("aiFineAreaSqm", sp.aiFineAreaSqm.toDouble())
+                },
+            )
+        }
         return root.toString()
     }
 
@@ -83,6 +115,22 @@ object PaintSnapshotCodec {
             chunks.add(ChunkPaintSnapshot(chunkId, records))
         }
 
+        val spObj = root.optJSONObject("surfacePaint")
+        val surfacePaint = if (spObj != null) {
+            val mmCoords = spObj.optJSONArray("coordsMm") ?: JSONArray()
+            val argbArr = spObj.optJSONArray("argb") ?: JSONArray()
+            val coords = FloatArray(mmCoords.length()) { mmCoords.getInt(it) * 0.001f }
+            val argbs = IntArray(argbArr.length()) { argbArr.getInt(it) }
+            SurfacePaintSnapshot(
+                triangleCoords = coords,
+                triangleArgb = argbs,
+                playerFineAreaSqm = spObj.optDouble("playerFineAreaSqm", 0.0).toFloat(),
+                aiFineAreaSqm = spObj.optDouble("aiFineAreaSqm", 0.0).toFloat(),
+            )
+        } else {
+            SurfacePaintSnapshot()
+        }
+
         return PaintSnapshot(
             id = root.optString("id", "snap_${System.currentTimeMillis()}"),
             title = root.optString("title", "未命名空间作品"),
@@ -91,6 +139,7 @@ object PaintSnapshotCodec {
             playerAreaSqm = root.optDouble("playerAreaSqm", 0.0).toFloat(),
             aiAreaSqm = root.optDouble("aiAreaSqm", 0.0).toFloat(),
             chunks = chunks,
+            surfacePaint = surfacePaint,
         )
     }
 }

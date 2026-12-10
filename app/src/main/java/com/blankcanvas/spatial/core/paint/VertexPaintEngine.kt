@@ -100,6 +100,26 @@ class VertexPaintEngine(
         }
     }
 
+    /**
+     * Removes [sourceGroupId] AND every split spatial tile (`_t0.._tN`) sharing [sourceGroupId],
+     * returning all removed chunk IDs so the renderer can destroy every associated entity.
+     */
+    fun removeChunksBySourceGroup(sourceGroupId: String): List<String> = synchronized(lock) {
+        val removed = ArrayList<String>()
+        val it = chunks.entries.iterator()
+        while (it.hasNext()) {
+            val (id, chunk) = it.next()
+            if (id == sourceGroupId || chunk.data.sourceGroupId == sourceGroupId) {
+                removed.add(id)
+                it.remove()
+            }
+        }
+        if (removed.isNotEmpty()) {
+            recomputeGlobalStatsLocked()
+        }
+        removed
+    }
+
     fun clearAll() = synchronized(lock) {
         chunks.clear()
         resetFineOverlayLocked()
@@ -233,8 +253,15 @@ class VertexPaintEngine(
         color: PaintColor,
         owner: Byte,
     ): Int = synchronized(lock) {
-        val chunk = chunks[chunkId] ?: return 0
-        val modified = chunk.paintBySemantic(targetCategory, color, owner)
+        val clickedChunk = chunks[chunkId] ?: return 0
+        val groupId = clickedChunk.data.sourceGroupId
+        var modified = 0
+        // Fill all spatial tiles belonging to the same original wall/furniture object
+        for (chunk in chunks.values) {
+            if (chunk.id == chunkId || chunk.data.sourceGroupId == groupId) {
+                modified += chunk.paintBySemantic(targetCategory, color, owner)
+            }
+        }
         if (modified > 0) {
             recomputeGlobalStatsLocked()
         }
@@ -305,6 +332,26 @@ class VertexPaintEngine(
             bestHit
         }
 
+    /** Computes the aggregate world-space bounding box across all currently loaded room chunks. */
+    fun computeWorldBounds(): Pair<Vec3f, Vec3f>? = synchronized(lock) {
+        if (chunks.isEmpty()) return null
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        for (chunk in chunks.values) {
+            minX = min(minX, chunk.boundsMin.x)
+            minY = min(minY, chunk.boundsMin.y)
+            minZ = min(minZ, chunk.boundsMin.z)
+            maxX = max(maxX, chunk.boundsMax.x)
+            maxY = max(maxY, chunk.boundsMax.y)
+            maxZ = max(maxZ, chunk.boundsMax.z)
+        }
+        Vec3f(minX, minY, minZ) to Vec3f(maxX, maxY, maxZ)
+    }
+
     /** Picks a smart next waypoint on a room surface for an AI Paint Spirit. */
     fun pickAiPaintTarget(): Vec3f? = synchronized(lock) {
         val candidates = chunks.values.filter { it.primaryCategory != SemanticCategory.CEILING }
@@ -317,14 +364,20 @@ class VertexPaintEngine(
         return Vec3f(0f, 0.8f, -1.5f)
     }
 
-    /** Exports current painted state of all chunks into a serializable [PaintSnapshot]. */
-    fun exportSnapshot(id: String, title: String, timestampMs: Long): PaintSnapshot =
+    /** Exports current painted state (both base coat + optional fine surface strokes) into [PaintSnapshot]. */
+    fun exportSnapshot(
+        id: String,
+        title: String,
+        timestampMs: Long,
+        surfaceBuffer: SurfacePaintBuffer? = null,
+    ): PaintSnapshot =
         synchronized(lock) {
             val stats = _areaStats.value
             val chunkSnapshots = chunks.values.mapNotNull { chunk ->
                 val sparse = chunk.exportSparseSnapshot()
                 if (sparse.isEmpty()) null else ChunkPaintSnapshot(chunk.id, sparse)
             }
+            val fineSnap = surfaceBuffer?.exportActiveSnapshot() ?: SurfacePaintSnapshot()
             PaintSnapshot(
                 id = id,
                 title = title,
@@ -333,19 +386,31 @@ class VertexPaintEngine(
                 playerAreaSqm = stats.playerAreaSqm,
                 aiAreaSqm = stats.aiAreaSqm,
                 chunks = chunkSnapshots,
+                surfacePaint = fineSnap,
             )
         }
 
-    /** Restores painted state from [snapshot] onto matching loaded chunks. */
-    fun restoreSnapshot(snapshot: PaintSnapshot): Int = synchronized(lock) {
+    /** Restores painted state (both base coat + fine surface strokes) from [snapshot]. */
+    fun restoreSnapshot(
+        snapshot: PaintSnapshot,
+        surfaceBuffer: SurfacePaintBuffer? = null,
+    ): Int = synchronized(lock) {
         for (chunk in chunks.values) {
             chunk.resetToWhite()
         }
+        resetFineOverlayLocked()
         var restoredChunks = 0
         for (chunkSnap in snapshot.chunks) {
             val chunk = chunks[chunkSnap.chunkId] ?: continue
             chunk.applySparseSnapshot(chunkSnap.vertices)
             restoredChunks++
+        }
+        if (surfaceBuffer != null) {
+            val restoredTris = surfaceBuffer.restoreActiveSnapshot(snapshot.surfacePaint)
+            if (restoredTris > 0) {
+                fineOverlayPlayerSqm = surfaceBuffer.playerFineAreaSqm
+                fineOverlayAiSqm = surfaceBuffer.aiFineAreaSqm
+            }
         }
         recomputeGlobalStatsLocked()
         restoredChunks

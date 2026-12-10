@@ -549,4 +549,94 @@ class BlankCanvasCoreTest {
         assertEquals("right_obj", rightBatch.first().id)
         assertEquals(0, sim.pendingCount)
     }
+
+    @Test
+    fun undoRedoFullSurfaceSnapshotGroupedTileFillAndDynamicAiBoundsWork() {
+        // 1. Undo / Redo on SurfacePaintBuffer (precision stroke -> undo -> redo)
+        val buf = SurfacePaintBuffer(maxTriangles = 1024, random = Random(17))
+        val cyan = PaintColor.fromArgb(BlankCanvasPalette.ELECTRIC_CYAN)
+        val eye = Vec3f(0f, 1.5f, 0f)
+        assertFalse(buf.canUndo)
+        assertFalse(buf.canRedo)
+
+        buf.addPrecisionStroke(Vec3f(0f, 1.4f, -2f), Vec3f(0f, 0f, 1f), 0.04f, cyan, PaintOwner.PLAYER, SemanticCategory.WALL, eye, 1000L)
+        buf.breakStrokeChain()
+        val afterFirst = buf.activeTriangleCount
+        val areaAfterFirst = buf.playerFineAreaSqm
+        assertTrue(afterFirst > 0)
+        assertTrue(areaAfterFirst > 0f)
+        assertTrue(buf.canUndo)
+
+        buf.addOrganicSplat(Vec3f(0.5f, 1.4f, -2f), Vec3f(0f, 0f, 1f), 0.06f, cyan, PaintOwner.PLAYER, SemanticCategory.WALL, eye)
+        buf.breakStrokeChain()
+        val afterSecond = buf.activeTriangleCount
+        assertTrue(afterSecond > afterFirst)
+
+        // Undo 2nd stroke -> returns exactly to 1st stroke state
+        assertTrue(buf.undo())
+        assertEquals(afterFirst, buf.activeTriangleCount)
+        assertEquals(areaAfterFirst, buf.playerFineAreaSqm, 1e-4f)
+        assertTrue(buf.canRedo)
+
+        // Redo 2nd stroke -> returns to afterSecond
+        assertTrue(buf.redo())
+        assertEquals(afterSecond, buf.activeTriangleCount)
+
+        // 2. Full v2 JSON Snapshot Round-Trip preserving fine surface triangles
+        val engine = VertexPaintEngine(Random(21))
+        val bigWall = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(Vec3f(-2f, 0f, -2f), Vec3f(4f, 0f, 0f), Vec3f(0f, 2.4f, 0f), 0.4f)
+        }.build("big_wall", "Main Wall")
+        val splitTiles = SpatialTileSplitter.splitLargeChunkIfNeeded(bigWall, tileSizeMeters = 1.45f)
+        assertTrue(splitTiles.size >= 4)
+        splitTiles.forEach { engine.upsertChunk(it) }
+
+        // 3. Grouped semantic one-click fill: tapping ONE tile fills ALL tiles of the same source wall!
+        val filledVerts = engine.paintSemanticAtHit(splitTiles.first().id, SemanticCategory.WALL, cyan, PaintOwner.PLAYER)
+        assertTrue("Expected whole wall vertices filled across all tiles, got $filledVerts", filledVerts >= bigWall.vertexCount)
+
+        engine.syncFineSurfaceCoverage(buf)
+        val snap = engine.exportSnapshot("snap_v2", "V2 Full Test", 1700000000000L, surfaceBuffer = buf)
+        assertEquals(afterSecond, snap.surfacePaint.triangleCount)
+
+        val decoded = PaintSnapshotCodec.decode(PaintSnapshotCodec.encode(snap))
+        assertEquals(afterSecond, decoded.surfacePaint.triangleCount)
+
+        buf.clearAll()
+        assertEquals(0, buf.activeTriangleCount)
+        engine.restoreSnapshot(decoded, surfaceBuffer = buf)
+        assertEquals(afterSecond, buf.activeTriangleCount)
+
+        // 4. Dynamic room bounds allow AI Spirit to patrol large rooms beyond legacy 2.25m limit
+        val spirit = AiSpiritAgent("spirit_big", "精灵", Vec3f(2.0f, 1.0f, 0f))
+        // First tick picks the far target (3.6, 1.0, 0); subsequent ticks travel past legacy 2.25m wall
+        repeat(4) {
+            spirit.update(
+                dt = 0.25f,
+                difficulty = BattleDifficulty.INSANE,
+                pickNextTarget = { Vec3f(3.6f, 1.0f, 0f) },
+                random = Random(1),
+                roomMin = Vec3f(-4.0f, 0.35f, -4.0f),
+                roomMax = Vec3f(4.0f, 2.2f, 4.0f),
+            )
+        }
+        assertTrue("AI spirit should patrol past 2.25m in a large room, got x=${spirit.position.x}", spirit.position.x > 2.35f)
+
+        // 5. Stale PlaneAnchor removal cleans ALL split tiles from both GazeScanSimulator & VertexPaintEngine
+        val sim = GazeScanSimulator(paceIntervalMs = 0L)
+        val stalePlane = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(Vec3f(-2f, 0f, -2f), Vec3f(4f, 0f, 0f), Vec3f(0f, 2.4f, 0f), 0.4f)
+        }.build("plane_dead", "Stale Plane")
+        sim.stageChunk(stalePlane)
+        assertTrue(sim.pendingCount >= 4)
+        sim.removeSourceChunk("plane_dead")
+        assertEquals(0, sim.pendingCount)
+        // Re-staging a removed source chunk (race condition) must be ignored until markSourceActive
+        sim.stageChunk(stalePlane)
+        assertEquals(0, sim.pendingCount)
+
+        val removedIds = engine.removeChunksBySourceGroup("big_wall")
+        assertEquals(splitTiles.size, removedIds.size)
+        assertEquals(0, engine.snapshotChunks().size)
+    }
 }

@@ -1,6 +1,7 @@
 package com.blankcanvas.spatial.core.paint
 
 import android.util.Log
+import com.blankcanvas.spatial.core.mesh.CanvasOpacityMode
 import com.blankcanvas.spatial.core.mesh.PaintColor
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.SemanticHudGroup
@@ -87,6 +88,36 @@ class SurfacePaintBuffer(
     private var lastStrokeColorArgb: Int = 0
     private var lastStrokeTimeMs: Long = 0L
 
+    // 30-step per-stroke Undo / Redo history (zero extra GPU buffers)
+    private class TriSnapshot(
+        val pos: FloatArray,
+        val col: ByteArray,
+        val cx: Float,
+        val cy: Float,
+        val cz: Float,
+        val r: Float,
+        val active: Boolean,
+    )
+
+    private class UndoDelta(var prevCursor: Int) {
+        val beforeTris = LinkedHashMap<Int, TriSnapshot>()
+        val afterTris = LinkedHashMap<Int, TriSnapshot>()
+        val beforeCells = LinkedHashMap<Long, CellEntry?>()
+        val afterCells = LinkedHashMap<Long, CellEntry?>()
+        var nextCursor: Int = prevCursor
+    }
+
+    private var activeUndoDelta: UndoDelta? = null
+    private val undoStack = ArrayDeque<UndoDelta>()
+    private val redoStack = ArrayDeque<UndoDelta>()
+
+    val canUndo: Boolean
+        get() = undoStack.isNotEmpty() || (activeUndoDelta?.beforeTris?.isNotEmpty() == true)
+    val canRedo: Boolean
+        get() = redoStack.isNotEmpty()
+    val usagePercent: Float
+        get() = (activeTriangleCount.toFloat() / maxTriangles.coerceAtLeast(1) * 100f).coerceIn(0f, 100f)
+
     @Volatile
     var isDirty: Boolean = false
         private set
@@ -113,7 +144,9 @@ class SurfacePaintBuffer(
         viewOrigin: Vec3f,
         nowMs: Long = System.currentTimeMillis(),
         probe: SurfaceProbeFn? = null,
+        recordUndo: Boolean = true,
     ): Int {
+        ensureUndoGroup(recordUndo)
         val normal = orientNormalTowardView(hitPos, rawNormal, viewOrigin)
         val offset = nextMicroLayerOffset()
         val liftedPos = hitPos + normal * offset
@@ -192,7 +225,9 @@ class SurfacePaintBuffer(
         includeSatelliteDrops: Boolean = true,
         recordCoverage: Boolean = true,
         probe: SurfaceProbeFn? = null,
+        recordUndo: Boolean = true,
     ): Int {
+        ensureUndoGroup(recordUndo)
         val normal = orientNormalTowardView(hitPos, rawNormal, viewOrigin)
         val offset = nextMicroLayerOffset()
         val liftedPos = hitPos + normal * offset
@@ -264,7 +299,8 @@ class SurfacePaintBuffer(
      * Cleanly erases painted surface strokes within [radiusMeters] around [impactPos],
      * revealing the crisp bleached white model and dark outlines underneath.
      */
-    fun eraseAt(impactPos: Vec3f, radiusMeters: Float): Int {
+    fun eraseAt(impactPos: Vec3f, radiusMeters: Float, recordUndo: Boolean = true): Int {
+        ensureUndoGroup(recordUndo)
         var erased = 0
         for (t in 0 until maxTriangles) {
             if (!triActive[t]) continue
@@ -292,9 +328,12 @@ class SurfacePaintBuffer(
                     val wz = (cz0 + dz + 0.5f) * COVERAGE_CELL_SIZE - impactPos.z
                     if (wx * wx + wy * wy + wz * wz <= rSq) {
                         val key = packCellKey(cx0 + dx, cy0 + dy, cz0 + dz)
-                        val removed = surfaceCells.remove(key)
+                        val removed = surfaceCells[key]
                         if (removed != null) {
+                            recordCellBefore(key, removed)
+                            surfaceCells.remove(key)
                             subtractCellArea(removed)
+                            recordCellAfter(key, null)
                         }
                     }
                 }
@@ -302,6 +341,7 @@ class SurfacePaintBuffer(
         }
 
         lastStrokePos = null
+        lastStrokeRawPos = null
         if (erased > 0) {
             isDirty = true
         }
@@ -311,6 +351,111 @@ class SurfacePaintBuffer(
     fun breakStrokeChain() {
         lastStrokePos = null
         lastStrokeRawPos = null
+        commitStrokeGroup()
+    }
+
+    /** Seals the active drag/splat gesture into a single Undo step on the history stack. */
+    fun commitStrokeGroup() {
+        val delta = activeUndoDelta ?: return
+        activeUndoDelta = null
+        if (delta.beforeTris.isEmpty() && delta.beforeCells.isEmpty()) return
+        delta.nextCursor = writeTriCursor
+        undoStack.addLast(delta)
+        while (undoStack.size > MAX_UNDO_STEPS) {
+            undoStack.removeFirst()
+        }
+    }
+
+    /** Reverts the last stroke/splat/erase gesture with exact triangle & coverage restoration. */
+    fun undo(): Boolean {
+        commitStrokeGroup()
+        val delta = undoStack.removeLastOrNull() ?: return false
+        for ((slot, snap) in delta.beforeTris) {
+            applyTriSnapshot(slot, snap)
+        }
+        for ((key, prevCell) in delta.beforeCells) {
+            applyCellChange(key, prevCell)
+        }
+        writeTriCursor = delta.prevCursor
+        redoStack.addLast(delta)
+        lastStrokePos = null
+        lastStrokeRawPos = null
+        isDirty = true
+        return true
+    }
+
+    /** Re-applies the last undone stroke/splat/erase gesture. */
+    fun redo(): Boolean {
+        val delta = redoStack.removeLastOrNull() ?: return false
+        for ((slot, snap) in delta.afterTris) {
+            applyTriSnapshot(slot, snap)
+        }
+        for ((key, nextCell) in delta.afterCells) {
+            applyCellChange(key, nextCell)
+        }
+        writeTriCursor = delta.nextCursor
+        undoStack.addLast(delta)
+        lastStrokePos = null
+        lastStrokeRawPos = null
+        isDirty = true
+        return true
+    }
+
+    /** Exports all currently active fine-canvas triangles and coverage stats for JSON snapshots. */
+    fun exportActiveSnapshot(): SurfacePaintSnapshot {
+        val count = activeTriangleCount
+        val coords = FloatArray(count * 9)
+        val argbs = IntArray(count)
+        var out = 0
+        for (t in 0 until maxTriangles) {
+            if (!triActive[t]) continue
+            if (out >= count) break
+            val pBase = t * 9
+            System.arraycopy(positions, pBase, coords, out * 9, 9)
+            val cBase = t * 12
+            val r = colors[cBase].toInt() and 0xFF
+            val g = colors[cBase + 1].toInt() and 0xFF
+            val b = colors[cBase + 2].toInt() and 0xFF
+            val a = colors[cBase + 3].toInt() and 0xFF
+            argbs[out] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            out++
+        }
+        val finalCoords = if (out == count) coords else coords.copyOf(out * 9)
+        val finalArgbs = if (out == count) argbs else argbs.copyOf(out)
+        return SurfacePaintSnapshot(
+            triangleCoords = finalCoords,
+            triangleArgb = finalArgbs,
+            playerFineAreaSqm = playerFineAreaSqm,
+            aiFineAreaSqm = aiFineAreaSqm,
+        )
+    }
+
+    /** Restores a previously saved [SurfacePaintSnapshot] with exact 1:1 3D stroke fidelity. */
+    fun restoreActiveSnapshot(snapshot: SurfacePaintSnapshot): Int {
+        clearAll()
+        val count = minOf(snapshot.triangleArgb.size, snapshot.triangleCoords.size / 9, maxTriangles)
+        for (i in 0 until count) {
+            val base = i * 9
+            val ax = snapshot.triangleCoords[base]
+            val ay = snapshot.triangleCoords[base + 1]
+            val az = snapshot.triangleCoords[base + 2]
+            val bx = snapshot.triangleCoords[base + 3]
+            val by = snapshot.triangleCoords[base + 4]
+            val bz = snapshot.triangleCoords[base + 5]
+            val cx = snapshot.triangleCoords[base + 6]
+            val cy = snapshot.triangleCoords[base + 7]
+            val cz = snapshot.triangleCoords[base + 8]
+            val center = Vec3f((ax + bx + cx) / 3f, (ay + by + cy) / 3f, (az + bz + cz) / 3f)
+            val a = Vec3f(ax, ay, az)
+            val b = Vec3f(bx, by, bz)
+            val c = Vec3f(cx, cy, cz)
+            val approxR = maxOf((a - center).length(), (b - center).length(), (c - center).length())
+            writeTriangle(a, b, c, PaintColor.fromArgb(snapshot.triangleArgb[i]), center, approxR)
+        }
+        playerFineAreaSqm = snapshot.playerFineAreaSqm
+        aiFineAreaSqm = snapshot.aiFineAreaSqm
+        isDirty = true
+        return count
     }
 
     fun clearAll() {
@@ -326,6 +471,9 @@ class SurfacePaintBuffer(
         lastStrokePos = null
         lastStrokeRawPos = null
         lastStrokeNormal = null
+        activeUndoDelta = null
+        undoStack.clear()
+        redoStack.clear()
         isDirty = true
     }
 
@@ -505,6 +653,7 @@ class SurfacePaintBuffer(
     ) {
         val t = writeTriCursor
         writeTriCursor = (writeTriCursor + 1) % maxTriangles
+        recordTriBefore(t)
         if (!triActive[t]) {
             triActive[t] = true
             activeTriangleCount++
@@ -532,9 +681,11 @@ class SurfacePaintBuffer(
         triCenterY[t] = center.y
         triCenterZ[t] = center.z
         triRadius[t] = approxRadius
+        recordTriAfter(t)
     }
 
     private fun collapseTriangleOffscreen(t: Int) {
+        recordTriBefore(t)
         if (triActive[t]) {
             triActive[t] = false
             activeTriangleCount = (activeTriangleCount - 1).coerceAtLeast(0)
@@ -544,6 +695,74 @@ class SurfacePaintBuffer(
             positions[pBase + k * 3] = 0f
             positions[pBase + k * 3 + 1] = OFFSCREEN_Y
             positions[pBase + k * 3 + 2] = 0f
+        }
+        recordTriAfter(t)
+    }
+
+    private fun ensureUndoGroup(recordUndo: Boolean) {
+        if (!recordUndo) return
+        if (activeUndoDelta == null) {
+            activeUndoDelta = UndoDelta(prevCursor = writeTriCursor)
+            redoStack.clear()
+        }
+    }
+
+    private fun captureTriSnapshot(t: Int): TriSnapshot {
+        val posCopy = FloatArray(9)
+        val colCopy = ByteArray(12)
+        System.arraycopy(positions, t * 9, posCopy, 0, 9)
+        System.arraycopy(colors, t * 12, colCopy, 0, 12)
+        return TriSnapshot(posCopy, colCopy, triCenterX[t], triCenterY[t], triCenterZ[t], triRadius[t], triActive[t])
+    }
+
+    private fun recordTriBefore(t: Int) {
+        val delta = activeUndoDelta ?: return
+        if (!delta.beforeTris.containsKey(t)) {
+            delta.beforeTris[t] = captureTriSnapshot(t)
+        }
+    }
+
+    private fun recordTriAfter(t: Int) {
+        val delta = activeUndoDelta ?: return
+        delta.afterTris[t] = captureTriSnapshot(t)
+    }
+
+    private fun applyTriSnapshot(t: Int, snap: TriSnapshot) {
+        if (triActive[t] && !snap.active) {
+            activeTriangleCount = (activeTriangleCount - 1).coerceAtLeast(0)
+        } else if (!triActive[t] && snap.active) {
+            activeTriangleCount++
+        }
+        triActive[t] = snap.active
+        System.arraycopy(snap.pos, 0, positions, t * 9, 9)
+        System.arraycopy(snap.col, 0, colors, t * 12, 12)
+        triCenterX[t] = snap.cx
+        triCenterY[t] = snap.cy
+        triCenterZ[t] = snap.cz
+        triRadius[t] = snap.r
+    }
+
+    private fun recordCellBefore(key: Long, existing: CellEntry?) {
+        val delta = activeUndoDelta ?: return
+        if (!delta.beforeCells.containsKey(key)) {
+            delta.beforeCells[key] = existing
+        }
+    }
+
+    private fun recordCellAfter(key: Long, updated: CellEntry?) {
+        val delta = activeUndoDelta ?: return
+        delta.afterCells[key] = updated
+    }
+
+    private fun applyCellChange(key: Long, target: CellEntry?) {
+        val current = surfaceCells[key]
+        if (current == target) return
+        if (current != null) subtractCellArea(current)
+        if (target != null) {
+            surfaceCells[key] = target
+            addCellArea(target)
+        } else {
+            surfaceCells.remove(key)
         }
     }
 
@@ -583,12 +802,14 @@ class SurfacePaintBuffer(
                 val key = packCellKey(cx, cy, cz)
                 val existing = surfaceCells[key]
                 if (existing?.owner == owner) continue
+                recordCellBefore(key, existing)
                 if (existing != null) {
                     subtractCellArea(existing)
                 }
                 val entry = CellEntry(owner, group)
                 surfaceCells[key] = entry
                 addCellArea(entry)
+                recordCellAfter(key, entry)
             }
         }
     }
@@ -622,7 +843,8 @@ class SurfacePaintBuffer(
     }
 
     companion object {
-        const val DEFAULT_MAX_TRIANGLES = 24_000
+        const val DEFAULT_MAX_TRIANGLES = 60_000
+        private const val MAX_UNDO_STEPS = 30
         private const val OFFSCREEN_Y = -100f
         private const val BASE_SURFACE_OFFSET = 0.0030f
         private const val MICRO_LAYER_STEP = 0.00007f
@@ -669,7 +891,31 @@ class SurfacePaintCanvas(
     private var canvasMesh: MeshResource? = null
     private var canvasEntity: ModelEntity? = null
     private var canvasMaterial: UnlitMaterial? = null
+    private var currentOpacityMode: CanvasOpacityMode = CanvasOpacityMode.IMMERSIVE
     private var initialized = false
+
+    /** Keeps painted ink synced with Safety Passthrough opacity so people/pets remain visible behind painted walls. */
+    fun setCanvasOpacityMode(mode: CanvasOpacityMode) {
+        currentOpacityMode = mode
+        val mat = canvasMaterial ?: return
+        applyOpacityMode(mat, mode)
+    }
+
+    private fun applyOpacityMode(mat: UnlitMaterial, mode: CanvasOpacityMode) {
+        if (mode.alpha >= 0.99f) {
+            mat.setBlendingMode(BlendingMode.OPAQUE)
+            mat.setOpacity(1.0f)
+            mat.setBaseColor(Color4.WHITE)
+            mat.setDepthWrite(true)
+        } else {
+            // Keep ink slightly richer than bare white walls while remaining safely see-through
+            val inkAlpha = (mode.alpha + 0.08f).coerceAtMost(0.92f)
+            mat.setBlendingMode(BlendingMode.TRANSPARENT)
+            mat.setOpacity(inkAlpha)
+            mat.setBaseColor(Color4(1f, 1f, 1f, inkAlpha))
+            mat.setDepthWrite(true)
+        }
+    }
 
     fun initialize() {
         if (initialized) return
@@ -733,6 +979,7 @@ class SurfacePaintCanvas(
                 setPolygonFillMode(PolygonFillMode.FILL)
                 setCullingMode(MaterialCullingMode.NONE)
                 setApplyToneMapping(false)
+                applyOpacityMode(this, currentOpacityMode)
                 toGlobal()
             }.also { canvasMaterial = it }
 

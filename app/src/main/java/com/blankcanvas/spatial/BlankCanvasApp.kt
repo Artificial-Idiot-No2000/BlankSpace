@@ -2,7 +2,6 @@ package com.blankcanvas.spatial
 
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.blankcanvas.spatial.ui.HudWindowContent
 import com.blankcanvas.spatial.ui.ResultWindowContent
 import com.blankcanvas.spatial.ui.ToolboxWindowContent
 import com.blankcanvas.spatial.ui.stage.BlankCanvasStage

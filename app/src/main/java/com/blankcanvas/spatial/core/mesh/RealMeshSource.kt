@@ -159,7 +159,7 @@ class RealMeshSource : SpatialMeshSource {
                 val data = convertAnchorToChunkData(chunkId, anchor) ?: return
                 // Prefer full 3D MeshAnchors over fallback PlaneAnchors to avoid Z-fighting overlap
                 val planesToRemove: List<String> = synchronized(stateLock) {
-                    val toRemove = if (trackedMeshIds.isEmpty() && trackedPlaneIds.isNotEmpty()) {
+                    val toRemove = if (trackedPlaneIds.isNotEmpty()) {
                         trackedPlaneIds.toList().also { trackedPlaneIds.clear() }
                     } else {
                         emptyList()
@@ -305,9 +305,26 @@ class RealMeshSource : SpatialMeshSource {
         }
 
         if (builder.vertexCount == 0) return null
-        return builder.build(
+        val built = builder.build(
             id = chunkId,
             displayName = "${category.displayNameZh}平面 (${anchor.anchorUUID.toString().take(4)})",
+        )
+        val borderContours = if (built.contourEdges.isNotEmpty()) {
+            built.contourEdges
+        } else {
+            extractFeatureContourEdges(built.positions, built.indices, built.vertexSemantics)
+        }
+        return SpatialMeshChunkData(
+            id = built.id,
+            displayName = built.displayName,
+            positions = built.positions,
+            normals = built.normals,
+            indices = built.indices,
+            vertexSemantics = built.vertexSemantics,
+            primaryCategory = built.primaryCategory,
+            contourEdges = borderContours,
+            hasExtractedContours = true,
+            sourceGroupId = built.sourceGroupId,
         )
     }
 

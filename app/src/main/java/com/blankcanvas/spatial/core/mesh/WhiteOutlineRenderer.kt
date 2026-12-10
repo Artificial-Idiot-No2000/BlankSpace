@@ -61,8 +61,8 @@ class WhiteOutlineRenderer {
         val fillMesh: MeshResource,
         val outlineEntity: ModelEntity?,
         val outlineMesh: MeshResource?,
-        val silhouetteEntity: ModelEntity?,
-        val silhouetteMesh: MeshResource?,
+        var silhouetteEntity: ModelEntity?,
+        var silhouetteMesh: MeshResource?,
         var collisionMesh: MeshResource?,
         var hasCollision: Boolean,
         val chunkRef: PaintableChunk,
@@ -172,6 +172,25 @@ class WhiteOutlineRenderer {
             mat.setBaseColor(Color4(1f, 1f, 1f, a))
             mat.setDepthWrite(true)
         }
+        sharedSilhouetteMaterial?.let { applyAlphaToSilhouette(it, a) }
+    }
+
+    /**
+     * Hides the dark inverted-hull backface shell whenever the white canvas is semi-transparent
+     * (scanning dissolve or Safety Passthrough) so backfaces never bleed through as murky gray.
+     */
+    private fun applyAlphaToSilhouette(mat: UnlitMaterial, fillAlpha: Float) {
+        if (fillAlpha >= 0.992f) {
+            mat.setBlendingMode(BlendingMode.OPAQUE)
+            mat.setOpacity(1.0f)
+            mat.setBaseColor(Color4(0.05f, 0.07f, 0.11f, 1.0f))
+            mat.setDepthWrite(true)
+        } else {
+            mat.setBlendingMode(BlendingMode.TRANSPARENT)
+            mat.setOpacity(0.0f)
+            mat.setBaseColor(Color4(0.05f, 0.07f, 0.11f, 0.0f))
+            mat.setDepthWrite(false)
+        }
     }
 
     private fun getOrCreateFillMaterial(): UnlitMaterial {
@@ -212,6 +231,7 @@ class WhiteOutlineRenderer {
             setPolygonFillMode(PolygonFillMode.FILL)
             setCullingMode(MaterialCullingMode.FRONT)
             setApplyToneMapping(false)
+            applyAlphaToSilhouette(this, currentRenderedAlpha)
             toGlobal()
         }.also { sharedSilhouetteMaterial = it }
     }
@@ -267,9 +287,11 @@ class WhiteOutlineRenderer {
                 null
             }
 
-            // Inverted-hull silhouette shell for curved-surface safety outlines (skip flat floor/ceiling)
-            val addSilhouette = chunk.primaryCategory != SemanticCategory.FLOOR &&
-                chunk.primaryCategory != SemanticCategory.CEILING
+            // Defer inverted-hull silhouette shell during active SLAM scanning to boost scan FPS ~30%;
+            // attached smoothly in batches upon locking alongside collision meshes.
+            // Skip flat architectural planes (FLOOR / CEILING / WALL / plane_* fallback) so walls
+            // stay crisp pure white without dark backface shadow rectangles.
+            val addSilhouette = enableCollision && shouldUseSilhouette(chunk)
             val silhouetteMesh = if (addSilhouette) buildSilhouetteShellMesh(chunk) else null
             val silhouetteEntity = if (silhouetteMesh != null) {
                 ModelEntity(silhouetteMesh, getOrCreateSilhouetteMaterial()).apply {
@@ -333,6 +355,17 @@ class WhiteOutlineRenderer {
                 rendered.fillEntity.components.set(buildCanvasCollisionComponent(colMesh))
                 rendered.collisionMesh = colMesh
                 rendered.hasCollision = true
+
+                // Also attach deferred curved-surface silhouette shell once space locks
+                if (rendered.silhouetteEntity == null && shouldUseSilhouette(rendered.chunkRef)) {
+                    val silMesh = buildSilhouetteShellMesh(rendered.chunkRef)
+                    val silEntity = ModelEntity(silMesh, getOrCreateSilhouetteMaterial()).apply {
+                        setName("Silhouette_${rendered.chunkId}")
+                    }
+                    rendered.containerEntity.addChild(silEntity)
+                    rendered.silhouetteMesh = silMesh
+                    rendered.silhouetteEntity = silEntity
+                }
             }.onFailure {
                 Log.w(TAG, "Failed to attach collision for ${rendered.chunkId}: ${it.message}")
             }
@@ -340,6 +373,13 @@ class WhiteOutlineRenderer {
             if (attached >= maxPerFrame) break
         }
         return attached
+    }
+
+    private fun shouldUseSilhouette(chunk: PaintableChunk): Boolean {
+        if (chunk.data.sourceGroupId.startsWith("plane_")) return false
+        return chunk.primaryCategory != SemanticCategory.FLOOR &&
+            chunk.primaryCategory != SemanticCategory.CEILING &&
+            chunk.primaryCategory != SemanticCategory.WALL
     }
 
     private fun buildCanvasCollisionComponent(fillMesh: MeshResource): CollisionComponent =

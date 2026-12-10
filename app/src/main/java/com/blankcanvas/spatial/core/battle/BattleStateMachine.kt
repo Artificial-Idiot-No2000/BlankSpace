@@ -22,6 +22,8 @@ class BattleStateMachine(
     )
     val state: StateFlow<BattleUiState> = _state.asStateFlow()
 
+    private var internalRemainingSec: Float = durationSeconds
+
     fun setDifficulty(difficulty: BattleDifficulty) {
         _state.update { it.copy(difficulty = difficulty) }
     }
@@ -35,6 +37,7 @@ class BattleStateMachine(
     }
 
     fun startBattle() {
+        internalRemainingSec = durationSeconds
         _state.update {
             it.copy(
                 phase = BattlePhase.ACTIVE,
@@ -47,6 +50,7 @@ class BattleStateMachine(
     }
 
     fun stopBattle() {
+        internalRemainingSec = durationSeconds
         _state.update {
             it.copy(
                 phase = BattlePhase.IDLE,
@@ -60,21 +64,40 @@ class BattleStateMachine(
         _state.update { it.copy(spiritBurstsTriggered = it.spiritBurstsTriggered + 1) }
     }
 
+    /**
+     * Updates HUD spirit badges only when a visible field (`hitCount` / `isStunned` / count) changes,
+     * avoiding 60Hz XR AttachmentPanel re-rasterization from continuous 3D spirit movement.
+     */
     fun updateSpiritStates(spirits: List<AiSpiritHudState>) {
+        val prev = _state.value.spirits
+        if (prev.size == spirits.size) {
+            var changed = false
+            for (i in spirits.indices) {
+                val a = prev[i]
+                val b = spirits[i]
+                if (a.id != b.id || a.hitCount != b.hitCount || a.isStunned != b.isStunned || a.maxHitsToBurst != b.maxHitsToBurst) {
+                    changed = true
+                    break
+                }
+            }
+            if (!changed) return
+        }
         _state.update { it.copy(spirits = spirits) }
     }
 
     /**
-     * Advances the battle timer by [deltaSeconds]. When countdown hits 0, transitions to
-     * [BattlePhase.FINISHED], computes the exact [BattleResult] from [stats], and returns it.
+     * Advances the battle timer by [deltaSeconds]. Emits UI timer updates only when the displayed
+     * integer second changes (1 Hz instead of 60 Hz) to keep XR Battle HUD at full 60–90 FPS.
      */
     fun tick(deltaSeconds: Float, stats: PaintAreaStats): BattleResult? {
         val current = _state.value
         if (current.phase != BattlePhase.ACTIVE) return null
 
-        val nextRemaining = (current.remainingSeconds - deltaSeconds).coerceAtLeast(0f)
-        if (nextRemaining > 0f) {
-            _state.value = current.copy(remainingSeconds = nextRemaining)
+        internalRemainingSec = (internalRemainingSec - deltaSeconds).coerceAtLeast(0f)
+        if (internalRemainingSec > 0f) {
+            if (internalRemainingSec.toInt() != current.remainingSeconds.toInt() || deltaSeconds >= 0.5f) {
+                _state.value = current.copy(remainingSeconds = internalRemainingSec)
+            }
             return null
         }
 

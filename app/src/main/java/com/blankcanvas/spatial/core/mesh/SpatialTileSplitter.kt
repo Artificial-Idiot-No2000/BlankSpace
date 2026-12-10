@@ -124,6 +124,7 @@ object SpatialTileSplitter {
                     primaryCategory = chunk.primaryCategory,
                     contourEdges = tileOutline.toIntArray(),
                     hasExtractedContours = true,
+                    sourceGroupId = chunk.sourceGroupId,
                 ),
             )
             tileIdx++
@@ -165,6 +166,7 @@ class GazeScanSimulator(
     private val lock = Any()
     private val staged = LinkedHashMap<String, StagedTile>()
     private val seenSourceChunkIds = HashSet<String>()
+    private val removedSourceChunkIds = HashSet<String>()
     private var lastEmitMs: Long = 0L
 
     val pendingCount: Int
@@ -173,7 +175,29 @@ class GazeScanSimulator(
     fun clear() = synchronized(lock) {
         staged.clear()
         seenSourceChunkIds.clear()
+        removedSourceChunkIds.clear()
         lastEmitMs = 0L
+    }
+
+    /** Marks a source chunk ID as active again (called synchronously on ChunkAdded before async staging). */
+    fun markSourceActive(sourceChunkId: String) = synchronized(lock) {
+        removedSourceChunkIds.remove(sourceChunkId)
+    }
+
+    /**
+     * Removes any staged tiles belonging to [sourceChunkId] (including split `_t0.._tN` tiles)
+     * and remembers the removal so an in-flight background split cannot re-insert stale tiles.
+     */
+    fun removeSourceChunk(sourceChunkId: String) = synchronized(lock) {
+        removedSourceChunkIds.add(sourceChunkId)
+        seenSourceChunkIds.remove(sourceChunkId)
+        val it = staged.entries.iterator()
+        while (it.hasNext()) {
+            val data = it.next().value.data
+            if (data.sourceGroupId == sourceChunkId || data.id == sourceChunkId) {
+                it.remove()
+            }
+        }
     }
 
     /**
@@ -181,10 +205,19 @@ class GazeScanSimulator(
      * Ignores duplicate updates for chunks already staged/revealed so scanning never thrashes CPU/GPU.
      */
     fun stageChunk(chunk: SpatialMeshChunkData) {
-        val isNew = synchronized(lock) { seenSourceChunkIds.add(chunk.id) }
-        if (!isNew) return
+        val shouldStage = synchronized(lock) {
+            if (removedSourceChunkIds.contains(chunk.sourceGroupId) || removedSourceChunkIds.contains(chunk.id)) {
+                false
+            } else {
+                seenSourceChunkIds.add(chunk.id)
+            }
+        }
+        if (!shouldStage) return
         val tiles = SpatialTileSplitter.splitLargeChunkIfNeeded(chunk)
         synchronized(lock) {
+            if (removedSourceChunkIds.contains(chunk.sourceGroupId) || removedSourceChunkIds.contains(chunk.id)) {
+                return
+            }
             for (tile in tiles) {
                 val (minB, maxB) = tile.computeBounds()
                 val center = Vec3f(
