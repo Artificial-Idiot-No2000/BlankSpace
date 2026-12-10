@@ -1,6 +1,14 @@
 package com.blankcanvas.spatial.ui.stage
 
 import android.util.Log
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,11 +17,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +59,9 @@ import com.blankcanvas.spatial.core.SpatialWindowCommand
 import com.blankcanvas.spatial.core.battle.AppMode
 import com.blankcanvas.spatial.core.battle.BattlePhase
 import com.blankcanvas.spatial.core.gun.GunHoldSource
+import com.blankcanvas.spatial.core.mesh.MeshSourceMode
+import com.blankcanvas.spatial.core.mesh.ScanGuideState
+import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.ui.theme.CloudCrystalTokens
 import com.blankcanvas.spatial.ui.theme.TerritoryTugBar
@@ -102,9 +119,12 @@ fun BlankCanvasStage() {
     val gunHoldSource by BlankCanvasCoordinator.gunHoldSource.collectAsState()
     val isScanning by BlankCanvasCoordinator.isScanning.collectAsState()
     val isSpaceLocked by BlankCanvasCoordinator.isSpaceLocked.collectAsState()
+    val scanGuideState by BlankCanvasCoordinator.scanGuideState.collectAsState()
+    val welcomeToastText by BlankCanvasCoordinator.welcomeToastText.collectAsState()
     val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
 
-    var toolboxOpen by remember { mutableStateOf(true) }
+    // Keep Toolbox closed during initial room scanning so the user has an unobstructed 360° view
+    var toolboxOpen by remember { mutableStateOf(false) }
     var spatialViewContent by remember { mutableStateOf<SpatialViewContent?>(null) }
 
     val hmdProvider = remember { HMDTrackingProvider() }
@@ -263,8 +283,11 @@ fun BlankCanvasStage() {
                     }
                 }
 
-                hmdProvider.latestData?.hmdPose?.position?.let { eye ->
+                hmdProvider.latestData?.hmdPose?.let { hmdPose ->
+                    val eye = hmdPose.position
                     BlankCanvasCoordinator.latestEyeOrigin = Vec3f(eye.x, eye.y, eye.z)
+                    val fwd = hmdPose.rotation.rotateVector(Vector3(0f, 0f, -1f))
+                    BlankCanvasCoordinator.latestEyeForward = Vec3f(fwd.x, fwd.y, fwd.z).normalized()
                 }
 
                 val ctrlData = controllerProvider.latestData
@@ -593,44 +616,35 @@ fun BlankCanvasStage() {
                         }
                     }
                 } else if (isScanning && !isSpaceLocked) {
-                    // Non-blocking Scan Guide Banner guiding user to look around & lock before painting
+                    GuidedScanCompassBanner(
+                        guide = scanGuideState,
+                        onLockSpace = { BlankCanvasCoordinator.lockCurrentSpace() },
+                        onSwitchMockRoom = { BlankCanvasCoordinator.selectMeshSourceMode(MeshSourceMode.MOCK_ROOM) },
+                    )
+                } else if (welcomeToastText != null) {
+                    // Gentle 4.5s post-lock welcome pill confirming pure white world is ready for painting
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(22.dp))
                             .backgroundMaterial(enable = true, style = Material.Regular)
                             .background(CloudCrystalTokens.WindowBackdrop)
-                            .border(1.5.dp, CloudCrystalTokens.AccentCyan, RoundedCornerShape(20.dp))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .border(1.5.dp, CloudCrystalTokens.AccentEmerald, RoundedCornerShape(22.dp))
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column {
-                            Text(
-                                text = "环境扫描中 · 已识别 ${areaStats.chunkCount} 块白模 (${"%.1f".format(areaStats.totalAreaSqm)} m²)",
-                                color = CloudCrystalTokens.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = "请缓慢环顾房间，扫完后点击右侧锁定再开始创作",
-                                color = CloudCrystalTokens.TextSecondary,
-                                fontSize = 11.sp,
-                            )
-                        }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(CloudCrystalTokens.AccentEmerald)
-                                .clickable { BlankCanvasCoordinator.lockCurrentSpace() }
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = "完成扫描并锁定",
-                                color = CloudCrystalTokens.TextOnAccent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                        }
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(CloudCrystalTokens.AccentEmerald),
+                        )
+                        Text(
+                            text = welcomeToastText.orEmpty(),
+                            color = CloudCrystalTokens.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }
@@ -700,3 +714,247 @@ fun BlankCanvasStage() {
 private fun isValidPose(v: Vector3): Boolean =
     v.x.isFinite() && v.y.isFinite() && v.z.isFinite() &&
         (kotlin.math.abs(v.x) > 1e-4f || kotlin.math.abs(v.y) > 1e-4f || kotlin.math.abs(v.z) > 1e-4f)
+
+/**
+ * Flagship real-device spatial scan onboarding banner featuring:
+ * - Animated 8-sector 360° compass ring tracking both scanned mesh coverage and live head gaze
+ * - Smooth animated progress bar & contextual directional guidance ("turn right / look up")
+ * - Semantic milestone pills (墙面 / 地面 / 天花板 / 家具) lighting up as real surfaces lock in
+ * - Pulsing readiness CTA button + graceful Mock Room fallback when SLAM takes >7.5s
+ */
+@Composable
+private fun GuidedScanCompassBanner(
+    guide: ScanGuideState,
+    onLockSpace: () -> Unit,
+    onSwitchMockRoom: () -> Unit,
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "scanPulse")
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 950, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulseAlpha",
+    )
+    val animatedProgress by animateFloatAsState(
+        targetValue = guide.progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "scanProgress",
+    )
+
+    val borderColor = if (guide.isReadyToLock) {
+        CloudCrystalTokens.AccentEmerald.copy(alpha = 0.55f + 0.45f * pulseAlpha)
+    } else {
+        CloudCrystalTokens.AccentCyan.copy(alpha = 0.55f + 0.35f * pulseAlpha)
+    }
+
+    val hasWall = SemanticCategory.WALL in guide.discoveredCategories
+    val hasFloor = guide.scannedFloor || SemanticCategory.FLOOR in guide.discoveredCategories
+    val hasCeiling = guide.scannedCeiling || SemanticCategory.CEILING in guide.discoveredCategories
+    val hasFurniture = guide.discoveredCategories.any {
+        it in setOf(
+            SemanticCategory.TABLE,
+            SemanticCategory.SOFA,
+            SemanticCategory.CHAIR,
+            SemanticCategory.CABINET,
+            SemanticCategory.LAMP,
+            SemanticCategory.OTHER,
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .width(548.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .backgroundMaterial(enable = true, style = Material.Regular)
+            .background(CloudCrystalTokens.WindowBackdrop)
+            .border(1.5.dp, borderColor, RoundedCornerShape(22.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // 1. Live 360° 8-Sector Scan Compass Ring
+        ScanCompassRing(
+            sectorCoverage = guide.sectorCoverage,
+            activeSectorIndex = guide.activeSectorIndex,
+            progress = animatedProgress,
+            pulseAlpha = pulseAlpha,
+            isReady = guide.isReadyToLock,
+        )
+
+        // 2. Headline + Smooth Progress Bar + Contextual Hint + Semantic Badges
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = guide.headlineZh,
+                color = CloudCrystalTokens.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+
+            // Smooth animated progress track
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color(0xFF1E293B)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animatedProgress.coerceIn(0.04f, 1f))
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(
+                            if (guide.isReadyToLock) CloudCrystalTokens.AccentEmerald
+                            else CloudCrystalTokens.AccentCyan,
+                        ),
+                )
+            }
+
+            Text(
+                text = guide.hintZh,
+                color = CloudCrystalTokens.TextSecondary,
+                fontSize = 11.sp,
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ScanMilestoneChip("墙面", hasWall)
+                ScanMilestoneChip("地面", hasFloor)
+                ScanMilestoneChip("天花板", hasCeiling)
+                ScanMilestoneChip("空间物品", hasFurniture)
+            }
+        }
+
+        // 3. Action Column: Ready CTA + Optional Fallback
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val ctaBg = if (guide.isReadyToLock) {
+                CloudCrystalTokens.AccentEmerald.copy(alpha = 0.84f + 0.16f * pulseAlpha)
+            } else {
+                CloudCrystalTokens.UnselectedPillFill
+            }
+            val ctaTextColor = if (guide.isReadyToLock) {
+                CloudCrystalTokens.TextOnAccent
+            } else {
+                CloudCrystalTokens.TextPrimary
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ctaBg)
+                    .border(
+                        width = if (guide.isReadyToLock) 1.5.dp else 1.dp,
+                        color = if (guide.isReadyToLock) Color.White else CloudCrystalTokens.CardBorder,
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .clickable(onClick = onLockSpace)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (guide.isReadyToLock) "进入白界创作" else "直接锁定",
+                    color = ctaTextColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+
+            if (guide.showFallbackHint) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CloudCrystalTokens.DarkPillFill)
+                        .border(1.dp, CloudCrystalTokens.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onSwitchMockRoom)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "演练房间",
+                        color = CloudCrystalTokens.AccentCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScanCompassRing(
+    sectorCoverage: List<Boolean>,
+    activeSectorIndex: Int,
+    progress: Float,
+    pulseAlpha: Float,
+    isReady: Boolean,
+) {
+    Box(
+        modifier = Modifier.size(56.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 5.5.dp.toPx()
+            val inset = strokePx / 2f + 2f
+            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+            val topLeft = Offset(inset, inset)
+            val sweepDeg = 35f
+
+            for (i in 0 until 8) {
+                // Sector 0 = Front (-90 deg in Canvas coordinates), clockwise 45 deg per sector
+                val startAngle = -90f + i * 45f - sweepDeg / 2f
+                val covered = sectorCoverage.getOrElse(i) { false }
+                val isCurrentGaze = i == activeSectorIndex
+                val segColor = when {
+                    isCurrentGaze && covered -> Color(0xFFFFFFFF)
+                    isCurrentGaze -> CloudCrystalTokens.AccentGold.copy(alpha = 0.55f + 0.45f * pulseAlpha)
+                    covered && isReady -> CloudCrystalTokens.AccentEmerald
+                    covered -> CloudCrystalTokens.AccentCyan
+                    else -> Color(0xFF334155).copy(alpha = 0.55f + 0.25f * pulseAlpha)
+                }
+                drawArc(
+                    color = segColor,
+                    startAngle = startAngle,
+                    sweepAngle = sweepDeg,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                )
+            }
+        }
+        Text(
+            text = "${(progress * 100f).toInt()}%",
+            color = if (isReady) CloudCrystalTokens.AccentEmerald else CloudCrystalTokens.TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.ExtraBold,
+        )
+    }
+}
+
+@Composable
+private fun ScanMilestoneChip(label: String, discovered: Boolean) {
+    val bg = if (discovered) CloudCrystalTokens.AccentEmerald.copy(alpha = 0.22f) else Color(0x661E293B)
+    val border = if (discovered) CloudCrystalTokens.AccentEmerald else CloudCrystalTokens.CardBorder
+    val fg = if (discovered) CloudCrystalTokens.AccentEmerald else CloudCrystalTokens.TextSecondary
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(8.dp))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = if (discovered) "$label ✓" else label,
+            color = fg,
+            fontSize = 10.sp,
+            fontWeight = if (discovered) FontWeight.Bold else FontWeight.Medium,
+        )
+    }
+}

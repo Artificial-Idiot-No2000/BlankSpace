@@ -19,6 +19,8 @@ import com.blankcanvas.spatial.core.mesh.MeshSourceMode
 import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
 import com.blankcanvas.spatial.core.mesh.PaintColor
 import com.blankcanvas.spatial.core.mesh.RealMeshSource
+import com.blankcanvas.spatial.core.mesh.ScanGuideState
+import com.blankcanvas.spatial.core.mesh.ScanGuideTracker
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.SpatialMeshEvent
 import com.blankcanvas.spatial.core.mesh.SpatialMeshSource
@@ -54,6 +56,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -140,6 +143,15 @@ object BlankCanvasCoordinator {
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    private val scanGuideTracker = ScanGuideTracker()
+    private val _scanGuideState = MutableStateFlow(ScanGuideState())
+    val scanGuideState: StateFlow<ScanGuideState> = _scanGuideState.asStateFlow()
+
+    private val _welcomeToastText = MutableStateFlow<String?>(null)
+    val welcomeToastText: StateFlow<String?> = _welcomeToastText.asStateFlow()
+    private var welcomeToastJob: Job? = null
+    private var lastScanGuideRefreshMs: Long = 0L
+
     private val _statusBanner = MutableStateFlow("正在初始化白界空间...")
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
 
@@ -183,6 +195,9 @@ object BlankCanvasCoordinator {
 
     @Volatile
     var latestEyeOrigin: Vec3f = Vec3f(0f, 1.55f, 0f)
+
+    @Volatile
+    var latestEyeForward: Vec3f = Vec3f(0f, 0f, -1f)
 
     @Volatile
     var hasSpatialDataPermission: Boolean = false
@@ -235,6 +250,16 @@ object BlankCanvasCoordinator {
             else -> mode
         }
 
+        val isRealScan = effectiveMode == MeshSourceMode.REAL_DEVICE
+        scanGuideTracker.reset()
+        _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = true)
+        renderer.setScanningPreviewActive(isRealScan)
+        paintGun.setVisible(!isRealScan)
+        if (isRealScan) {
+            // Keep center FOV completely unobstructed while user looks around to scan the room
+            _windowCommands.tryEmit(SpatialWindowCommand.CloseToolboxWindow)
+        }
+
         val source: SpatialMeshSource = when (effectiveMode) {
             MeshSourceMode.REAL_DEVICE -> RealMeshSource()
             MeshSourceMode.CUSTOM_GALLERY -> MockRoomMeshSource(
@@ -261,9 +286,14 @@ object BlankCanvasCoordinator {
                             else -> return@collect
                         }
                         val chunk = paintEngine.upsertChunk(meshData)
+                        scanGuideTracker.recordScannedChunk(meshData, latestEyeOrigin)
                         // Defer expensive StaticMesh collision building while real SLAM scanning is active
                         val buildCollisionNow = effectiveMode != MeshSourceMode.REAL_DEVICE || _isSpaceLocked.value
                         renderer.upsertChunk(chunk, enableCollision = buildCollisionNow)
+                        _scanGuideState.value = scanGuideTracker.buildState(
+                            paintEngine.areaStats.value,
+                            isScanning = _isScanning.value,
+                        )
                     }
                     is SpatialMeshEvent.ChunkRemoved -> {
                         paintEngine.removeChunk(event.chunkId)
@@ -280,20 +310,32 @@ object BlankCanvasCoordinator {
                 _isScanning.value = scanning
                 if (!scanning && effectiveMode != MeshSourceMode.REAL_DEVICE && paintEngine.areaStats.value.chunkCount > 0) {
                     _isSpaceLocked.value = true
+                    scanGuideTracker.markLocked()
+                    renderer.setScanningPreviewActive(false)
+                    paintGun.setVisible(true)
+                    scanWaveFx.triggerLockCompleteWave(latestEyeOrigin)
+                    _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = false)
                 }
             }
         }
 
-        scanWaveFx.triggerPulse(latestAimOrigin)
+        scanWaveFx.triggerPulse(latestEyeOrigin)
         source.start()
     }
 
-    /** Freezes scanned room meshes and builds all deferred StaticMesh colliders once. */
+    /** Freezes scanned room meshes, dissolves to full white world, reveals Paint Gun, and attaches colliders. */
     fun lockCurrentSpace() {
         val source = activeMeshSource ?: return
         source.lockSpace()
         _isSpaceLocked.value = true
+        scanGuideTracker.markLocked()
         renderer.attachMissingCollisions()
+        renderer.setScanningPreviewActive(false)
+        paintGun.setVisible(true)
+        scanWaveFx.triggerLockCompleteWave(latestEyeOrigin)
+        soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, latestEyeOrigin + latestEyeForward * 1.2f, 0.85f)
+        _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = false)
+        showWelcomeToast("白界空间已锁定 · 直接扣扳机 / 捏合 / 拖曳即可自由创作，随时点「打开菜单」调画笔与颜色")
     }
 
     /** Resumes scanning to fill in missed corners while preserving existing white models & paint. */
@@ -304,8 +346,22 @@ object BlankCanvasCoordinator {
             return
         }
         _isSpaceLocked.value = false
-        scanWaveFx.triggerPulse(latestAimOrigin)
+        scanGuideTracker.markResumed()
+        renderer.setScanningPreviewActive(true)
+        paintGun.setVisible(false)
+        _windowCommands.tryEmit(SpatialWindowCommand.CloseToolboxWindow)
+        scanWaveFx.triggerPulse(latestEyeOrigin)
         source.resumeScan()
+        _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = true)
+    }
+
+    private fun showWelcomeToast(message: String, durationMs: Long = 4500L) {
+        welcomeToastJob?.cancel()
+        _welcomeToastText.value = message
+        welcomeToastJob = mainScope.launch {
+            delay(durationMs)
+            _welcomeToastText.value = null
+        }
     }
 
     /** Clears everything and starts a brand-new full room scan. */
@@ -784,7 +840,7 @@ object BlankCanvasCoordinator {
         source: GunHoldSource,
         isTriggerHeld: Boolean,
     ) {
-        paintGun.updatePose(position, rotation, source)
+        paintGun.updatePose(position, rotation, source, eyeOrigin = latestEyeOrigin)
         latestAimOrigin = paintGun.muzzleOrigin
         latestAimDirection = paintGun.aimDirection
         if (_gunHoldSource.value != source) {
@@ -808,7 +864,18 @@ object BlankCanvasCoordinator {
         val dt = deltaTime.coerceIn(0.001f, 0.08f)
 
         splashFx.update(dt)
-        scanWaveFx.update(dt, _isScanning.value)
+        scanWaveFx.update(dt, _isScanning.value, latestEyeOrigin)
+        renderer.updateVisualTransitions(dt)
+
+        if (_isScanning.value && !_isSpaceLocked.value) {
+            val nowMs = java.lang.System.currentTimeMillis()
+            if (nowMs - lastScanGuideRefreshMs >= 140L) {
+                lastScanGuideRefreshMs = nowMs
+                val stats = paintEngine.areaStats.value
+                scanGuideTracker.updateUserGaze(latestEyeForward, hasChunks = stats.chunkCount > 0)
+                _scanGuideState.value = scanGuideTracker.buildState(stats, isScanning = true, nowMs = nowMs)
+            }
+        }
 
         // Update handheld Paint Gun recoil, aiming laser beam, and 3D surface reticle
         val muzzle = paintGun.muzzleOrigin

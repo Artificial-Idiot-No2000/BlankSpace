@@ -64,6 +64,8 @@ class PaintGunController {
 
     private val ownedMeshes = ArrayList<MeshResource>()
     private var initialized = false
+    private var targetVisible = true
+    private var visibilityScale = 1f
 
     @Volatile
     var holdSource: GunHoldSource = GunHoldSource.HMD_ASSIST
@@ -255,26 +257,54 @@ class PaintGunController {
         recoilAmount = 1.0f
     }
 
+    /** Smoothly tucks the 3D paint gun away during room scanning and reveals it when locked. */
+    fun setVisible(visible: Boolean) {
+        targetVisible = visible
+    }
+
     /**
      * Updates the gun's world pose from controller tracking, hand tracking, or HMD right-hand assist.
+     * Applies anti-face-clip ergonomics when an emulator virtual controller reports a pose too close
+     * to the HMD camera so the rear of the gun never blocks the user's view.
      */
     fun updatePose(
         position: Vec3f,
         rotation: Quat,
         source: GunHoldSource,
+        eyeOrigin: Vec3f? = null,
     ) {
         holdSource = source
-        gunPosition = position
+        val fwdVec = rotation.rotateVector(Vector3(0f, 0f, -1f))
+        val aim = Vec3f(fwdVec.x, fwdVec.y, fwdVec.z).normalized()
+
+        var visualPos = position
+        if (eyeOrigin != null &&
+            (source == GunHoldSource.CONTROLLER_RIGHT || source == GunHoldSource.CONTROLLER_LEFT)
+        ) {
+            val eyeDist = (position - eyeOrigin).length()
+            if (eyeDist < 0.34f) {
+                // Virtual emulator controller is hovering near the camera lens -> shift down & forward cleanly
+                val rightVec = rotation.rotateVector(Vector3(1f, 0f, 0f))
+                val upVec = rotation.rotateVector(Vector3(0f, 1f, 0f))
+                val sideSign = if (source == GunHoldSource.CONTROLLER_LEFT) -1f else 1f
+                visualPos = Vec3f(
+                    eyeOrigin.x + rightVec.x * (0.22f * sideSign) - upVec.x * 0.20f + aim.x * 0.38f,
+                    eyeOrigin.y + rightVec.y * (0.22f * sideSign) - upVec.y * 0.20f + aim.y * 0.38f,
+                    eyeOrigin.z + rightVec.z * (0.22f * sideSign) - upVec.z * 0.20f + aim.z * 0.38f,
+                )
+            }
+        }
+
+        gunPosition = visualPos
         gunRotation = rotation
 
         val muzzleLocal = rotation.rotateVector(Vector3(0f, 0.012f, -0.215f))
         muzzleOrigin = Vec3f(
-            position.x + muzzleLocal.x,
-            position.y + muzzleLocal.y,
-            position.z + muzzleLocal.z,
+            visualPos.x + muzzleLocal.x,
+            visualPos.y + muzzleLocal.y,
+            visualPos.z + muzzleLocal.z,
         )
-        val fwd = rotation.rotateVector(Vector3(0f, 0f, -1f))
-        aimDirection = Vec3f(fwd.x, fwd.y, fwd.z).normalized()
+        aimDirection = aim
     }
 
     /**
@@ -289,10 +319,19 @@ class PaintGunController {
         if (!initialized) return
         val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
         recoilAmount = max(0f, recoilAmount - dt * 7.5f)
+        val desiredScale = if (targetVisible) 1f else 0.001f
+        visibilityScale += (desiredScale - visibilityScale) * (dt * 11f).coerceAtMost(1f)
+        val hideGun = !targetVisible && visibilityScale < 0.02f
 
         gunRoot.components[TransformComponent::class.java]?.apply {
-            position = Vector3(gunPosition.x, gunPosition.y, gunPosition.z)
-            setQuaternion(gunRotation)
+            if (hideGun) {
+                position = Vector3(0f, -10f, 0f)
+                setScaleVector(Vector3(0.001f, 0.001f, 0.001f))
+            } else {
+                position = Vector3(gunPosition.x, gunPosition.y, gunPosition.z)
+                setQuaternion(gunRotation)
+                setScaleVector(Vector3(visibilityScale, visibilityScale, visibilityScale))
+            }
         }
 
         // Subtle kickback + upward muzzle kick when spraying
@@ -315,7 +354,7 @@ class PaintGunController {
         }
 
         val reticleT = reticleRoot.components[TransformComponent::class.java]
-        if (hitPoint != null && reticleT != null) {
+        if (!hideGun && hitPoint != null && reticleT != null) {
             val rawNorm = (hitNormal ?: (aimDirection * -1f)).normalized()
             val normal = if (rawNorm.dot(muzzleOrigin - hitPoint) < 0f) rawNorm * -1f else rawNorm
             val offsetPos = hitPoint + normal * 0.008f

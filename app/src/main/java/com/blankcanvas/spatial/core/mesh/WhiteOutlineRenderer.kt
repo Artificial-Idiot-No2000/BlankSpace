@@ -75,6 +75,9 @@ class WhiteOutlineRenderer {
     private var sharedOutlineMaterial: UnlitMaterial? = null
     private var sharedSilhouetteMaterial: UnlitMaterial? = null
     private var currentOpacityMode: CanvasOpacityMode = CanvasOpacityMode.IMMERSIVE
+    private var scanningPreviewActive: Boolean = false
+    private var currentRenderedAlpha: Float = 1.0f
+    private var targetRenderedAlpha: Float = 1.0f
 
     /**
      * Switches white-model fill opacity in O(1) across all chunks so users can blend the
@@ -83,20 +86,61 @@ class WhiteOutlineRenderer {
      */
     fun setCanvasOpacityMode(mode: CanvasOpacityMode) {
         currentOpacityMode = mode
-        val mat = getOrCreateFillMaterial()
-        applyOpacityToMaterial(mat, mode)
+        updateTargetAlpha()
     }
 
-    private fun applyOpacityToMaterial(mat: UnlitMaterial, mode: CanvasOpacityMode) {
-        if (mode.alpha >= 0.99f) {
+    /**
+     * Enables soft semi-transparent sketch preview (~72% white fill) while scanning so the user
+     * sees real furniture safely while dark architectural outlines wrap around the room;
+     * smoothly dissolves to full white world when scanning locks!
+     */
+    fun setScanningPreviewActive(active: Boolean) {
+        if (scanningPreviewActive == active) return
+        scanningPreviewActive = active
+        updateTargetAlpha()
+    }
+
+    /** Advances smooth opacity dissolve transitions every frame (~0.6s ease). */
+    fun updateVisualTransitions(deltaTimeSec: Float) {
+        val mat = sharedFillMaterial ?: return
+        val diff = targetRenderedAlpha - currentRenderedAlpha
+        if (kotlin.math.abs(diff) < 0.003f) {
+            if (currentRenderedAlpha != targetRenderedAlpha) {
+                currentRenderedAlpha = targetRenderedAlpha
+                applyAlphaToMaterial(mat, currentRenderedAlpha)
+            }
+            return
+        }
+        val step = (deltaTimeSec.coerceIn(0.001f, 0.05f) * 3.8f).coerceAtMost(1f)
+        currentRenderedAlpha += diff * step
+        applyAlphaToMaterial(mat, currentRenderedAlpha)
+    }
+
+    private fun updateTargetAlpha() {
+        targetRenderedAlpha = if (scanningPreviewActive) {
+            kotlin.math.min(currentOpacityMode.alpha, SCAN_PREVIEW_ALPHA)
+        } else {
+            currentOpacityMode.alpha
+        }
+        sharedFillMaterial?.let { mat ->
+            if (kotlin.math.abs(targetRenderedAlpha - currentRenderedAlpha) < 0.005f) {
+                currentRenderedAlpha = targetRenderedAlpha
+                applyAlphaToMaterial(mat, currentRenderedAlpha)
+            }
+        }
+    }
+
+    private fun applyAlphaToMaterial(mat: UnlitMaterial, alpha: Float) {
+        val a = alpha.coerceIn(0.25f, 1.0f)
+        if (a >= 0.992f) {
             mat.setBlendingMode(BlendingMode.OPAQUE)
             mat.setOpacity(1.0f)
             mat.setBaseColor(Color4.WHITE)
             mat.setDepthWrite(true)
         } else {
             mat.setBlendingMode(BlendingMode.TRANSPARENT)
-            mat.setOpacity(mode.alpha)
-            mat.setBaseColor(Color4(1f, 1f, 1f, mode.alpha))
+            mat.setOpacity(a)
+            mat.setBaseColor(Color4(1f, 1f, 1f, a))
             mat.setDepthWrite(true)
         }
     }
@@ -109,7 +153,7 @@ class WhiteOutlineRenderer {
             setPolygonFillMode(PolygonFillMode.FILL)
             setCullingMode(MaterialCullingMode.NONE)
             setApplyToneMapping(false)
-            applyOpacityToMaterial(this, currentOpacityMode)
+            applyAlphaToMaterial(this, currentRenderedAlpha)
             toGlobal()
         }.also { sharedFillMaterial = it }
     }
@@ -581,6 +625,7 @@ class WhiteOutlineRenderer {
 
     companion object {
         private const val TAG = "WhiteOutlineRenderer"
+        private const val SCAN_PREVIEW_ALPHA = 0.72f
         private const val GEOMETRY_STREAM_SLOT = 0
         private const val COLOR_STREAM_SLOT = 1
         private const val NORMAL_OUTLINE_OFFSET = 0.0024f

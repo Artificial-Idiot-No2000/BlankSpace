@@ -9,6 +9,8 @@ import com.blankcanvas.spatial.core.battle.BattleWinner
 import com.blankcanvas.spatial.core.mesh.CustomRoomLoader
 import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
 import com.blankcanvas.spatial.core.mesh.PaintColor
+import com.blankcanvas.spatial.core.mesh.ScanGuideTracker
+import com.blankcanvas.spatial.core.mesh.ScanPhase
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.SemanticHudGroup
 import com.blankcanvas.spatial.core.mesh.SubdividedMeshBuilder
@@ -419,5 +421,45 @@ class BlankCanvasCoreTest {
             val vx = buf.positions[v * 3]
             assertTrue("Stroke penetrated behind concave corner wall x=0.0! Got vx=$vx", vx >= -0.005f)
         }
+    }
+
+    @Test
+    fun scanGuideTrackerComputes360SectorsFallbackAndReadiness() {
+        val tracker = ScanGuideTracker()
+        tracker.reset(nowMs = 1_000L)
+
+        // Sector mapping: Front (-Z) = 0, Right (+X) = 2, Back (+Z) = 4, Left (-X) = 6
+        assertEquals(0, ScanGuideTracker.directionToSector(0f, -1f))
+        assertEquals(2, ScanGuideTracker.directionToSector(1f, 0f))
+        assertEquals(4, ScanGuideTracker.directionToSector(0f, 1f))
+        assertEquals(6, ScanGuideTracker.directionToSector(-1f, 0f))
+
+        val engine = VertexPaintEngine(Random(5))
+        // Before any chunks arrive: INITIALIZING, and after 8s shows fallback hint
+        val early = tracker.buildState(engine.areaStats.value, isScanning = true, nowMs = 2_000L)
+        assertEquals(ScanPhase.INITIALIZING, early.phase)
+        assertFalse(early.showFallbackHint)
+
+        val delayed = tracker.buildState(engine.areaStats.value, isScanning = true, nowMs = 9_500L)
+        assertTrue(delayed.showFallbackHint)
+
+        // Feed full mock room chunks -> covers all 8 sectors and triggers READY_TO_LOCK
+        val chunks = MockRoomMeshSource.buildDefaultStudioRoom()
+        val eye = Vec3f(0f, 1.5f, 0f)
+        chunks.forEach {
+            engine.upsertChunk(it)
+            tracker.recordScannedChunk(it, eye)
+        }
+        val ready = tracker.buildState(engine.areaStats.value, isScanning = true, nowMs = 4_000L)
+        assertEquals(ScanPhase.READY_TO_LOCK, ready.phase)
+        assertTrue(ready.isReadyToLock)
+        assertTrue(ready.coveredSectorCount >= 6)
+        assertTrue(ready.progress >= 0.75f)
+
+        // Locking transitions cleanly to LOCKED
+        tracker.markLocked()
+        val locked = tracker.buildState(engine.areaStats.value, isScanning = false, nowMs = 5_000L)
+        assertEquals(ScanPhase.LOCKED, locked.phase)
+        assertEquals(1f, locked.progress, 1e-4f)
     }
 }
