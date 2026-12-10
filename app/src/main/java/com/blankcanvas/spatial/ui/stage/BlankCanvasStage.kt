@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +51,7 @@ import com.blankcanvas.spatial.ui.theme.TerritoryTugBar
 import com.pico.spatial.core.container.SpatialViewContent
 import com.pico.spatial.core.ecs.AnchorComponent
 import com.pico.spatial.core.ecs.AnchorEntity
+import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.ViewCoordinateSpace
 import com.pico.spatial.core.ecs.anchor.AnchorTarget
@@ -100,6 +102,7 @@ fun BlankCanvasStage() {
     val gunHoldSource by BlankCanvasCoordinator.gunHoldSource.collectAsState()
     val isScanning by BlankCanvasCoordinator.isScanning.collectAsState()
     val isSpaceLocked by BlankCanvasCoordinator.isSpaceLocked.collectAsState()
+    val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
 
     var toolboxOpen by remember { mutableStateOf(true) }
     var spatialViewContent by remember { mutableStateOf<SpatialViewContent?>(null) }
@@ -117,6 +120,15 @@ fun BlankCanvasStage() {
             }
         }
     }
+    // Maps OpenXR World Space (fromEntity = null: MeshAnchor, HMD, Hand, Controller)
+    // 1:1 into SpatialView's 3D Stage space via Entity.convertPositionFrom / convertRotationFrom.
+    val worldRootEntity = remember {
+        Entity().apply {
+            setName("BlankCanvasOpenXRWorldRoot")
+            components.set(TransformComponent())
+        }
+    }
+    val loggedAlignmentOnce = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
 
     // Open Toolbox + HUD multi-window workspace & manage lifecycle
     DisposableEffect(lifecycleOwner) {
@@ -226,11 +238,35 @@ fun BlankCanvasStage() {
         }
     }
 
-    // Continuously track Controller -> Hand -> HMD right-hand assist (~60Hz) to drive
-    // the 3D handheld Paint Gun, integrated holographic sight, and trigger/pinch spraying.
+    // Continuously align worldRootEntity to OpenXR World Space (from = null) and track
+    // Controller -> Hand -> HMD right-hand assist (~60Hz) for the 3D handheld Paint Gun.
     LaunchedEffect(hmdProvider, controllerProvider, handProvider) {
         while (isActive) {
             runCatching {
+                spatialViewContent?.let { content ->
+                    val stageOrigin = content.localSpatialCoordinateSpace.origin
+                    val worldOriginPos = stageOrigin.convertPositionFrom(Vector3(0f, 0f, 0f), null)
+                    val worldOriginRot = stageOrigin.convertRotationFrom(Quat.identity(), null)
+                    worldRootEntity.components[TransformComponent::class.java]?.apply {
+                        position = worldOriginPos
+                        setQuaternion(worldOriginRot)
+                        setScaleVector(Vector3(1f, 1f, 1f))
+                    }
+                    if (!loggedAlignmentOnce.get() &&
+                        (kotlin.math.abs(worldOriginPos.x) > 1e-4f ||
+                            kotlin.math.abs(worldOriginPos.y) > 1e-4f ||
+                            kotlin.math.abs(worldOriginPos.z) > 1e-4f ||
+                            kotlin.math.abs(worldOriginRot.w - 1f) > 1e-4f)
+                    ) {
+                        loggedAlignmentOnce.set(true)
+                        Log.i(TAG, "Aligned OpenXR worldRoot: pos=$worldOriginPos rot=$worldOriginRot")
+                    }
+                }
+
+                hmdProvider.latestData?.hmdPose?.position?.let { eye ->
+                    BlankCanvasCoordinator.latestEyeOrigin = Vec3f(eye.x, eye.y, eye.z)
+                }
+
                 val ctrlData = controllerProvider.latestData
                 val ctrlAction = latestControllerAction.get()
                 val rightCtrl = ctrlData?.right
@@ -330,6 +366,7 @@ fun BlankCanvasStage() {
 
     SpatialView(
         modifier = Modifier
+            .fillMaxSize()
             // Continuous press-and-drag spray painting via controller/hand/mouse ray
             .pointerInput(context) {
                 detectSpatialPointerEvent(
@@ -337,18 +374,22 @@ fun BlankCanvasStage() {
                     targetedToEntity = TargetEntity.any(),
                 ) { pointers ->
                     var consumed = false
+                    var anyPressed = false
                     for (pointer in pointers) {
                         if (!pointer.pressed) continue
+                        anyPressed = true
                         val content = spatialViewContent
                         val hitWorld = if (content != null) {
                             runCatching {
                                 val p3 = pointer.position3D
-                                val converted = content.convertPosition(
+                                val stageOrigin = content.localSpatialCoordinateSpace.origin
+                                val inStage = content.convertPosition(
                                     Vector3(p3.x, p3.y, p3.z),
                                     ViewCoordinateSpace.Global,
                                     content.localSpatialCoordinateSpace,
                                 )
-                                Vec3f(converted.x, converted.y, converted.z)
+                                val inOpenXRWorld = worldRootEntity.convertPositionFrom(inStage, stageOrigin)
+                                Vec3f(inOpenXRWorld.x, inOpenXRWorld.y, inOpenXRWorld.z)
                             }.getOrNull()
                         } else {
                             null
@@ -361,10 +402,12 @@ fun BlankCanvasStage() {
                             )
                             consumed = true
                         } else {
-                            // Fallback to exact HMD/aim raycast if coordinate space conversion is unavailable
                             BlankCanvasCoordinator.sprayAlongRay()
                             consumed = true
                         }
+                    }
+                    if (!anyPressed) {
+                        BlankCanvasCoordinator.breakFineStrokeChain()
                     }
                     consumed
                 }
@@ -379,12 +422,14 @@ fun BlankCanvasStage() {
                     val hitWorld = if (content != null) {
                         runCatching {
                             val p3 = tap.position
-                            val converted = content.convertPosition(
+                            val stageOrigin = content.localSpatialCoordinateSpace.origin
+                            val inStage = content.convertPosition(
                                 Vector3(p3.x, p3.y, p3.z),
                                 ViewCoordinateSpace.Global,
                                 content.localSpatialCoordinateSpace,
                             )
-                            Vec3f(converted.x, converted.y, converted.z)
+                            val inOpenXRWorld = worldRootEntity.convertPositionFrom(inStage, stageOrigin)
+                            Vec3f(inOpenXRWorld.x, inOpenXRWorld.y, inOpenXRWorld.z)
                         }.getOrNull()
                     } else {
                         null
@@ -398,17 +443,31 @@ fun BlankCanvasStage() {
                     } else {
                         BlankCanvasCoordinator.sprayAlongRay()
                     }
+                    BlankCanvasCoordinator.breakFineStrokeChain()
                 }
             },
         initial = { content, attachments ->
             spatialViewContent = content
             Log.i(TAG, "Mounting BlankCanvas 3D world entities into Full Space Stage")
-            content.addEntity(BlankCanvasCoordinator.renderer.rootEntity)
-            content.addEntity(BlankCanvasCoordinator.aiSpiritSystem.rootEntity)
-            content.addEntity(BlankCanvasCoordinator.splashFx.rootEntity)
-            content.addEntity(BlankCanvasCoordinator.scanWaveFx.rootEntity)
-            content.addEntity(BlankCanvasCoordinator.paintGun.rootEntity)
-            content.addEntity(BlankCanvasCoordinator.soundManager.rootEntity)
+            runCatching {
+                val stageOrigin = content.localSpatialCoordinateSpace.origin
+                val worldOriginPos = stageOrigin.convertPositionFrom(Vector3(0f, 0f, 0f), null)
+                val worldOriginRot = stageOrigin.convertRotationFrom(Quat.identity(), null)
+                worldRootEntity.components[TransformComponent::class.java]?.apply {
+                    position = worldOriginPos
+                    setQuaternion(worldOriginRot)
+                    setScaleVector(Vector3(1f, 1f, 1f))
+                }
+                Log.i(TAG, "Initial OpenXR worldRoot: pos=$worldOriginPos rot=$worldOriginRot")
+            }
+            worldRootEntity.addChild(BlankCanvasCoordinator.renderer.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.surfaceCanvas.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.aiSpiritSystem.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.splashFx.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.scanWaveFx.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.paintGun.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.soundManager.rootEntity)
+            content.addEntity(worldRootEntity)
             content.addEntity(headAnchor)
 
             attachments.entity(ATTACHMENT_RETICLE)?.apply {
@@ -600,6 +659,24 @@ fun BlankCanvasStage() {
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                if (canvasOpacityMode.alpha < 0.99f) CloudCrystalTokens.AccentEmerald
+                                else CloudCrystalTokens.UnselectedPillFill,
+                            )
+                            .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(14.dp))
+                            .clickable { BlankCanvasCoordinator.cycleCanvasOpacityMode() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = canvasOpacityMode.shortLabelZh,
+                            color = if (canvasOpacityMode.alpha < 0.99f) CloudCrystalTokens.TextOnAccent else CloudCrystalTokens.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))

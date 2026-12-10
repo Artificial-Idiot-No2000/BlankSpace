@@ -16,11 +16,13 @@ import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.blankcanvas.spatial.core.paint.BrushRule
 import com.blankcanvas.spatial.core.paint.BrushSize
+import com.blankcanvas.spatial.core.paint.BrushSizeRange
 import com.blankcanvas.spatial.core.paint.BrushType
 import com.blankcanvas.spatial.core.paint.PaintOwner
 import com.blankcanvas.spatial.core.paint.PaintSnapshotCodec
 import com.blankcanvas.spatial.core.paint.PaintableChunk
 import com.blankcanvas.spatial.core.paint.SpatialHashGrid
+import com.blankcanvas.spatial.core.paint.SurfacePaintBuffer
 import com.blankcanvas.spatial.core.paint.VertexPaintEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -245,5 +247,101 @@ class BlankCanvasCoreTest {
         assertEquals(BattleWinner.PLAYER, result!!.winner)
         assertEquals(BattleRank.S, result.rank)
         assertEquals(1, result.spiritBurstsTriggered)
+    }
+
+    @Test
+    fun surfacePaintBufferPrecisionRibbonOrganicSplatCeilingFlipAndEraser() {
+        val buf = SurfacePaintBuffer(maxTriangles = 1024, random = Random(42))
+        val cyan = PaintColor.fromArgb(BlankCanvasPalette.ELECTRIC_CYAN)
+        val eye = Vec3f(0f, 1.5f, 0f)
+
+        // 1. Ceiling stroke with upward raw normal (+Y) must flip downward toward eye (-Y)
+        val ceilingHit1 = Vec3f(0f, 2.8f, -1.0f)
+        val ceilingHit2 = Vec3f(0.08f, 2.8f, -1.0f)
+        val tris1 = buf.addPrecisionStroke(
+            hitPos = ceilingHit1,
+            rawNormal = Vec3f(0f, 1f, 0f),
+            radiusMeters = BrushSize.SMALL.fineStrokeRadiusMeters,
+            color = cyan,
+            owner = PaintOwner.PLAYER,
+            semanticCategory = SemanticCategory.CEILING,
+            viewOrigin = eye,
+            nowMs = 1000L,
+        )
+        assertEquals(10, tris1) // 10-gon cap
+        // First triangle center vertex Y should be slightly BELOW 2.8f (lifted toward eye at y=1.5f)
+        assertTrue("Ceiling paint should offset toward viewer (< 2.8f), got ${buf.positions[1]}", buf.positions[1] < 2.8f)
+
+        // Continuous drag within 180ms should connect a ribbon quad (+2 tris) + 10-gon cap = 12 tris
+        val tris2 = buf.addPrecisionStroke(
+            hitPos = ceilingHit2,
+            rawNormal = Vec3f(0f, 1f, 0f),
+            radiusMeters = BrushSize.SMALL.fineStrokeRadiusMeters,
+            color = cyan,
+            owner = PaintOwner.PLAYER,
+            semanticCategory = SemanticCategory.CEILING,
+            viewOrigin = eye,
+            nowMs = 1050L,
+        )
+        assertEquals(12, tris2)
+        assertTrue(buf.playerFineAreaSqm > 0f)
+
+        // 2. Splatoon organic splat adds 14 main lobes + 3*7 satellite drop triangles = 35 tris
+        val splatTris = buf.addOrganicSplat(
+            hitPos = Vec3f(0f, 1.4f, -2.0f),
+            rawNormal = Vec3f(0f, 0f, 1f),
+            radiusMeters = BrushSize.MEDIUM.fineStrokeRadiusMeters,
+            color = cyan,
+            owner = PaintOwner.PLAYER,
+            semanticCategory = SemanticCategory.WALL,
+            viewOrigin = eye,
+            includeSatelliteDrops = true,
+        )
+        assertEquals(35, splatTris)
+        assertEquals(10 + 12 + 35, buf.activeTriangleCount)
+
+        // 3. Sync fine coverage into VertexPaintEngine and verify stats reflect fine strokes
+        val engine = VertexPaintEngine(Random(7))
+        MockRoomMeshSource.buildDefaultStudioRoom().forEach { engine.upsertChunk(it) }
+        engine.syncFineSurfaceCoverage(buf)
+        assertTrue(engine.areaStats.value.playerAreaSqm > 0f)
+
+        // 4. Erase at ceiling stroke collapses those triangles offscreen & reduces active count
+        val erased = buf.eraseAt(ceilingHit1, 0.15f)
+        assertTrue("Expected ceiling stroke triangles to be erased", erased >= 10)
+        assertTrue(buf.activeTriangleCount < 10 + 12 + 35)
+
+        // 5. Clear resets everything back to zero
+        buf.clearAll()
+        assertEquals(0, buf.activeTriangleCount)
+        assertEquals(0f, buf.playerFineAreaSqm, 1e-5f)
+    }
+
+    @Test
+    fun continuousBrushSliderRangeAndRichPaletteMixerWork() {
+        // 1. Quadratic perceptual slider round-trip across 4mm .. 12cm
+        assertEquals(BrushSizeRange.MIN_RADIUS_METERS, BrushSizeRange.sliderToRadius(0f), 1e-5f)
+        assertEquals(BrushSizeRange.MAX_RADIUS_METERS, BrushSizeRange.sliderToRadius(1f), 1e-5f)
+        assertEquals("4mm", BrushSizeRange.formatLabel(0.004f))
+        assertEquals("2.5cm", BrushSizeRange.formatLabel(0.025f))
+
+        for (t in listOf(0f, 0.2f, 0.5f, 0.8f, 1f)) {
+            val r = BrushSizeRange.sliderToRadius(t)
+            assertEquals(t, BrushSizeRange.radiusToSlider(r), 1e-4f)
+        }
+        // Perceptual curve gives more slider travel to fine strokes (midpoint t=0.5 < linear midpoint)
+        assertTrue(BrushSizeRange.sliderToRadius(0.5f) < 0.040f)
+
+        // 2. 24 curated studio swatches (23 colors + 1 eraser)
+        assertEquals(24, BlankCanvasPalette.swatches.size)
+        assertEquals(1, BlankCanvasPalette.swatches.count { it.isEraser })
+
+        // 3. HSV Hue + Tone mixer produces vivid pure red at hue=0, tone=0.5 and dark/pastel extremes
+        val vividRed = BlankCanvasPalette.customFromHueAndTone(0f, 0.5f)
+        assertEquals(0xFFFF0000.toInt(), vividRed.argb)
+        val darkRed = BlankCanvasPalette.customFromHueAndTone(0f, 0.0f)
+        val pastelRed = BlankCanvasPalette.customFromHueAndTone(0f, 1.0f)
+        assertTrue((darkRed.argb and 0xFF0000) < (vividRed.argb and 0xFF0000))
+        assertTrue((pastelRed.argb and 0xFF) > (vividRed.argb and 0xFF))
     }
 }

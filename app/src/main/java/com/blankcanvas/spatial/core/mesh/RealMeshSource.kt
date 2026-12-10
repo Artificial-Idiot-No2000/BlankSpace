@@ -297,11 +297,17 @@ class RealMeshSource : SpatialMeshSource {
         val positions = FloatArray(vertCount * 3)
         val transform = anchor.transform
         val anchorPos = transform.position
-        val anchorRot = transform.rotation.toQuat()
+        val anchorRot = transform.quaternion
+        val anchorScale = transform.scale
 
         for (i in 0 until vertCount) {
             val local = rawVerts[i]
-            val rotated = anchorRot.rotateVector(local)
+            val scaled = Vector3(
+                local.x * anchorScale.x,
+                local.y * anchorScale.y,
+                local.z * anchorScale.z,
+            )
+            val rotated = anchorRot.rotateVector(scaled)
             val world = Vector3(
                 rotated.x + anchorPos.x,
                 rotated.y + anchorPos.y,
@@ -313,12 +319,10 @@ class RealMeshSource : SpatialMeshSource {
             positions[base + 2] = world.z
         }
 
-        val indices = IntArray(rawIndices.size) { rawIndices[it] }
-        val normals = computeSmoothNormals(positions, indices)
-
+        val rawIndicesArr = IntArray(rawIndices.size) { rawIndices[it] }
         val rawSemantics = anchor.semantics
         val categoryCounts = IntArray(SemanticCategory.entries.size)
-        val vertexSemantics = Array(vertCount) { idx ->
+        val rawVertexSemantics = Array(vertCount) { idx ->
             val label = if (idx < rawSemantics.size) rawSemantics[idx] else null
             val cat = SemanticCategory.fromPicoSemanticLabel(label)
             categoryCounts[cat.ordinal]++
@@ -334,15 +338,19 @@ class RealMeshSource : SpatialMeshSource {
             }
         }
 
-        val contourEdges = extractFeatureContourEdges(positions, indices, vertexSemantics)
+        // Extract clean architectural contour edges directly from the raw scanned mesh.
+        // Heavy triangle subdivision is no longer needed because SurfacePaintCanvas renders
+        // fine 1.8cm–10.5cm strokes independently of underlying triangle size!
+        val normals = computeSmoothNormals(positions, rawIndicesArr)
+        val contourEdges = extractFeatureContourEdges(positions, rawIndicesArr, rawVertexSemantics)
 
         return SpatialMeshChunkData(
             id = chunkId,
             displayName = "${primaryCategory.displayNameZh} (${anchor.anchorUUID.toString().take(6)})",
             positions = positions,
             normals = normals,
-            indices = indices,
-            vertexSemantics = vertexSemantics,
+            indices = rawIndicesArr,
+            vertexSemantics = rawVertexSemantics,
             primaryCategory = primaryCategory,
             contourEdges = contourEdges,
         )
@@ -352,10 +360,11 @@ class RealMeshSource : SpatialMeshSource {
         private const val TAG = "RealMeshSource"
         // Throttle per-chunk SLAM UPDATED events to <= 2 Hz to prevent main-thread stutter
         private const val UPDATE_THROTTLE_MS = 500L
-        // cos(34 degrees) ~= 0.8290: filters real depth-sensor wall noise while keeping crisp corners
-        private const val CREASE_COS_THRESHOLD = 0.8290f
-        // Ignore micro-fragment noise edges shorter than 3cm on real SLAM meshes
-        private const val MIN_CONTOUR_EDGE_LEN_SQ = 0.03f * 0.03f
+        // cos(42 degrees) ~= 0.7431: keeps crisp 90°/60° architectural corners while preventing
+        // wavy cloth/curtains from turning into cluttered black scribble.
+        private const val CREASE_COS_THRESHOLD = 0.7431f
+        // Ignore micro-fragment noise edges shorter than 3.5cm on real SLAM meshes
+        private const val MIN_CONTOUR_EDGE_LEN_SQ = 0.035f * 0.035f
 
         /**
          * Extracts clean architectural contour edges from an arbitrary scanned triangle mesh:

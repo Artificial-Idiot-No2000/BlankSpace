@@ -32,7 +32,7 @@ class SpatialScanWaveEffect {
 
     fun initialize() {
         if (initialized) return
-        val mesh = MeshResource.createTorus(1.0f, 0.012f).also { ringMesh = it }
+        val mesh = MeshResource.createTorus(1.0f, 0.96f).also { ringMesh = it }
         val mat1 = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
             setBaseColor(Color4(0.0f, 0.85f, 1.0f, 0.85f))
             setApplyToneMapping(false)

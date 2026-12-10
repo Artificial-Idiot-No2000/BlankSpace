@@ -28,6 +28,16 @@ import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Vector3
 import java.nio.ByteOrder
 
+enum class CanvasOpacityMode(
+    val shortLabelZh: String,
+    val labelZh: String,
+    val alpha: Float,
+) {
+    IMMERSIVE("沉浸100%", "沉浸白界 (100%)", 1.0f),
+    LIGHT_PASSTHROUGH("轻透视80%", "轻透视 (80%)", 0.80f),
+    SAFETY_PASSTHROUGH("安全55%", "安全透视 (55%)", 0.55f),
+}
+
 /**
  * Dual-layer "Bleached White World + Crisp Dark Geometric Outline" renderer for PICO OS 6.
  *
@@ -53,7 +63,9 @@ class WhiteOutlineRenderer {
         val outlineMesh: MeshResource,
         val silhouetteEntity: ModelEntity?,
         val silhouetteMesh: MeshResource?,
+        var collisionMesh: MeshResource?,
         var hasCollision: Boolean,
+        val chunkRef: PaintableChunk,
     )
 
     private val renderedChunks = LinkedHashMap<String, RenderedChunk>()
@@ -62,6 +74,32 @@ class WhiteOutlineRenderer {
     private var sharedFillMaterial: UnlitMaterial? = null
     private var sharedOutlineMaterial: UnlitMaterial? = null
     private var sharedSilhouetteMaterial: UnlitMaterial? = null
+    private var currentOpacityMode: CanvasOpacityMode = CanvasOpacityMode.IMMERSIVE
+
+    /**
+     * Switches white-model fill opacity in O(1) across all chunks so users can blend the
+     * white-outline world with live real-world passthrough (Route A safety mode) while keeping
+     * dark architectural outlines and curved-surface silhouettes razor sharp.
+     */
+    fun setCanvasOpacityMode(mode: CanvasOpacityMode) {
+        currentOpacityMode = mode
+        val mat = getOrCreateFillMaterial()
+        applyOpacityToMaterial(mat, mode)
+    }
+
+    private fun applyOpacityToMaterial(mat: UnlitMaterial, mode: CanvasOpacityMode) {
+        if (mode.alpha >= 0.99f) {
+            mat.setBlendingMode(BlendingMode.OPAQUE)
+            mat.setOpacity(1.0f)
+            mat.setBaseColor(Color4.WHITE)
+            mat.setDepthWrite(true)
+        } else {
+            mat.setBlendingMode(BlendingMode.TRANSPARENT)
+            mat.setOpacity(mode.alpha)
+            mat.setBaseColor(Color4(1f, 1f, 1f, mode.alpha))
+            mat.setDepthWrite(true)
+        }
+    }
 
     private fun getOrCreateFillMaterial(): UnlitMaterial {
         val existing = sharedFillMaterial
@@ -71,6 +109,7 @@ class WhiteOutlineRenderer {
             setPolygonFillMode(PolygonFillMode.FILL)
             setCullingMode(MaterialCullingMode.NONE)
             setApplyToneMapping(false)
+            applyOpacityToMaterial(this, currentOpacityMode)
             toGlobal()
         }.also { sharedFillMaterial = it }
     }
@@ -127,11 +166,12 @@ class WhiteOutlineRenderer {
 
             val container = Entity().apply { setName("Chunk_${chunk.id}") }
 
+            val collisionMesh = if (enableCollision) buildDoubleSidedCollisionMesh(chunk) else null
             val fillEntity = ModelEntity(fillMesh, fillMat).apply {
                 setName("Fill_${chunk.id}")
                 components.set(InteractableComponent())
-                if (enableCollision) {
-                    components.set(buildCanvasCollisionComponent(fillMesh))
+                if (collisionMesh != null) {
+                    components.set(buildCanvasCollisionComponent(collisionMesh))
                 }
             }
 
@@ -167,7 +207,9 @@ class WhiteOutlineRenderer {
                 outlineMesh = outlineMesh,
                 silhouetteEntity = silhouetteEntity,
                 silhouetteMesh = silhouetteMesh,
-                hasCollision = enableCollision,
+                collisionMesh = collisionMesh,
+                hasCollision = collisionMesh != null,
+                chunkRef = chunk,
             )
             entityIdToChunkId[fillEntity.id] = chunk.id
             entityIdToChunkId[container.id] = chunk.id
@@ -178,14 +220,17 @@ class WhiteOutlineRenderer {
     }
 
     /**
-     * Attaches static mesh [CollisionComponent]s to all scanned chunks that skipped collision
-     * construction during active SLAM scanning. Invoked once when the user locks the space.
+     * Attaches double-sided static mesh [CollisionComponent]s to all scanned chunks that skipped
+     * collision construction during active SLAM scanning so ceilings and both sides of curtain
+     * folds are 100% ray-hittable. Invoked once when the user locks the space.
      */
     fun attachMissingCollisions() {
         for (rendered in renderedChunks.values) {
             if (rendered.hasCollision) continue
             runCatching {
-                rendered.fillEntity.components.set(buildCanvasCollisionComponent(rendered.fillMesh))
+                val colMesh = buildDoubleSidedCollisionMesh(rendered.chunkRef)
+                rendered.fillEntity.components.set(buildCanvasCollisionComponent(colMesh))
+                rendered.collisionMesh = colMesh
                 rendered.hasCollision = true
             }.onFailure {
                 Log.w(TAG, "Failed to attach collision for ${rendered.chunkId}: ${it.message}")
@@ -232,6 +277,7 @@ class WhiteOutlineRenderer {
         runCatching { removed.fillMesh.close() }
         runCatching { removed.outlineMesh.close() }
         runCatching { removed.silhouetteMesh?.close() }
+        runCatching { removed.collisionMesh?.close() }
     }
 
     fun clearAll() {
@@ -459,6 +505,78 @@ class WhiteOutlineRenderer {
             true
         }
         return MeshResource.createWithRawMesh(rawMesh, "silhouette_${chunk.id}")
+    }
+
+    /**
+     * Builds a double-sided static collision mesh (same vertices, front + back triangle winding)
+     * so single-sided physics raycasts hit ceilings and back-facing curtain folds reliably.
+     */
+    private fun buildDoubleSidedCollisionMesh(chunk: PaintableChunk): MeshResource {
+        val data = chunk.data
+        val (minB, maxB) = data.computeBounds()
+        val center = Vector3(
+            (minB.x + maxB.x) * 0.5f,
+            (minB.y + maxB.y) * 0.5f,
+            (minB.z + maxB.z) * 0.5f,
+        )
+        val halfExtent = Vector3(
+            ((maxB.x - minB.x) * 0.5f).coerceAtLeast(0.02f),
+            ((maxB.y - minB.y) * 0.5f).coerceAtLeast(0.02f),
+            ((maxB.z - minB.z) * 0.5f).coerceAtLeast(0.02f),
+        )
+        val doubleIndexCount = data.indices.size * 2
+
+        val descriptor = RawMeshDescriptorBuilder().use { builder ->
+            builder
+                .streamLayout(RawMeshStreamLayout(0, 0, 12))
+                .streamAttribute(
+                    RawMeshStreamAttribute(
+                        attribute = MeshVertexAttribute.POSITION,
+                        valueType = MeshVertexAttributeType.FLOAT3,
+                        isNormalized = false,
+                        recordByteOffset = 0,
+                        streamLayoutIndex = 0,
+                    ),
+                )
+                .vertexCount(data.vertexCount)
+                .indexCount(doubleIndexCount)
+                .indexType(MeshIndexSizeType.UNSIGNED_INT)
+                .isDynamic(false)
+                .boundingBox(BoundingBox(center, halfExtent))
+                .addSubMesh(0, doubleIndexCount, 0, "collision_submesh", PrimitiveType.TRIANGLES)
+                .build()
+        }
+
+        val rawMesh = RawMesh.create(descriptor)
+        rawMesh.populateVertexBuffer(0) { buffer ->
+            buffer.order(ByteOrder.nativeOrder())
+            val pos = data.positions
+            for (v in pos) {
+                buffer.putFloat(v)
+            }
+            true
+        }
+        rawMesh.populateIndicesBuffer { buffer ->
+            buffer.order(ByteOrder.nativeOrder())
+            val idx = data.indices
+            var t = 0
+            while (t + 2 < idx.size) {
+                val i0 = idx[t]
+                val i1 = idx[t + 1]
+                val i2 = idx[t + 2]
+                // Front winding
+                buffer.putInt(i0)
+                buffer.putInt(i1)
+                buffer.putInt(i2)
+                // Back winding so ceilings & curtain backsides are equally hittable
+                buffer.putInt(i0)
+                buffer.putInt(i2)
+                buffer.putInt(i1)
+                t += 3
+            }
+            true
+        }
+        return MeshResource.createWithRawMesh(rawMesh, "collision_${chunk.id}")
     }
 
     companion object {

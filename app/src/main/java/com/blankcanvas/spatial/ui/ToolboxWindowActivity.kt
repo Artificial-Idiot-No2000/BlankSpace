@@ -31,15 +31,17 @@ import com.blankcanvas.spatial.core.BlankCanvasCoordinator
 import com.blankcanvas.spatial.core.battle.AppMode
 import com.blankcanvas.spatial.core.battle.BattleDifficulty
 import com.blankcanvas.spatial.core.battle.BattlePhase
+import com.blankcanvas.spatial.core.mesh.CanvasOpacityMode
 import com.blankcanvas.spatial.core.mesh.MeshSourceMode
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
-import com.blankcanvas.spatial.core.paint.BrushSize
+import com.blankcanvas.spatial.core.paint.BrushSizeRange
 import com.blankcanvas.spatial.core.paint.BrushType
 import com.blankcanvas.spatial.ui.theme.CloudCrystalSectionCard
 import com.blankcanvas.spatial.ui.theme.CloudCrystalTokens
 import com.blankcanvas.spatial.ui.theme.ColorSwatchChip
 import com.blankcanvas.spatial.ui.theme.GlassSegmentPill
+import com.blankcanvas.spatial.ui.theme.GlassTrackSlider
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Switch
@@ -59,7 +61,7 @@ private enum class ToolboxPage {
 fun ToolboxWindowContent(modifier: Modifier = Modifier) {
     val appMode by BlankCanvasCoordinator.appMode.collectAsState()
     val selectedColor by BlankCanvasCoordinator.selectedColor.collectAsState()
-    val brushSize by BlankCanvasCoordinator.brushSize.collectAsState()
+    val brushRadiusMeters by BlankCanvasCoordinator.brushRadiusMeters.collectAsState()
     val brushType by BlankCanvasCoordinator.brushType.collectAsState()
     val semanticFillEnabled by BlankCanvasCoordinator.semanticFillEnabled.collectAsState()
     val meshSourceMode by BlankCanvasCoordinator.meshSourceMode.collectAsState()
@@ -68,6 +70,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
     val battleState by BlankCanvasCoordinator.battleState.collectAsState()
     val areaStats by BlankCanvasCoordinator.areaStats.collectAsState()
     val gunHoldSource by BlankCanvasCoordinator.gunHoldSource.collectAsState()
+    val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
 
     var currentPage by remember { mutableStateOf(ToolboxPage.MAIN) }
 
@@ -174,7 +177,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                         color = CloudCrystalTokens.TextPrimary,
                                     )
                                     Text(
-                                        text = "10 色高饱和调色盘 / 语义铺底",
+                                        text = "24 色调色盘 + 自由混色 / 语义铺底",
                                         fontSize = 11.sp,
                                         color = CloudCrystalTokens.TextSecondary,
                                     )
@@ -196,10 +199,12 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                         }
                     }
 
-                    // Nozzle & Brush Size
+                    // Nozzle & Continuous Fine Brush Size Slider (4mm ~ 12cm)
+                    val brushAccent = Color(selectedColor.argb).takeIf { !selectedColor.isEraser }
+                        ?: CloudCrystalTokens.AccentCyan
                     CloudCrystalSectionCard(
-                        title = "喷涂枪形态与尺寸",
-                        subtitle = "${brushType.labelZh} · ${(brushSize.radiusMeters * 100).toInt()}cm",
+                        title = "喷涂枪形态与笔刷粗细",
+                        subtitle = "${brushType.labelZh} · 半径 ${BrushSizeRange.formatLabel(brushRadiusMeters)}",
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -209,23 +214,55 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                 GlassSegmentPill(
                                     label = type.labelZh,
                                     selected = brushType == type,
-                                    accentColor = Color(selectedColor.argb).takeIf { !selectedColor.isEraser }
-                                        ?: CloudCrystalTokens.AccentCyan,
+                                    accentColor = brushAccent,
                                     onClick = { BlankCanvasCoordinator.selectBrushType(type) },
                                     modifier = Modifier.weight(1f),
                                 )
                             }
                         }
+
+                        // Smooth drag/tap slider with live dot preview on both ends
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            BrushSize.entries.forEach { size ->
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(CloudCrystalTokens.TextSecondary),
+                            )
+                            GlassTrackSlider(
+                                value = BrushSizeRange.radiusToSlider(brushRadiusMeters),
+                                onValueChange = { t ->
+                                    BlankCanvasCoordinator.setBrushRadiusMeters(BrushSizeRange.sliderToRadius(t))
+                                },
+                                accentColor = brushAccent,
+                                thumbColor = brushAccent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(brushAccent.copy(alpha = 0.85f))
+                                    .border(1.dp, CloudCrystalTokens.SelectedBorder, CircleShape),
+                            )
+                        }
+
+                        // 4 Quick-jump presets including 4mm ultra-fine needle pen
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            BrushSizeRange.quickPresetsMeters.forEach { (label, presetRadius) ->
+                                val isClose = kotlin.math.abs(brushRadiusMeters - presetRadius) < 0.0025f
                                 GlassSegmentPill(
-                                    label = "${size.labelZh} (${(size.radiusMeters * 100).toInt()}cm)",
-                                    selected = brushSize == size,
+                                    label = label,
+                                    selected = isClose,
                                     accentColor = CloudCrystalTokens.AccentCyan,
-                                    onClick = { BlankCanvasCoordinator.selectBrushSize(size) },
+                                    onClick = { BlankCanvasCoordinator.setBrushRadiusMeters(presetRadius) },
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -419,7 +456,30 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
             }
 
             ToolboxPage.PALETTE -> {
-                // Dedicated Sub-page 1: 10-Color Palette & Semantic Fill
+                // Dedicated Sub-page 1: 24-Color Studio Palette + Free HSV Mixer + Compact Semantic Fill
+                val startHsv = remember { BlankCanvasPalette.toHueAndTone(selectedColor.argb) }
+                var mixerHue by remember { mutableStateOf(startHsv.first) }
+                var mixerTone by remember { mutableStateOf(startHsv.second) }
+
+                val rainbowColors = remember {
+                    listOf(
+                        Color(0xFFFF2222),
+                        Color(0xFFFFD600),
+                        Color(0xFF00E57A),
+                        Color(0xFF00D2FF),
+                        Color(0xFF2B6BFF),
+                        Color(0xFFFF2E93),
+                        Color(0xFFFF2222),
+                    )
+                }
+                val toneGradientColors = remember(mixerHue) {
+                    listOf(
+                        Color(BlankCanvasPalette.hsvToArgb(mixerHue, 0.92f, 0.16f)),
+                        Color(BlankCanvasPalette.hsvToArgb(mixerHue, 1.0f, 1.0f)),
+                        Color(BlankCanvasPalette.hsvToArgb(mixerHue, 0.14f, 1.0f)),
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -432,8 +492,8 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                         onClick = { currentPage = ToolboxPage.MAIN },
                     )
                     Text(
-                        text = "调色盘与整块填色",
-                        fontSize = 18.sp,
+                        text = "调色盘与自由混色",
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = CloudCrystalTokens.TextPrimary,
                     )
@@ -447,10 +507,10 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                 }
 
                 CloudCrystalSectionCard(
-                    title = "高饱和调色盘",
-                    subtitle = "当前：${selectedColor.nameZh}",
+                    title = "24 色画室调色盘",
+                    subtitle = selectedColor.nameZh,
                 ) {
-                    val rows = BlankCanvasPalette.swatches.chunked(5)
+                    val rows = BlankCanvasPalette.swatches.chunked(6)
                     rows.forEach { rowSwatches ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -461,10 +521,74 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                     color = Color(swatch.argb),
                                     selected = swatch.id == selectedColor.id,
                                     isEraser = swatch.isEraser,
-                                    onClick = { BlankCanvasCoordinator.selectColor(swatch) },
+                                    chipSize = 35.dp,
+                                    onClick = {
+                                        BlankCanvasCoordinator.selectColor(swatch)
+                                        if (!swatch.isEraser) {
+                                            val (h, t) = BlankCanvasPalette.toHueAndTone(swatch.argb)
+                                            mixerHue = h
+                                            mixerTone = t
+                                        }
+                                    },
                                 )
                             }
                         }
+                    }
+                }
+
+                CloudCrystalSectionCard(
+                    title = "自由混色器",
+                    subtitle = if (selectedColor.isEraser) "拖动条自动退出橡皮" else BlankCanvasPalette.formatHexRgb(selectedColor.argb),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "色相",
+                            fontSize = 12.sp,
+                            color = CloudCrystalTokens.TextSecondary,
+                        )
+                        GlassTrackSlider(
+                            value = (mixerHue / 360f).coerceIn(0f, 1f),
+                            onValueChange = { t ->
+                                mixerHue = t * 360f
+                                BlankCanvasCoordinator.selectColor(
+                                    BlankCanvasPalette.customFromHueAndTone(mixerHue, mixerTone),
+                                )
+                            },
+                            gradientColors = rainbowColors,
+                            thumbColor = Color(BlankCanvasPalette.hsvToArgb(mixerHue, 1f, 1f)),
+                            trackHeight = 12.dp,
+                            thumbSize = 20.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "深浅",
+                            fontSize = 12.sp,
+                            color = CloudCrystalTokens.TextSecondary,
+                        )
+                        GlassTrackSlider(
+                            value = mixerTone.coerceIn(0f, 1f),
+                            onValueChange = { t ->
+                                mixerTone = t
+                                BlankCanvasCoordinator.selectColor(
+                                    BlankCanvasPalette.customFromHueAndTone(mixerHue, mixerTone),
+                                )
+                            },
+                            gradientColors = toneGradientColors,
+                            thumbColor = Color(selectedColor.argb),
+                            trackHeight = 12.dp,
+                            thumbSize = 20.dp,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
 
@@ -479,7 +603,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                     ) {
                         Text(
                             text = "喷涂命中即整块染色",
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             color = CloudCrystalTokens.TextPrimary,
                         )
                         Switch(
@@ -489,28 +613,13 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         listOf(
-                            SemanticCategory.TABLE to "整张桌面",
-                            SemanticCategory.SOFA to "整组沙发",
-                        ).forEach { (cat, label) ->
-                            GlassSegmentPill(
-                                label = label,
-                                selected = false,
-                                accentColor = CloudCrystalTokens.AccentGold,
-                                onClick = { BlankCanvasCoordinator.quickSemanticFill(cat) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf(
-                            SemanticCategory.WALL to "全部墙面",
-                            SemanticCategory.FLOOR to "房间地面",
+                            SemanticCategory.TABLE to "桌面",
+                            SemanticCategory.SOFA to "沙发",
+                            SemanticCategory.WALL to "墙面",
+                            SemanticCategory.FLOOR to "地面",
                         ).forEach { (cat, label) ->
                             GlassSegmentPill(
                                 label = label,
@@ -580,6 +689,31 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                                 selected = meshSourceMode == mode,
                                 accentColor = CloudCrystalTokens.AccentCyan,
                                 onClick = { BlankCanvasCoordinator.selectMeshSourceMode(mode) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                CloudCrystalSectionCard(
+                    title = "安全透视与真实环境混合",
+                    subtitle = canvasOpacityMode.labelZh,
+                ) {
+                    Text(
+                        text = "真机默认开启手部实景显现与系统深度遮挡；可随时调低白模不透明度以清晰观察周围家人与宠物动态。",
+                        fontSize = 11.sp,
+                        color = CloudCrystalTokens.TextSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CanvasOpacityMode.entries.forEach { mode ->
+                            GlassSegmentPill(
+                                label = mode.shortLabelZh,
+                                selected = canvasOpacityMode == mode,
+                                accentColor = CloudCrystalTokens.AccentEmerald,
+                                onClick = { BlankCanvasCoordinator.setCanvasOpacityMode(mode) },
                                 modifier = Modifier.weight(1f),
                             )
                         }

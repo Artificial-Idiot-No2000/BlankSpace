@@ -180,6 +180,40 @@ class PaintableChunk(
     }
 
     /**
+     * Fallback for sparse large triangles (e.g. high ceilings or walls whose vertices exceed
+     * the brush radius): paints up to [maxCount] nearest vertices within [searchRadius].
+     */
+    fun paintNearestVertices(
+        impactPos: Vec3f,
+        searchRadius: Float,
+        color: PaintColor,
+        owner: Byte,
+        scratchIndices: MutableList<Int>,
+        maxCount: Int = 3,
+    ): Int {
+        if (!intersectsSphereAabb(impactPos, searchRadius)) return 0
+        scratchIndices.clear()
+        spatialHash.queryRadius(impactPos, searchRadius, data.positions, scratchIndices)
+        if (scratchIndices.isEmpty()) return 0
+
+        val pos = data.positions
+        scratchIndices.sortBy { vIdx ->
+            val pBase = vIdx * 3
+            val dx = pos[pBase] - impactPos.x
+            val dy = pos[pBase + 1] - impactPos.y
+            val dz = pos[pBase + 2] - impactPos.z
+            dx * dx + dy * dy + dz * dz
+        }
+
+        val count = minOf(maxCount, scratchIndices.size)
+        for (i in 0 until count) {
+            applyVertexPaint(scratchIndices[i], color, owner, 1.0f)
+        }
+        isDirty = true
+        return count
+    }
+
+    /**
      * One-click semantic fill: paints every vertex matching [targetCategory] in this chunk.
      */
     fun paintBySemantic(

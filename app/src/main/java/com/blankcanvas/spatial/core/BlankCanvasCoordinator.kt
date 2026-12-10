@@ -14,6 +14,7 @@ import com.blankcanvas.spatial.core.fx.PaintSplashSystem
 import com.blankcanvas.spatial.core.fx.SpatialScanWaveEffect
 import com.blankcanvas.spatial.core.gun.GunHoldSource
 import com.blankcanvas.spatial.core.gun.PaintGunController
+import com.blankcanvas.spatial.core.mesh.CanvasOpacityMode
 import com.blankcanvas.spatial.core.mesh.MeshSourceMode
 import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
 import com.blankcanvas.spatial.core.mesh.PaintColor
@@ -25,12 +26,15 @@ import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.core.mesh.WhiteOutlineRenderer
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.blankcanvas.spatial.core.paint.BrushSize
+import com.blankcanvas.spatial.core.paint.BrushSizeRange
 import com.blankcanvas.spatial.core.paint.BrushType
 import com.blankcanvas.spatial.core.paint.PaintAreaStats
 import com.blankcanvas.spatial.core.paint.PaintOwner
 import com.blankcanvas.spatial.core.paint.PaintSnapshot
 import com.blankcanvas.spatial.core.paint.PaintSnapshotStorage
 import com.blankcanvas.spatial.core.paint.PaletteColor
+import com.blankcanvas.spatial.core.paint.SurfacePaintBuffer
+import com.blankcanvas.spatial.core.paint.SurfacePaintCanvas
 import com.blankcanvas.spatial.core.paint.TeamColorPreset
 import com.blankcanvas.spatial.core.paint.VertexPaintEngine
 import com.pico.spatial.core.ecs.Entity
@@ -53,6 +57,10 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
 
 enum class ResultWindowTab {
     BATTLE_SUMMARY,
@@ -89,6 +97,7 @@ object BlankCanvasCoordinator {
     val paintEngine = VertexPaintEngine()
     val battleStateMachine = BattleStateMachine()
     val renderer: WhiteOutlineRenderer by lazy { WhiteOutlineRenderer() }
+    val surfaceCanvas: SurfacePaintCanvas by lazy { SurfacePaintCanvas() }
     val aiSpiritSystem: AISpiritSystem by lazy { AISpiritSystem(paintEngine) }
     val splashFx: PaintSplashSystem by lazy { PaintSplashSystem() }
     val scanWaveFx: SpatialScanWaveEffect by lazy { SpatialScanWaveEffect() }
@@ -111,6 +120,9 @@ object BlankCanvasCoordinator {
     private val _brushSize = MutableStateFlow(BrushSize.MEDIUM)
     val brushSize: StateFlow<BrushSize> = _brushSize.asStateFlow()
 
+    private val _brushRadiusMeters = MutableStateFlow(BrushSizeRange.DEFAULT_RADIUS_METERS)
+    val brushRadiusMeters: StateFlow<Float> = _brushRadiusMeters.asStateFlow()
+
     private val _brushType = MutableStateFlow(BrushType.PRECISION)
     val brushType: StateFlow<BrushType> = _brushType.asStateFlow()
 
@@ -132,7 +144,12 @@ object BlankCanvasCoordinator {
     private val _gunHoldSource = MutableStateFlow(GunHoldSource.HMD_ASSIST)
     val gunHoldSource: StateFlow<GunHoldSource> = _gunHoldSource.asStateFlow()
 
+    private val _canvasOpacityMode = MutableStateFlow(CanvasOpacityMode.IMMERSIVE)
+    val canvasOpacityMode: StateFlow<CanvasOpacityMode> = _canvasOpacityMode.asStateFlow()
+
     private var lastTriggerSprayMs: Long = 0L
+    private var wasTriggerHeld: Boolean = false
+    private val sprayRandom = Random.Default
 
     private val _isAudioMuted = MutableStateFlow(false)
     val isAudioMuted: StateFlow<Boolean> = _isAudioMuted.asStateFlow()
@@ -157,6 +174,9 @@ object BlankCanvasCoordinator {
     var latestAimDirection: Vec3f = Vec3f(0f, -0.18f, -1f).normalized()
 
     @Volatile
+    var latestEyeOrigin: Vec3f = Vec3f(0f, 1.55f, 0f)
+
+    @Volatile
     var hasSpatialDataPermission: Boolean = false
 
     fun attachContext(context: Context) {
@@ -169,9 +189,11 @@ object BlankCanvasCoordinator {
 
     /** Called once when the Full Space 3D Stage mounts its entities. */
     fun initializeStageScene() {
+        surfaceCanvas.initialize()
         splashFx.initialize()
         scanWaveFx.initialize()
         paintGun.initialize()
+        renderer.setCanvasOpacityMode(_canvasOpacityMode.value)
         syncGunColor()
         mainScope.launch {
             soundManager.loadAndPrepare()
@@ -221,6 +243,7 @@ object BlankCanvasCoordinator {
                     SpatialMeshEvent.Cleared -> {
                         paintEngine.clearAll()
                         renderer.clearAll()
+                        surfaceCanvas.clearAll()
                     }
                     is SpatialMeshEvent.ChunkAdded,
                     is SpatialMeshEvent.ChunkUpdated -> {
@@ -311,6 +334,14 @@ object BlankCanvasCoordinator {
 
     fun selectBrushSize(size: BrushSize) {
         _brushSize.value = size
+        _brushRadiusMeters.value = BrushSizeRange.clamp(size.fineStrokeRadiusMeters)
+    }
+
+    /** Continuously adjusts the fine surface brush radius (`0.4cm..12.0cm`). */
+    fun setBrushRadiusMeters(radiusMeters: Float) {
+        val clamped = BrushSizeRange.clamp(radiusMeters)
+        _brushRadiusMeters.value = clamped
+        _brushSize.value = BrushSizeRange.nearestLegacySize(clamped)
     }
 
     fun selectBrushType(type: BrushType) {
@@ -327,6 +358,18 @@ object BlankCanvasCoordinator {
     fun setAudioMuted(muted: Boolean) {
         _isAudioMuted.value = muted
         soundManager.isMuted = muted
+    }
+
+    fun setCanvasOpacityMode(mode: CanvasOpacityMode) {
+        _canvasOpacityMode.value = mode
+        renderer.setCanvasOpacityMode(mode)
+        _statusBanner.value = "视觉模式已切换：${mode.labelZh}"
+    }
+
+    fun cycleCanvasOpacityMode() {
+        val entries = CanvasOpacityMode.entries
+        val next = entries[(_canvasOpacityMode.value.ordinal + 1) % entries.size]
+        setCanvasOpacityMode(next)
     }
 
     fun setBattleDifficulty(difficulty: BattleDifficulty) {
@@ -350,6 +393,7 @@ object BlankCanvasCoordinator {
             lockCurrentSpace()
         }
         paintEngine.resetAllToWhite()
+        surfaceCanvas.clearAll()
         renderer.syncDirtyChunks(paintEngine.snapshotChunks())
 
         val cfg = battleStateMachine.state.value
@@ -383,9 +427,15 @@ object BlankCanvasCoordinator {
     /** Bleaches the whole room back to crisp pure white. */
     fun bleachResetRoom() {
         paintEngine.resetAllToWhite()
+        surfaceCanvas.clearAll()
         renderer.syncDirtyChunks(paintEngine.snapshotChunks())
         soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, Vec3f(0f, 1.4f, -1.0f), 0.75f)
         _statusBanner.value = "房间已一键漂白重置"
+    }
+
+    /** Ends the active continuous precision brush ribbon when the pointer or trigger is released. */
+    fun breakFineStrokeChain() {
+        surfaceCanvas.buffer.breakStrokeChain()
     }
 
     /**
@@ -396,6 +446,7 @@ object BlankCanvasCoordinator {
         hitPosition: Vec3f,
         hitNormal: Vec3f = Vec3f.UP,
         targetEntity: Entity? = null,
+        rayOrigin: Vec3f = if (_gunHoldSource.value == GunHoldSource.HMD_ASSIST) latestEyeOrigin else latestAimOrigin,
     ) {
         paintGun.triggerRecoil()
         // 1. Check if player hit an AI Spirit directly in Battle Mode
@@ -408,7 +459,7 @@ object BlankCanvasCoordinator {
         val activePaintColor = currentActivePaintColor()
         val activeOwner = currentActivePaintOwner()
 
-        // 2. Semantic One-Click Fill (Creative Mode)
+        // 2. Semantic One-Click Fill (Creative Mode) — paints underlying white-model base coat
         if (_appMode.value == AppMode.CREATIVE && _semanticFillEnabled.value) {
             val chunkId = renderer.resolveChunkId(targetEntity)
             if (chunkId != null) {
@@ -424,32 +475,35 @@ object BlankCanvasCoordinator {
             }
         }
 
-        // 3. Standard / Scatter / Bomb spray painting
-        val brush = _brushType.value
-        val size = _brushSize.value
-        val modified = paintEngine.paintAtPoint(
-            impactPos = hitPosition,
-            brushSize = size,
-            brushType = brush,
+        // 3. Fine Surface Paint Canvas (Precision ribbon / Splatoon Scatter / Multi-Ray Paint Bomb / Eraser)
+        val toHit = hitPosition - rayOrigin
+        val dist = toHit.length()
+        val aimDir = if (dist > 1e-4f) toHit * (1f / dist) else latestAimDirection
+        val exactHit = paintEngine.raycast(rayOrigin, aimDir, maxDistance = dist + 0.40f)
+        val useExact = exactHit != null && (exactHit.position - hitPosition).length() <= 0.18f
+
+        val resolvedPos = if (useExact) exactHit!!.position else hitPosition
+        val resolvedNormal = when {
+            useExact -> exactHit!!.normal
+            hitNormal != Vec3f.UP -> hitNormal
+            else -> (rayOrigin - hitPosition).normalized()
+        }
+        val resolvedCat = when {
+            useExact -> exactHit!!.semanticCategory
+            else -> renderer.resolveChunkId(targetEntity)
+                ?.let { paintEngine.getChunk(it)?.primaryCategory }
+                ?: SemanticCategory.OTHER
+        }
+
+        applyFinePaintStroke(
+            hitPos = resolvedPos,
+            hitNormal = resolvedNormal,
+            semanticCategory = resolvedCat,
+            rayOrigin = rayOrigin,
+            rayDir = aimDir,
             color = activePaintColor,
             owner = activeOwner,
         )
-        if (modified > 0) {
-            when (brush) {
-                BrushType.BOMB -> {
-                    splashFx.emitBombBurst(hitPosition, activePaintColor, count = 24)
-                    soundManager.playAt(SpatialSoundManager.SoundEffect.PAINT_BOMB, hitPosition)
-                }
-                BrushType.SCATTER -> {
-                    splashFx.emitSplash(hitPosition, hitNormal, activePaintColor, count = 10)
-                    soundManager.playAt(SpatialSoundManager.SoundEffect.POP, hitPosition)
-                }
-                BrushType.PRECISION -> {
-                    splashFx.emitSplash(hitPosition, hitNormal, activePaintColor, count = 6)
-                    soundManager.playAt(SpatialSoundManager.SoundEffect.SPRAY, hitPosition)
-                }
-            }
-        }
     }
 
     /**
@@ -488,22 +542,144 @@ object BlankCanvasCoordinator {
             return
         }
 
-        val brush = _brushType.value
-        val modified = paintEngine.paintAtPoint(
-            impactPos = hit.position,
-            brushSize = _brushSize.value,
-            brushType = brush,
+        applyFinePaintStroke(
+            hitPos = hit.position,
+            hitNormal = hit.normal,
+            semanticCategory = hit.semanticCategory,
+            rayOrigin = origin,
+            rayDir = direction.normalized(),
             color = activeColor,
             owner = activeOwner,
         )
-        if (modified > 0) {
-            if (brush == BrushType.BOMB) {
-                splashFx.emitBombBurst(hit.position, activeColor, count = 24)
-                soundManager.playAt(SpatialSoundManager.SoundEffect.PAINT_BOMB, hit.position)
-            } else {
-                splashFx.emitSplash(hit.position, hit.normal, activeColor, count = 8)
-                soundManager.playAt(SpatialSoundManager.SoundEffect.SPRAY, hit.position)
+    }
+
+    /**
+     * Paints fine artist strokes, Splatoon-inspired organic splats with multi-ray corner wrapping,
+     * or precision eraser directly onto [surfaceCanvas], completely decoupled from room triangle size.
+     */
+    private fun applyFinePaintStroke(
+        hitPos: Vec3f,
+        hitNormal: Vec3f,
+        semanticCategory: SemanticCategory,
+        rayOrigin: Vec3f,
+        rayDir: Vec3f,
+        color: PaintColor,
+        owner: Byte,
+    ) {
+        val size = _brushSize.value
+        val fineRadius = _brushRadiusMeters.value
+        val orientedNormal = SurfacePaintBuffer.orientNormalTowardView(hitPos, hitNormal, rayOrigin)
+
+        if (owner == PaintOwner.UNPAINTED) {
+            surfaceCanvas.buffer.eraseAt(hitPos, fineRadius * 1.65f)
+            paintEngine.paintAtPoint(
+                impactPos = hitPos,
+                brushSize = size,
+                brushType = BrushType.PRECISION,
+                color = color,
+                owner = PaintOwner.UNPAINTED,
+            )
+            paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
+            soundManager.playAt(SpatialSoundManager.SoundEffect.SPRAY, hitPos, 0.55f)
+            return
+        }
+
+        when (_brushType.value) {
+            BrushType.PRECISION -> {
+                surfaceCanvas.buffer.addPrecisionStroke(
+                    hitPos = hitPos,
+                    rawNormal = hitNormal,
+                    radiusMeters = fineRadius,
+                    color = color,
+                    owner = owner,
+                    semanticCategory = semanticCategory,
+                    viewOrigin = rayOrigin,
+                )
+                splashFx.emitSplash(hitPos, orientedNormal, color, count = 4)
+                soundManager.playAt(SpatialSoundManager.SoundEffect.SPRAY, hitPos, 0.72f)
             }
+            BrushType.SCATTER -> {
+                surfaceCanvas.buffer.addOrganicSplat(
+                    hitPos = hitPos,
+                    rawNormal = hitNormal,
+                    radiusMeters = fineRadius * 1.35f,
+                    color = color,
+                    owner = owner,
+                    semanticCategory = semanticCategory,
+                    viewOrigin = rayOrigin,
+                    includeSatelliteDrops = true,
+                )
+                stampMultiRayCornerWrap(
+                    rayOrigin = rayOrigin,
+                    baseDir = rayDir,
+                    rayCount = 5,
+                    spreadTan = 0.085f,
+                    subRadius = fineRadius * 0.55f,
+                    color = color,
+                    owner = owner,
+                )
+                splashFx.emitSplash(hitPos, orientedNormal, color, count = 10)
+                soundManager.playAt(SpatialSoundManager.SoundEffect.POP, hitPos)
+            }
+            BrushType.BOMB -> {
+                surfaceCanvas.buffer.addOrganicSplat(
+                    hitPos = hitPos,
+                    rawNormal = hitNormal,
+                    radiusMeters = fineRadius * 2.25f,
+                    color = color,
+                    owner = owner,
+                    semanticCategory = semanticCategory,
+                    viewOrigin = rayOrigin,
+                    includeSatelliteDrops = true,
+                )
+                stampMultiRayCornerWrap(
+                    rayOrigin = rayOrigin,
+                    baseDir = rayDir,
+                    rayCount = 12,
+                    spreadTan = 0.19f,
+                    subRadius = fineRadius * 0.85f,
+                    color = color,
+                    owner = owner,
+                )
+                splashFx.emitBombBurst(hitPos, color, count = 24)
+                soundManager.playAt(SpatialSoundManager.SoundEffect.PAINT_BOMB, hitPos)
+            }
+        }
+        paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
+    }
+
+    /**
+     * Splatoon-inspired Multi-Ray Corner Wrapping: fires jittered sub-rays around [baseDir]
+     * so scatter drops and paint bombs wrap naturally across 90° wall corners, curtains, and edges.
+     */
+    private fun stampMultiRayCornerWrap(
+        rayOrigin: Vec3f,
+        baseDir: Vec3f,
+        rayCount: Int,
+        spreadTan: Float,
+        subRadius: Float,
+        color: PaintColor,
+        owner: Byte,
+    ) {
+        val dir = baseDir.normalized()
+        val (uAxis, vAxis) = SurfacePaintBuffer.buildTangentBasis(dir)
+        val twoPi = (PI * 2.0).toFloat()
+        for (i in 0 until rayCount) {
+            val angle = twoPi * i / rayCount + (sprayRandom.nextFloat() - 0.5f) * 0.45f
+            val radial = spreadTan * (0.45f + sprayRandom.nextFloat() * 0.55f)
+            val subDir = (dir + uAxis * (cos(angle) * radial) + vAxis * (sin(angle) * radial)).normalized()
+            val subHit = paintEngine.raycast(rayOrigin, subDir) ?: continue
+            val dropRadius = subRadius * (0.72f + sprayRandom.nextFloat() * 0.48f)
+            surfaceCanvas.buffer.addOrganicSplat(
+                hitPos = subHit.position,
+                rawNormal = subHit.normal,
+                radiusMeters = dropRadius,
+                color = color,
+                owner = owner,
+                semanticCategory = subHit.semanticCategory,
+                viewOrigin = rayOrigin,
+                includeSatelliteDrops = false,
+            )
         }
     }
 
@@ -547,6 +723,7 @@ object BlankCanvasCoordinator {
     }
 
     fun loadSnapshot(snapshot: PaintSnapshot) {
+        surfaceCanvas.clearAll()
         val count = paintEngine.restoreSnapshot(snapshot)
         renderer.syncDirtyChunks(paintEngine.snapshotChunks())
         soundManager.playAt(SpatialSoundManager.SoundEffect.SEMANTIC_FILL, Vec3f(0f, 1.4f, -1.2f))
@@ -603,12 +780,15 @@ object BlankCanvasCoordinator {
         }
         if (isTriggerHeld) {
             val nowMs = java.lang.System.currentTimeMillis()
-            val intervalMs = if (_brushType.value == BrushType.BOMB) 220L else 55L
+            val intervalMs = if (_brushType.value == BrushType.BOMB) 220L else 38L
             if (nowMs - lastTriggerSprayMs >= intervalMs) {
                 lastTriggerSprayMs = nowMs
                 sprayAlongRay(paintGun.muzzleOrigin, paintGun.aimDirection)
             }
+        } else if (wasTriggerHeld) {
+            breakFineStrokeChain()
         }
+        wasTriggerHeld = isTriggerHeld
     }
 
     /** Per-frame update invoked by [BlankCanvasFrameSystem] at 60–90 FPS. */
@@ -633,7 +813,7 @@ object BlankCanvasCoordinator {
             deltaTimeSec = dt,
             hitPoint = aimPoint,
             hitNormal = aimNormal,
-            brushRadiusMeters = _brushSize.value.radiusMeters,
+            brushRadiusMeters = _brushRadiusMeters.value,
         )
 
         val currentBattle = battleStateMachine.state.value
@@ -642,6 +822,18 @@ object BlankCanvasCoordinator {
                 dt = dt,
                 difficulty = currentBattle.difficulty,
                 onEnemyPaintSplash = { splashPos, aiColor ->
+                    val proj = paintEngine.raycast(splashPos + Vec3f(0f, 0.35f, 0f), Vec3f(0f, -1f, 0f), 1.2f)
+                    surfaceCanvas.buffer.addOrganicSplat(
+                        hitPos = proj?.position ?: splashPos,
+                        rawNormal = proj?.normal ?: (latestEyeOrigin - splashPos).normalized(),
+                        radiusMeters = 0.14f,
+                        color = aiColor,
+                        owner = PaintOwner.AI,
+                        semanticCategory = proj?.semanticCategory ?: SemanticCategory.FLOOR,
+                        viewOrigin = latestEyeOrigin,
+                        includeSatelliteDrops = true,
+                        recordCoverage = false,
+                    )
                     splashFx.emitSplash(splashPos, Vec3f.UP, aiColor, count = 6)
                     soundManager.playAt(SpatialSoundManager.SoundEffect.POP, splashPos, 0.55f)
                 },
@@ -654,8 +846,9 @@ object BlankCanvasCoordinator {
             }
         }
 
-        // Flush any modified vertex color streams in-place to GPU (< 0.2ms)
+        // Flush any modified vertex color streams & fine paint strokes in-place to GPU (< 0.2ms)
         renderer.syncDirtyChunks(paintEngine.snapshotChunks())
+        surfaceCanvas.syncIfDirty()
     }
 
     fun cleanupStage() {
@@ -665,6 +858,7 @@ object BlankCanvasCoordinator {
         activeMeshSource?.stop()
         aiSpiritSystem.clearSpirits()
         renderer.clearAll()
+        surfaceCanvas.clearAll()
         soundManager.release()
     }
 

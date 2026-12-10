@@ -62,6 +62,12 @@ class VertexPaintEngine(
     private val chunks = LinkedHashMap<String, PaintableChunk>()
     private val scratchIndices = ArrayList<Int>(256)
 
+    // Fine surface paint canvas coverage overlay (6cm deduplicated 3D surface cells)
+    private var fineOverlayPlayerSqm: Float = 0f
+    private var fineOverlayAiSqm: Float = 0f
+    private val fineOverlayPlayerByGroup = FloatArray(SemanticHudGroup.entries.size)
+    private val fineOverlayAiByGroup = FloatArray(SemanticHudGroup.entries.size)
+
     private val customBrushRules = HashMap<BrushType, BrushRule>().apply {
         put(BrushType.PRECISION, PrecisionBrushRule)
         put(BrushType.SCATTER, ScatterBrushRule)
@@ -93,6 +99,19 @@ class VertexPaintEngine(
 
     fun clearAll() = synchronized(lock) {
         chunks.clear()
+        resetFineOverlayLocked()
+        recomputeGlobalStatsLocked()
+    }
+
+    /** Synchronizes deduplicated 3D surface coverage from [SurfacePaintBuffer] into live stats. */
+    fun syncFineSurfaceCoverage(buffer: SurfacePaintBuffer) = synchronized(lock) {
+        fineOverlayPlayerSqm = buffer.playerFineAreaSqm
+        fineOverlayAiSqm = buffer.aiFineAreaSqm
+        for (group in SemanticHudGroup.entries) {
+            val idx = group.ordinal
+            fineOverlayPlayerByGroup[idx] = buffer.getPlayerFineAreaForGroup(group)
+            fineOverlayAiByGroup[idx] = buffer.getAiFineAreaForGroup(group)
+        }
         recomputeGlobalStatsLocked()
     }
 
@@ -136,6 +155,21 @@ class VertexPaintEngine(
                 scratchIndices = scratchIndices,
             )
         }
+        if (totalModified == 0) {
+            // Fallback for sparse surfaces (e.g. ceiling/tall curtain triangles wider than brush radius)
+            val fallbackRadius = max(queryRadius * 4.5f, 1.80f)
+            for (chunk in chunks.values) {
+                val hitCount = chunk.paintNearestVertices(
+                    impactPos = impactPos,
+                    searchRadius = fallbackRadius,
+                    color = color,
+                    owner = owner,
+                    scratchIndices = scratchIndices,
+                )
+                totalModified += hitCount
+                if (totalModified > 0) break
+            }
+        }
         if (totalModified > 0) {
             recomputeGlobalStatsLocked()
         }
@@ -163,6 +197,20 @@ class VertexPaintEngine(
                 random = random,
                 scratchIndices = scratchIndices,
             )
+        }
+        if (totalModified == 0) {
+            val fallbackRadius = max(radiusMeters * 2.0f, 0.85f)
+            for (chunk in chunks.values) {
+                val hitCount = chunk.paintNearestVertices(
+                    impactPos = center,
+                    searchRadius = fallbackRadius,
+                    color = color,
+                    owner = owner,
+                    scratchIndices = scratchIndices,
+                )
+                totalModified += hitCount
+                if (totalModified > 0) break
+            }
         }
         if (totalModified > 0) {
             recomputeGlobalStatsLocked()
@@ -213,6 +261,7 @@ class VertexPaintEngine(
         for (chunk in chunks.values) {
             chunk.resetToWhite()
         }
+        resetFineOverlayLocked()
         recomputeGlobalStatsLocked()
     }
 
@@ -337,6 +386,13 @@ class VertexPaintEngine(
         restoredChunks
     }
 
+    private fun resetFineOverlayLocked() {
+        fineOverlayPlayerSqm = 0f
+        fineOverlayAiSqm = 0f
+        fineOverlayPlayerByGroup.fill(0f)
+        fineOverlayAiByGroup.fill(0f)
+    }
+
     private fun recomputeGlobalStatsLocked() {
         var totalArea = 0f
         var playerArea = 0f
@@ -362,18 +418,24 @@ class VertexPaintEngine(
 
         val semanticList = SemanticHudGroup.entries.map { group ->
             val idx = group.ordinal
+            val tot = groupTotals[idx]
+            val pCombined = (groupPlayer[idx] + fineOverlayPlayerByGroup[idx]).coerceAtMost(tot)
+            val aCombined = (groupAi[idx] + fineOverlayAiByGroup[idx]).coerceAtMost((tot - pCombined).coerceAtLeast(0f))
             SemanticAreaStat(
                 group = group,
-                totalAreaSqm = groupTotals[idx],
-                playerAreaSqm = groupPlayer[idx],
-                aiAreaSqm = groupAi[idx],
+                totalAreaSqm = tot,
+                playerAreaSqm = pCombined,
+                aiAreaSqm = aCombined,
             )
         }
 
+        val combinedPlayer = (playerArea + fineOverlayPlayerSqm).coerceAtMost(totalArea)
+        val combinedAi = (aiArea + fineOverlayAiSqm).coerceAtMost((totalArea - combinedPlayer).coerceAtLeast(0f))
+
         _areaStats.value = PaintAreaStats(
             totalAreaSqm = totalArea,
-            playerAreaSqm = playerArea,
-            aiAreaSqm = aiArea,
+            playerAreaSqm = combinedPlayer,
+            aiAreaSqm = combinedAi,
             chunkCount = chunks.size,
             totalVertices = totalVerts,
             semanticStats = semanticList,

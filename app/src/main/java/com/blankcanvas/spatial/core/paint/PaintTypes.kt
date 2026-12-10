@@ -2,6 +2,10 @@ package com.blankcanvas.spatial.core.paint
 
 import com.blankcanvas.spatial.core.mesh.PaintColor
 import com.blankcanvas.spatial.core.mesh.Vec3f
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.random.Random
 
@@ -16,11 +20,66 @@ object PaintOwner {
 
 /**
  * Brush radius presets in meters.
+ * [radiusMeters] is used for legacy vertex-mode / unit tests; [fineStrokeRadiusMeters] drives
+ * the high-precision [SurfacePaintCanvas] painter brush (1.8cm / 4.5cm / 10.5cm).
  */
-enum class BrushSize(val labelZh: String, val labelEn: String, val radiusMeters: Float) {
-    SMALL("小", "S", 0.16f),
-    MEDIUM("中", "M", 0.30f),
-    LARGE("大", "L", 0.50f),
+enum class BrushSize(
+    val labelZh: String,
+    val labelEn: String,
+    val radiusMeters: Float,
+    val fineStrokeRadiusMeters: Float,
+) {
+    SMALL("细笔", "S", 0.16f, 0.012f),
+    MEDIUM("中笔", "M", 0.30f, 0.035f),
+    LARGE("粗笔", "L", 0.50f, 0.090f),
+}
+
+/**
+ * Continuous artist brush radius range (`0.4cm` ultra-fine pen up to `12.0cm` wide roller)
+ * with a quadratic perceptual slider curve so fine-detail sizes (`0.4cm..2.5cm`) get generous travel.
+ */
+object BrushSizeRange {
+    const val MIN_RADIUS_METERS = 0.004f
+    const val MAX_RADIUS_METERS = 0.120f
+    const val DEFAULT_RADIUS_METERS = 0.022f
+
+    val quickPresetsMeters: List<Pair<String, Float>> = listOf(
+        "4mm 极细" to 0.004f,
+        "1.2cm 细笔" to 0.012f,
+        "3.5cm 中笔" to 0.035f,
+        "9.0cm 粗刷" to 0.090f,
+    )
+
+    fun clamp(radiusMeters: Float): Float = radiusMeters.coerceIn(MIN_RADIUS_METERS, MAX_RADIUS_METERS)
+
+    /** Maps normalized slider position `t` in `[0..1]` to physical radius in meters. */
+    fun sliderToRadius(t: Float): Float {
+        val c = t.coerceIn(0f, 1f)
+        return MIN_RADIUS_METERS + (c * c) * (MAX_RADIUS_METERS - MIN_RADIUS_METERS)
+    }
+
+    /** Inverse mapping from physical radius in meters to normalized slider position `[0..1]`. */
+    fun radiusToSlider(radiusMeters: Float): Float {
+        val clamped = clamp(radiusMeters)
+        val norm = (clamped - MIN_RADIUS_METERS) / (MAX_RADIUS_METERS - MIN_RADIUS_METERS)
+        return sqrt(norm.coerceIn(0f, 1f))
+    }
+
+    fun formatLabel(radiusMeters: Float): String {
+        val r = clamp(radiusMeters)
+        val cm = r * 100f
+        return if (cm < 1.0f) {
+            "${(r * 1000f).roundToInt()}mm"
+        } else {
+            "${"%.1f".format(cm)}cm"
+        }
+    }
+
+    fun nearestLegacySize(radiusMeters: Float): BrushSize = when {
+        radiusMeters < 0.022f -> BrushSize.SMALL
+        radiusMeters < 0.060f -> BrushSize.MEDIUM
+        else -> BrushSize.LARGE
+    }
 }
 
 /**
@@ -136,29 +195,142 @@ data class TeamColorPreset(
 }
 
 object BlankCanvasPalette {
+    // Row 1: High-saturation Neon & Graffiti
     const val ELECTRIC_CYAN = 0xFF00D2FF.toInt()
     const val NEON_MAGENTA = 0xFFFF2E93.toInt()
     const val CANARY_YELLOW = 0xFFFFD600.toInt()
     const val CORAL_ORANGE = 0xFFFF5E3A.toInt()
     const val MINT_EMERALD = 0xFF00E5A3.toInt()
     const val ULTRA_VIOLET = 0xFF8A4FFF.toInt()
+
+    // Row 2: Classic Studio Primaries & Vivid Accents
     const val COBALT_BLUE = 0xFF2B6BFF.toInt()
     const val CRIMSON_RED = 0xFFFF2A4B.toInt()
     const val ACID_LIME = 0xFFA6FF00.toInt()
+    const val SKY_AZURE = 0xFF38BDF8.toInt()
+    const val AMBER_GOLD = 0xFFF59E0B.toInt()
+    const val SAKURA_PINK = 0xFFFF77B7.toInt()
+
+    // Row 3: Soft Morandi & Creamy Pastels
+    const val MIST_BLUE = 0xFF7CA5C8.toInt()
+    const val MATCHA_GREEN = 0xFF84C99B.toInt()
+    const val LAVENDER_SOFT = 0xFFC4B5FD.toInt()
+    const val PEACH_CREAM = 0xFFFDBA74.toInt()
+    const val ROSE_DUST = 0xFFF4A5AE.toInt()
+    const val BUTTER_YELLOW = 0xFFFEF08A.toInt()
+
+    // Row 4: Rich Earth, Deep Tones, Charcoal Sketch & Bleach Eraser
+    const val CARAMEL_BROWN = 0xFFA16207.toInt()
+    const val FOREST_GREEN = 0xFF15803D.toInt()
+    const val DEEP_INDIGO = 0xFF1E3A8A.toInt()
+    const val SLATE_GRAY = 0xFF475569.toInt()
+    const val CHARCOAL_BLACK = 0xFF111827.toInt()
     const val BLEACH_WHITE = 0xFFF7FAFF.toInt()
 
     val swatches: List<PaletteColor> = listOf(
+        // Row 1 — Neon
         PaletteColor("cyan", "电光青", ELECTRIC_CYAN),
         PaletteColor("magenta", "霓虹品红", NEON_MAGENTA),
         PaletteColor("yellow", "明黄", CANARY_YELLOW),
         PaletteColor("orange", "珊瑚橙", CORAL_ORANGE),
         PaletteColor("mint", "薄荷绿", MINT_EMERALD),
         PaletteColor("violet", "电光紫", ULTRA_VIOLET),
+        // Row 2 — Studio Vivid
         PaletteColor("cobalt", "钴蓝", COBALT_BLUE),
         PaletteColor("crimson", "绯红", CRIMSON_RED),
         PaletteColor("lime", "荧光青柠", ACID_LIME),
+        PaletteColor("sky", "晴空蓝", SKY_AZURE),
+        PaletteColor("amber", "琥珀金", AMBER_GOLD),
+        PaletteColor("sakura", "樱花粉", SAKURA_PINK),
+        // Row 3 — Morandi & Pastels
+        PaletteColor("mist_blue", "雾霾蓝", MIST_BLUE),
+        PaletteColor("matcha", "抹茶绿", MATCHA_GREEN),
+        PaletteColor("lavender", "薰衣草", LAVENDER_SOFT),
+        PaletteColor("peach", "蜜桃杏", PEACH_CREAM),
+        PaletteColor("rose_dust", "豆沙粉", ROSE_DUST),
+        PaletteColor("butter", "奶油黄", BUTTER_YELLOW),
+        // Row 4 — Deep & Sketch + Eraser
+        PaletteColor("caramel", "焦糖棕", CARAMEL_BROWN),
+        PaletteColor("forest", "森林绿", FOREST_GREEN),
+        PaletteColor("indigo", "深海靛", DEEP_INDIGO),
+        PaletteColor("slate", "石墨灰", SLATE_GRAY),
+        PaletteColor("charcoal", "炭墨黑", CHARCOAL_BLACK),
         PaletteColor("eraser", "漂白橡皮", BLEACH_WHITE, isEraser = true),
     )
+
+    /**
+     * Builds a custom [PaletteColor] from continuous `hueDeg` in `[0..360]` and artistic `tone` in `[0..1]`:
+     * - `tone = 0.0` -> deep shadow (`S = 0.92, V = 0.16`)
+     * - `tone = 0.5` -> pure vivid pigment (`S = 1.00, V = 1.00`)
+     * - `tone = 1.0` -> light pastel tint (`S = 0.14, V = 1.00`)
+     */
+    fun customFromHueAndTone(hueDeg: Float, tone: Float): PaletteColor {
+        val h = ((hueDeg % 360f) + 360f) % 360f
+        val t = tone.coerceIn(0f, 1f)
+        val s: Float
+        val v: Float
+        if (t <= 0.5f) {
+            val k = t / 0.5f
+            s = 0.92f + 0.08f * k
+            v = 0.16f + 0.84f * k
+        } else {
+            val k = (t - 0.5f) / 0.5f
+            s = 1.0f - 0.86f * k
+            v = 1.0f
+        }
+        val argb = hsvToArgb(h, s, v)
+        val hex = formatHexRgb(argb)
+        return PaletteColor(id = "custom_$hex", nameZh = "自定义 $hex", argb = argb)
+    }
+
+    /** Extracts approximate `(hueDeg, tone)` from an ARGB color to keep mixer sliders synchronized. */
+    fun toHueAndTone(argb: Int): Pair<Float, Float> {
+        val r = ((argb ushr 16) and 0xFF) / 255f
+        val g = ((argb ushr 8) and 0xFF) / 255f
+        val b = (argb and 0xFF) / 255f
+        val cMax = max(r, max(g, b))
+        val cMin = min(r, min(g, b))
+        val delta = cMax - cMin
+
+        val hue = when {
+            delta < 1e-4f -> 200f
+            cMax == r -> 60f * (((g - b) / delta) % 6f)
+            cMax == g -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }.let { if (it < 0f) it + 360f else it }
+
+        val sat = if (cMax < 1e-4f) 0f else delta / cMax
+        val value = cMax
+        val tone = if (value < 0.96f) {
+            ((value - 0.16f) / 0.84f * 0.5f).coerceIn(0f, 0.5f)
+        } else {
+            (0.5f + ((1f - sat) / 0.86f) * 0.5f).coerceIn(0.5f, 1f)
+        }
+        return Pair(hue, tone)
+    }
+
+    fun hsvToArgb(hueDeg: Float, saturation: Float, value: Float): Int {
+        val h = ((hueDeg % 360f) + 360f) % 360f
+        val s = saturation.coerceIn(0f, 1f)
+        val v = value.coerceIn(0f, 1f)
+        val c = v * s
+        val x = c * (1f - abs((h / 60f) % 2f - 1f))
+        val m = v - c
+        val (rp, gp, bp) = when {
+            h < 60f -> Triple(c, x, 0f)
+            h < 120f -> Triple(x, c, 0f)
+            h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c)
+            h < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        val r = ((rp + m) * 255f).roundToInt().coerceIn(0, 255)
+        val g = ((gp + m) * 255f).roundToInt().coerceIn(0, 255)
+        val b = ((bp + m) * 255f).roundToInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    fun formatHexRgb(argb: Int): String = String.format("#%06X", argb and 0xFFFFFF)
 
     val teamPresets: List<TeamColorPreset> = listOf(
         TeamColorPreset("cyber", "电光青 vs 品红", ELECTRIC_CYAN, NEON_MAGENTA),
