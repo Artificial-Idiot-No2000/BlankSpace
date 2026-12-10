@@ -7,12 +7,14 @@ import com.blankcanvas.spatial.core.battle.BattleRank
 import com.blankcanvas.spatial.core.battle.BattleStateMachine
 import com.blankcanvas.spatial.core.battle.BattleWinner
 import com.blankcanvas.spatial.core.mesh.CustomRoomLoader
+import com.blankcanvas.spatial.core.mesh.GazeScanSimulator
 import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
 import com.blankcanvas.spatial.core.mesh.PaintColor
 import com.blankcanvas.spatial.core.mesh.ScanGuideTracker
 import com.blankcanvas.spatial.core.mesh.ScanPhase
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.SemanticHudGroup
+import com.blankcanvas.spatial.core.mesh.SpatialTileSplitter
 import com.blankcanvas.spatial.core.mesh.SubdividedMeshBuilder
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
@@ -504,5 +506,47 @@ class BlankCanvasCoreTest {
         val rFinal = buf.get(0).toInt() and 0xFF
         val bFinal = buf.get(2).toInt() and 0xFF
         assertTrue("Expected settled paper white (r=$rFinal, b=$bFinal)", kotlin.math.abs(bFinal - rFinal) <= 10)
+    }
+
+    @Test
+    fun spatialTileSplitterAndGazeScanSimulatorRevealProgressivelyByGaze() {
+        // 4m x 4m room floor -> must split into multiple spatial tiles preserving total triangle count
+        val bigFloor = SubdividedMeshBuilder(SemanticCategory.FLOOR).apply {
+            addSubdividedQuad(
+                origin = Vec3f(-2f, 0f, 2f),
+                uAxis = Vec3f(4f, 0f, 0f),
+                vAxis = Vec3f(0f, 0f, -4f),
+                stepMeters = 0.4f,
+            )
+        }.build("big_floor", "Floor")
+        val tiles = SpatialTileSplitter.splitLargeChunkIfNeeded(bigFloor, tileSizeMeters = 1.45f)
+        assertTrue("Expected >= 4 spatial tiles, got ${tiles.size}", tiles.size >= 4)
+        assertEquals(bigFloor.triangleCount, tiles.sumOf { it.triangleCount })
+
+        // Stage two distinct objects: one in front (-Z), one to the right (+X)
+        val frontWall = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(Vec3f(-0.4f, 0.5f, -2.2f), Vec3f(0.8f, 0f, 0f), Vec3f(0f, 0.8f, 0f), 0.2f)
+        }.build("front_obj", "Front")
+        val rightWall = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(Vec3f(2.2f, 0.5f, -0.4f), Vec3f(0f, 0f, 0.8f), Vec3f(0f, 0.8f, 0f), 0.2f)
+        }.build("right_obj", "Right")
+
+        val sim = GazeScanSimulator(paceIntervalMs = 50L)
+        sim.stageChunk(frontWall)
+        sim.stageChunk(rightWall)
+        assertEquals(2, sim.pendingCount)
+
+        // Looking straight ahead (-Z) reveals ONLY front_obj; right_obj stays staged!
+        val eye = Vec3f(0f, 1.4f, 0f)
+        val frontBatch = sim.pollVisibleTiles(eye, Vec3f(0f, 0f, -1f), nowMs = 1000L, maxPerCall = 4)
+        assertEquals(1, frontBatch.size)
+        assertEquals("front_obj", frontBatch.first().id)
+        assertEquals(1, sim.pendingCount)
+
+        // Turning head right (+X) now reveals right_obj!
+        val rightBatch = sim.pollVisibleTiles(eye, Vec3f(1f, 0f, 0f), nowMs = 1100L, maxPerCall = 4)
+        assertEquals(1, rightBatch.size)
+        assertEquals("right_obj", rightBatch.first().id)
+        assertEquals(0, sim.pendingCount)
     }
 }

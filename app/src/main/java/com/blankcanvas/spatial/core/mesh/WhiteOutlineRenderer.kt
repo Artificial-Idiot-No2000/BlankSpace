@@ -309,6 +309,16 @@ class WhiteOutlineRenderer {
      * folds are 100% ray-hittable. Invoked once when the user locks the space.
      */
     fun attachMissingCollisions() {
+        attachMissingCollisionsBatch(Int.MAX_VALUE)
+    }
+
+    /**
+     * Time-sliced collision builder attaching at most [maxPerFrame] double-sided static mesh
+     * colliders per render frame so locking 50–100 tiles never freezes the VR compositor.
+     * Returns the number of colliders attached during this call (`0` when all are complete).
+     */
+    fun attachMissingCollisionsBatch(maxPerFrame: Int = 5): Int {
+        var attached = 0
         for (rendered in renderedChunks.values) {
             if (rendered.hasCollision) continue
             runCatching {
@@ -319,7 +329,10 @@ class WhiteOutlineRenderer {
             }.onFailure {
                 Log.w(TAG, "Failed to attach collision for ${rendered.chunkId}: ${it.message}")
             }
+            attached++
+            if (attached >= maxPerFrame) break
         }
+        return attached
     }
 
     private fun buildCanvasCollisionComponent(fillMesh: MeshResource): CollisionComponent =

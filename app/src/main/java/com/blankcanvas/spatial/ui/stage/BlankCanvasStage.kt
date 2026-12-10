@@ -748,26 +748,18 @@ private fun GuidedScanCompassBanner(
     onLockSpace: () -> Unit,
     onSwitchMockRoom: () -> Unit,
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "scanPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 950, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulseAlpha",
-    )
+    // Keep continuous 60fps pulsing in native 3D ECS (SpatialScanWaveEffect) instead of
+    // infinite Compose recompositions on AttachmentPanel (which throttles SurfaceComposerClient IPC).
     val animatedProgress by animateFloatAsState(
         targetValue = guide.progress.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
         label = "scanProgress",
     )
 
     val borderColor = if (guide.isReadyToLock) {
-        CloudCrystalTokens.AccentEmerald.copy(alpha = 0.55f + 0.45f * pulseAlpha)
+        CloudCrystalTokens.AccentEmerald
     } else {
-        CloudCrystalTokens.AccentCyan.copy(alpha = 0.55f + 0.35f * pulseAlpha)
+        CloudCrystalTokens.AccentCyan
     }
 
     val hasWall = SemanticCategory.WALL in guide.discoveredCategories
@@ -800,7 +792,6 @@ private fun GuidedScanCompassBanner(
             sectorCoverage = guide.sectorCoverage,
             activeSectorIndex = guide.activeSectorIndex,
             progress = animatedProgress,
-            pulseAlpha = pulseAlpha,
             isReady = guide.isReadyToLock,
         )
 
@@ -856,7 +847,7 @@ private fun GuidedScanCompassBanner(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val ctaBg = if (guide.isReadyToLock) {
-                CloudCrystalTokens.AccentEmerald.copy(alpha = 0.84f + 0.16f * pulseAlpha)
+                CloudCrystalTokens.AccentEmerald
             } else {
                 CloudCrystalTokens.UnselectedPillFill
             }
@@ -912,7 +903,6 @@ private fun ScanCompassRing(
     sectorCoverage: List<Boolean>,
     activeSectorIndex: Int,
     progress: Float,
-    pulseAlpha: Float,
     isReady: Boolean,
 ) {
     Box(
@@ -933,10 +923,10 @@ private fun ScanCompassRing(
                 val isCurrentGaze = i == activeSectorIndex
                 val segColor = when {
                     isCurrentGaze && covered -> Color(0xFFFFFFFF)
-                    isCurrentGaze -> CloudCrystalTokens.AccentGold.copy(alpha = 0.55f + 0.45f * pulseAlpha)
+                    isCurrentGaze -> CloudCrystalTokens.AccentGold
                     covered && isReady -> CloudCrystalTokens.AccentEmerald
                     covered -> CloudCrystalTokens.AccentCyan
-                    else -> Color(0xFF334155).copy(alpha = 0.55f + 0.25f * pulseAlpha)
+                    else -> Color(0xFF334155)
                 }
                 drawArc(
                     color = segColor,

@@ -84,9 +84,12 @@ class VertexPaintEngine(
         }
     }
 
-    fun upsertChunk(meshData: SpatialMeshChunkData): PaintableChunk = synchronized(lock) {
-        val chunk = PaintableChunk(meshData)
-        chunks[meshData.id] = chunk
+    fun upsertChunk(meshData: SpatialMeshChunkData): PaintableChunk =
+        upsertPreparedChunk(PaintableChunk(meshData))
+
+    /** Registers a [PaintableChunk] already constructed (with BVH & SpatialHash) on a background worker. */
+    fun upsertPreparedChunk(chunk: PaintableChunk): PaintableChunk = synchronized(lock) {
+        chunks[chunk.id] = chunk
         recomputeGlobalStatsLocked()
         chunk
     }

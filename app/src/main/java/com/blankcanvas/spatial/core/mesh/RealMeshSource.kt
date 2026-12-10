@@ -381,8 +381,8 @@ class RealMeshSource : SpatialMeshSource {
 
     companion object {
         private const val TAG = "RealMeshSource"
-        // Throttle per-chunk SLAM UPDATED events to <= 2 Hz to prevent main-thread stutter
-        private const val UPDATE_THROTTLE_MS = 500L
+        // Throttle per-chunk SLAM UPDATED events to prevent redundant full-room rebuild storms during scan
+        private const val UPDATE_THROTTLE_MS = 4_000L
         // cos(42 degrees) ~= 0.7431: keeps crisp 90°/60° architectural corners while preventing
         // wavy cloth/curtains from turning into cluttered black scribble.
         private const val CREASE_COS_THRESHOLD = 0.7431f
