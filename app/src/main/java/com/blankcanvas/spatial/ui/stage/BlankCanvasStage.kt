@@ -259,15 +259,43 @@ fun BlankCanvasStage() {
                     }
                 }
                 SpatialWindowCommand.OpenToolboxWindow -> {
-                    BlankCanvasCoordinator.notifyUiInteraction(320L)
+                    BlankCanvasCoordinator.notifyUiInteraction(380L)
+                    // Auto-hide 3D Floating Palette so it never overlaps or blocks the Toolbox menu
+                    if (BlankCanvasCoordinator.isPalette3DVisible.value) {
+                        BlankCanvasCoordinator.setSpatialPalette3DVisible(false)
+                    }
                     runCatching {
-                        if (BlankCanvasCoordinator.shouldResummonToolboxToCenter()) {
-                            // Menu is open behind/outside the user's current FOV: close & reopen to center it!
+                        if (BlankCanvasCoordinator.isToolboxMounted) {
+                            // Always force-resummon to current eye center when user explicitly taps "打开菜单"
+                            // (handles dragged-away, wall-occluded, minimized, or stale-anchor windows cleanly!)
                             spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                            var waitedMs = 0L
+                            while (BlankCanvasCoordinator.isToolboxMounted && waitedMs < 480L) {
+                                delay(30L)
+                                waitedMs += 30L
+                            }
                             delay(90L)
                         }
                         BlankCanvasCoordinator.recordToolboxSpawnPose()
                         spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+
+                        // Self-healing fallback: if PICO WorldSpace kept a stale minimized/zombie container
+                        // while Compose was disposed, force-close and re-open cleanly so the button NEVER deadlocks!
+                        var openWaitMs = 0L
+                        while (!BlankCanvasCoordinator.isToolboxMounted && openWaitMs < 360L) {
+                            delay(40L)
+                            openWaitMs += 40L
+                        }
+                        if (!BlankCanvasCoordinator.isToolboxMounted) {
+                            Log.w(TAG, "Toolbox did not mount on first open; force-cycling WindowContainer")
+                            spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                            delay(220L)
+                            BlankCanvasCoordinator.recordToolboxSpawnPose()
+                            spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                        }
+                        Log.i(TAG, "Toolbox window summoned to current FOV center (mounted=${BlankCanvasCoordinator.isToolboxMounted})")
+                    }.onFailure {
+                        Log.w(TAG, "Failed to open Toolbox window: ${it.message}")
                     }
                 }
                 SpatialWindowCommand.CloseToolboxWindow -> {
@@ -277,11 +305,19 @@ fun BlankCanvasStage() {
                     }
                 }
                 SpatialWindowCommand.ToggleToolboxWindow -> {
-                    BlankCanvasCoordinator.notifyUiInteraction(320L)
+                    BlankCanvasCoordinator.notifyUiInteraction(380L)
                     runCatching {
                         if (BlankCanvasCoordinator.isToolboxMounted) {
                             if (BlankCanvasCoordinator.shouldResummonToolboxToCenter()) {
+                                if (BlankCanvasCoordinator.isPalette3DVisible.value) {
+                                    BlankCanvasCoordinator.setSpatialPalette3DVisible(false)
+                                }
                                 spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                                var waitedMs = 0L
+                                while (BlankCanvasCoordinator.isToolboxMounted && waitedMs < 480L) {
+                                    delay(30L)
+                                    waitedMs += 30L
+                                }
                                 delay(90L)
                                 BlankCanvasCoordinator.recordToolboxSpawnPose()
                                 spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
@@ -289,6 +325,9 @@ fun BlankCanvasStage() {
                                 spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                             }
                         } else {
+                            if (BlankCanvasCoordinator.isPalette3DVisible.value) {
+                                BlankCanvasCoordinator.setSpatialPalette3DVisible(false)
+                            }
                             BlankCanvasCoordinator.recordToolboxSpawnPose()
                             spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                         }
