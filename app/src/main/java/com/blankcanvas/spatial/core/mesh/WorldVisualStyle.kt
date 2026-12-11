@@ -31,6 +31,7 @@ enum class WorldVisualStyle(
     // UV tiling scale per meter for wall/floor vs furniture textures
     val roomUvScale: Float = 0.72f,
     val furnitureUvScale: Float = 1.25f,
+    val usesPbr: Boolean = false,
     val accentGridSpacingMeters: Float = 0f,
     val accentGridR: Float = 0f,
     val accentGridG: Float = 0f,
@@ -51,13 +52,14 @@ enum class WorldVisualStyle(
         silhouetteR = 0.05f,
         silhouetteG = 0.07f,
         silhouetteB = 0.11f,
+        usesPbr = false,
     ),
 
     TOY_BRICK(
         id = "toy_brick",
         nameZh = "木玩小镇",
         shortNameZh = "木玩小镇",
-        subtitleZh = "双人成行风格 · 云朵壁纸与红顶木屋",
+        subtitleZh = "双人成行风格 · 8区质感与真实PBR光照",
         previewAccentArgb = 0xFFE0423F.toInt(),
         previewBgArgb = 0xFF6B8FB5.toInt(),
         contourR = 0.24f,
@@ -68,13 +70,14 @@ enum class WorldVisualStyle(
         silhouetteB = 0.07f,
         roomUvScale = 0.58f,
         furnitureUvScale = 1.35f,
+        usesPbr = true,
     ),
 
     GOLDEN_AFTERNOON(
         id = "golden_afternoon",
         nameZh = "午后暖阳",
         shortNameZh = "午后暖阳",
-        subtitleZh = "四点半窗格日光 · 紫蓝冷影浮尘",
+        subtitleZh = "四点半窗格日光 · 水彩灰泥与蜂蜜橡木",
         previewAccentArgb = 0xFFF59E0B.toInt(),
         previewBgArgb = 0xFFFFF4DC.toInt(),
         contourR = 0.30f,
@@ -85,13 +88,14 @@ enum class WorldVisualStyle(
         silhouetteB = 0.14f,
         roomUvScale = 0.70f,
         furnitureUvScale = 1.20f,
+        usesPbr = false,
     ),
 
     SCIFI_DECK(
         id = "scifi_deck",
         nameZh = "星际科幻",
         shortNameZh = "星际科幻",
-        subtitleZh = "航天钛银舱壁 · 铆钉甲板全息舱",
+        subtitleZh = "航天钛银舱壁 · 真实PBR金属高光甲板",
         previewAccentArgb = 0xFF38BDF8.toInt(),
         previewBgArgb = 0xFF1F2E44.toInt(),
         contourR = 0.28f,
@@ -102,6 +106,7 @@ enum class WorldVisualStyle(
         silhouetteB = 0.98f,
         roomUvScale = 0.65f,
         furnitureUvScale = 1.15f,
+        usesPbr = true,
     );
 
     /**
@@ -139,13 +144,12 @@ enum class WorldVisualStyle(
     }
 
     /**
-     * "It Takes Two" Rose's Playroom / Train Station warm desk-lamp lighting multiplier:
-     * - Walls/Floor/Ceiling stay bright & warmly lit (`0.84..1.00`) so the 512x512 hand-painted
-     *   cloud wallpaper, woven green felt carpet, and nursery timber ceiling shine warmly with
-     *   ZERO eerie dark/blue Backrooms shadows!
-     * - Large flat furniture tops (`isLargeFlatTop = true`) receive the iconic Train-Station
-     *   Painted Crimson-Red wood glaze (`(1.00, 0.30, 0.25)`) letting wood grain peek through;
-     *   vertical wooden furniture sides & organic objects stay warm hand-carved honey/walnut oak!
+     * "It Takes Two" Wooden Toy Town vertex tint multiplier (paired with 8 dedicated 512x512 zone
+     * textures + real PICO [PhysicallyBasedMaterial] 2-point studio directional lights):
+     * - Keeps vertex multipliers bright and neutral (`0.93..1.00`) so real PBR directional lights
+     *   and specular highlights sculpt the room cleanly without double-darkening or muddying the
+     *   8 distinct architectural textures (cloud wallpaper, woven green carpet, crimson roof
+     *   shingles, hand-carved oak, gingham fabric, glazed ceramic/brass, stitched felt foliage).
      */
     private fun shadeToyTownLit(
         nx: Float,
@@ -155,40 +159,22 @@ enum class WorldVisualStyle(
         groupHash: Int,
         isLargeFlatTop: Boolean,
     ): Triple<Int, Int, Int> {
-        // Gentle, inviting nursery desk-lamp illumination (never dark or eerie!)
-        val lamp = (nx * 0.32f + ny * 0.78f + nz * 0.42f).coerceIn(-1f, 1f)
-        val lightR = 0.86f + lamp * 0.14f
-        val lightG = 0.84f + lamp * 0.14f
-        val lightB = 0.80f + lamp * 0.13f
-
-        return when (category) {
-            SemanticCategory.WALL,
-            SemanticCategory.FLOOR,
-            SemanticCategory.CEILING -> {
-                // Keep textures bright, crisp, and warmly lit with zero harsh shadow bands
-                toRgbBytes(lightR, lightG, lightB)
-            }
-            else -> {
-                val h = groupHash and 0x7FFFFFFF
-                if (isLargeFlatTop) {
-                    // Iconic It Takes Two Train-Station painted crimson-red or mustard wooden roof cap!
-                    val (tr, tg, tb) = if ((h % 3) != 2) {
-                        Triple(0.98f, 0.28f, 0.24f) // Painted Crimson-Red Wood Glaze
-                    } else {
-                        Triple(1.00f, 0.82f, 0.34f) // Painted Warm Mustard-Yellow Wood Glaze
-                    }
-                    toRgbBytes(tr * lightR, tg * lightG, tb * lightB)
-                } else {
-                    // Natural carved wood warmth variation across furniture pieces (honey / walnut / warm birch)
-                    val (wr, wg, wb) = when (h % 3) {
-                        0 -> Triple(1.00f, 0.96f, 0.90f) // Honey Oak Wood
-                        1 -> Triple(0.90f, 0.82f, 0.72f) // Warm Walnut Wood
-                        else -> Triple(1.00f, 0.98f, 0.94f) // Light Birch Toy Wood
-                    }
-                    toRgbBytes(wr * lightR, wg * lightG, wb * lightB)
-                }
-            }
+        val softFill = (nx * 0.22f + ny * 0.65f + nz * 0.32f).coerceIn(-1f, 1f)
+        val ao = 0.96f + softFill * 0.04f
+        if (category == SemanticCategory.WALL ||
+            category == SemanticCategory.FLOOR ||
+            category == SemanticCategory.CEILING ||
+            isLargeFlatTop
+        ) {
+            return toRgbBytes(ao, ao * 0.99f, ao * 0.97f)
         }
+        val h = groupHash and 0x7FFFFFFF
+        val (wr, wg, wb) = when (h % 3) {
+            0 -> Triple(1.00f, 0.98f, 0.95f)
+            1 -> Triple(0.95f, 0.91f, 0.87f)
+            else -> Triple(0.99f, 0.99f, 0.97f)
+        }
+        return toRgbBytes(wr * ao, wg * ao, wb * ao)
     }
 
     /**
@@ -227,8 +213,10 @@ enum class WorldVisualStyle(
     }
 
     /**
-     * Sci-Fi Aerospace Observation Deck cabin lighting multiplier applied over machined titanium
-     * bulkhead, armored gunmetal deck, skylight ceiling, and brushed titanium module textures!
+     * Sci-Fi Aerospace Observation Deck vertex tint multiplier (paired with 8 dedicated 512x512
+     * aerospace textures + real PICO [PhysicallyBasedMaterial] metallic reflections & 2-point
+     * starlight/cyan directional lights): stays bright and neutral (`0.92..1.00`) to avoid
+     * double-darkening with PBR lighting.
      */
     private fun shadeSciFiDeckLit(
         py: Float,
@@ -238,17 +226,16 @@ enum class WorldVisualStyle(
         category: SemanticCategory,
     ): Triple<Int, Int, Int> {
         val heightFactor = ((py - 0.15f) / 2.6f).coerceIn(0f, 1f)
-        val topLight = (nx * 0.22f + ny * 0.88f + nz * 0.36f).coerceIn(-1f, 1f)
+        val softFill = (nx * 0.20f + ny * 0.75f + nz * 0.30f).coerceIn(-1f, 1f)
         val base = when (category) {
-            SemanticCategory.CEILING -> 0.94f
-            SemanticCategory.WALL -> 0.78f + heightFactor * 0.22f
-            else -> 0.82f + topLight * 0.18f
+            SemanticCategory.CEILING -> 0.99f
+            SemanticCategory.WALL -> 0.92f + heightFactor * 0.08f
+            else -> 0.94f + softFill * 0.06f
         }
-        val rim = (1f - abs(ny)).pow(2f) * 0.08f
         return toRgbBytes(
-            (base * 0.94f).coerceIn(0f, 1f),
-            (base * 0.98f + rim * 0.6f).coerceIn(0f, 1f),
-            (base * 1.00f + rim).coerceIn(0f, 1f),
+            (base * 0.96f).coerceIn(0f, 1f),
+            (base * 0.99f).coerceIn(0f, 1f),
+            base.coerceIn(0f, 1f),
         )
     }
 

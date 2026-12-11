@@ -211,6 +211,9 @@ object BlankCanvasCoordinator {
     private val _worldVisualStyle = MutableStateFlow(WorldVisualStyle.PURE_WHITE_INK)
     val worldVisualStyle: StateFlow<WorldVisualStyle> = _worldVisualStyle.asStateFlow()
 
+    private val _showStyleOutlines = MutableStateFlow(false)
+    val showStyleOutlines: StateFlow<Boolean> = _showStyleOutlines.asStateFlow()
+
     private val _isPalette3DVisible = MutableStateFlow(false)
     val isPalette3DVisible: StateFlow<Boolean> = _isPalette3DVisible.asStateFlow()
 
@@ -646,6 +649,15 @@ object BlankCanvasCoordinator {
         worldAtmosphereFx.setStyle(style, enabled = _isSpaceLocked.value)
         soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.9f, 0.55f)
         _statusBanner.value = "空间世界已切换：${style.nameZh}（保留全部笔迹）"
+    }
+
+    /** Toggles architectural outlines on stylized worlds (`PURE_WHITE_INK` always retains crisp ink lines). */
+    fun setShowStyleOutlines(show: Boolean) {
+        notifyUiInteraction(220L)
+        if (_showStyleOutlines.value == show) return
+        _showStyleOutlines.value = show
+        renderer.setShowStyleOutlines(show)
+        _statusBanner.value = if (show) "风格描边：已开启" else "风格描边：已关闭（纯净质感）"
     }
 
     fun toggleSpatialPalette3D() {

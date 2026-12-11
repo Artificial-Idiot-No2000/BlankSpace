@@ -92,6 +92,7 @@ fun CloudCrystalSectionCard(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
@@ -115,12 +116,18 @@ fun CloudCrystalSectionCard(
                 fontWeight = FontWeight.SemiBold,
                 color = CloudCrystalTokens.TextPrimary,
             )
-            if (subtitle != null) {
-                Text(
-                    text = subtitle,
-                    fontSize = 12.sp,
-                    color = CloudCrystalTokens.TextSecondary,
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.sp,
+                        color = CloudCrystalTokens.TextSecondary,
+                    )
+                }
+                trailing?.invoke()
             }
         }
         content()

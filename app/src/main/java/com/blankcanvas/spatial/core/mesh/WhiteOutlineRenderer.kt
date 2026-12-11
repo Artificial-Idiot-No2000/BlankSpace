@@ -4,15 +4,20 @@ import android.util.Log
 import com.blankcanvas.spatial.core.paint.PaintableChunk
 import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.CollisionComponent
+import com.pico.spatial.core.ecs.DirectionalLightComponent
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.InteractableComponent
+import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.ModelEntity
+import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
+import com.pico.spatial.core.ecs.resource.Material
 import com.pico.spatial.core.ecs.resource.MaterialCullingMode
 import com.pico.spatial.core.ecs.resource.MeshIndexSizeType
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.MeshVertexAttribute
 import com.pico.spatial.core.ecs.resource.MeshVertexAttributeType
+import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
 import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
 import com.pico.spatial.core.ecs.resource.PolygonFillMode
 import com.pico.spatial.core.ecs.resource.PrimitiveType
@@ -25,6 +30,7 @@ import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.ecs.simulation.CollisionFilter
 import com.pico.spatial.core.ecs.simulation.CollisionGroup
 import com.pico.spatial.core.math.Color4
+import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
 import java.nio.ByteOrder
 
@@ -91,6 +97,7 @@ class WhiteOutlineRenderer {
         val collisionMesh: MeshResource?,
         val chunks: List<PaintableChunk>,
         val bounds: BoundingBox,
+        var outlineAttached: Boolean = true,
         var silhouetteAttached: Boolean = true,
         var styleAccentEntity: ModelEntity? = null,
         var styleAccentMesh: MeshResource? = null,
@@ -104,6 +111,11 @@ class WhiteOutlineRenderer {
 
     private val styleTextures = ProceduralStyleTextures()
     private val zoneFillMaterials = HashMap<SurfaceZone, UnlitMaterial>()
+    private val zonePbrMaterials = HashMap<SurfaceZone, PhysicallyBasedMaterial>()
+    private var studioKeyLightEntity: Entity? = null
+    private var studioFillLightEntity: Entity? = null
+    private var studioLightsAttached: Boolean = false
+    private var showStyleOutlines: Boolean = false
     private var sharedFillMaterial: UnlitMaterial? = null
     private var sharedOutlineMaterial: UnlitMaterial? = null
     private var sharedSilhouetteMaterial: UnlitMaterial? = null
@@ -118,16 +130,30 @@ class WhiteOutlineRenderer {
 
     /**
      * Switches the active [WorldVisualStyle] instantaneously across the entire scanned room
-     * (swapping all 4 seamless 512x512 zone textures + vertex lighting + contours) without losing any paint strokes!
+     * (swapping all 8 seamless 512x512 zone textures + Unlit/PBR materials + 2-point studio lights
+     * + vertex shading + contours) without losing any paint strokes!
      */
     fun setWorldVisualStyle(style: WorldVisualStyle, chunks: Collection<PaintableChunk>) {
         if (currentWorldStyle == style) return
         currentWorldStyle = style
+        syncStudioLightsForStyle()
         applyActiveTexturesToZoneMaterials()
+        syncBakedBatchZoneMaterials()
         applyActiveStyleToLineAndSilhouetteMaterials()
+        syncOutlineAndSilhouetteAttachment()
         chunks.forEach { it.markDirty() }
         syncDirtyChunks(chunks)
         rebuildStyleOverlaysForBakedBatch()
+    }
+
+    /**
+     * Toggles architectural ink outlines & 360° silhouettes for non-white stylized worlds
+     * (`PURE_WHITE_INK` and active scan mode always keep outlines ON).
+     */
+    fun setShowStyleOutlines(show: Boolean) {
+        if (showStyleOutlines == show) return
+        showStyleOutlines = show
+        syncOutlineAndSilhouetteAttachment()
     }
 
     /**
@@ -170,7 +196,9 @@ class WhiteOutlineRenderer {
                 rendered.chunkRef.markDirty()
             }
         }
+        syncStudioLightsForStyle()
         applyActiveStyleToLineAndSilhouetteMaterials()
+        syncOutlineAndSilhouetteAttachment()
         updateTargetAlpha()
     }
 
@@ -202,7 +230,7 @@ class WhiteOutlineRenderer {
     /** Advances smooth opacity dissolve transitions and per-chunk ink-wash reveal sweeps. */
     fun updateVisualTransitions(deltaTimeSec: Float) {
         val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
-        if (sharedFillMaterial != null || zoneFillMaterials.isNotEmpty()) {
+        if (sharedFillMaterial != null || zoneFillMaterials.isNotEmpty() || zonePbrMaterials.isNotEmpty()) {
             val diff = targetRenderedAlpha - currentRenderedAlpha
             if (kotlin.math.abs(diff) < 0.003f) {
                 if (currentRenderedAlpha != targetRenderedAlpha) {
@@ -249,6 +277,9 @@ class WhiteOutlineRenderer {
         for (mat in zoneFillMaterials.values) {
             applyAlphaToMaterial(mat, alpha)
         }
+        for (mat in zonePbrMaterials.values) {
+            applyAlphaToPbrMaterial(mat, alpha)
+        }
         sharedSilhouetteMaterial?.let { applyAlphaToSilhouette(it, alpha.coerceIn(0.18f, 1.0f)) }
     }
 
@@ -267,12 +298,66 @@ class WhiteOutlineRenderer {
         }
     }
 
+    private fun applyAlphaToPbrMaterial(mat: PhysicallyBasedMaterial, alpha: Float) {
+        val a = alpha.coerceIn(0.18f, 1.0f)
+        if (a >= 0.992f) {
+            mat.setBlendingMode(BlendingMode.OPAQUE)
+            mat.setOpacity(1.0f)
+            mat.setBaseColor(Color4.WHITE)
+            mat.setDepthWrite(true)
+        } else {
+            mat.setBlendingMode(BlendingMode.TRANSPARENT)
+            mat.setOpacity(a)
+            mat.setBaseColor(Color4(1f, 1f, 1f, a))
+            mat.setDepthWrite(a > 0.35f)
+        }
+    }
+
+    private fun shouldUsePbrNow(): Boolean = currentWorldStyle.usesPbr && !scanningPreviewActive
+
+    private fun shouldDisplayOutlinesNow(): Boolean =
+        scanningPreviewActive || currentWorldStyle == WorldVisualStyle.PURE_WHITE_INK || showStyleOutlines
+
+    private fun activeMaterialForZone(zone: SurfaceZone): Material =
+        if (shouldUsePbrNow()) getOrCreateZonePbrMaterial(zone) else getOrCreateZoneFillMaterial(zone)
+
+    private fun syncBakedBatchZoneMaterials() {
+        val batch = bakedBatch ?: return
+        for (zf in batch.zoneFills) {
+            runCatching {
+                zf.entity.components.set(ModelComponent(zf.mesh, activeMaterialForZone(zf.zone)))
+            }.onFailure { Log.w(TAG, "Failed to swap material for ${zf.zone}: ${it.message}") }
+        }
+    }
+
     private fun applyActiveTexturesToZoneMaterials() {
         for ((zone, mat) in zoneFillMaterials) {
             runCatching {
                 mat.setBaseColorTextureParameter(styleTextures.getTextureParameter(currentWorldStyle, zone))
-            }.onFailure { Log.w(TAG, "Failed to update texture for $zone: ${it.message}") }
+            }.onFailure { Log.w(TAG, "Failed to update unlit texture for $zone: ${it.message}") }
         }
+        if (shouldUsePbrNow()) {
+            for ((zone, pbrMat) in zonePbrMaterials) {
+                syncPbrPropertiesForStyle(zone, pbrMat)
+            }
+        }
+    }
+
+    private fun syncPbrPropertiesForStyle(zone: SurfaceZone, mat: PhysicallyBasedMaterial) {
+        runCatching {
+            mat.setBaseColorTextureParameter(styleTextures.getTextureParameter(currentWorldStyle, zone))
+            if (currentWorldStyle == WorldVisualStyle.TOY_BRICK) {
+                mat.setRoughness(zone.toyRoughness)
+                mat.setMetallic(zone.toyMetallic)
+                // Gentle warm ambient lift keeps shadow crevices rich & vibrant without milky washout
+                mat.setEmissiveColor(Color4(0.055f, 0.048f, 0.042f, 1.0f))
+            } else {
+                mat.setRoughness(zone.scifiRoughness)
+                mat.setMetallic(zone.scifiMetallic)
+                mat.setEmissiveColor(Color4(0.045f, 0.075f, 0.115f, 1.0f))
+            }
+            applyAlphaToPbrMaterial(mat, currentRenderedAlpha)
+        }.onFailure { Log.w(TAG, "Failed to sync PBR properties for $zone: ${it.message}") }
     }
 
     private fun getOrCreateZoneFillMaterial(zone: SurfaceZone): UnlitMaterial {
@@ -284,18 +369,121 @@ class WhiteOutlineRenderer {
             setApplyToneMapping(false)
             runCatching {
                 setBaseColorTextureParameter(styleTextures.getTextureParameter(currentWorldStyle, zone))
-            }.onFailure { Log.w(TAG, "Failed to bind initial texture for $zone: ${it.message}") }
+            }.onFailure { Log.w(TAG, "Failed to bind initial unlit texture for $zone: ${it.message}") }
             applyAlphaToMaterial(this, currentRenderedAlpha)
             toGlobal()
         }.also { zoneFillMaterials[zone] = it }
     }
 
+    private fun getOrCreateZonePbrMaterial(zone: SurfaceZone): PhysicallyBasedMaterial {
+        zonePbrMaterials[zone]?.let {
+            syncPbrPropertiesForStyle(zone, it)
+            return it
+        }
+        return PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4.WHITE)
+            setPolygonFillMode(PolygonFillMode.FILL)
+            setCullingMode(MaterialCullingMode.NONE)
+            toGlobal()
+            syncPbrPropertiesForStyle(zone, this)
+        }.also { zonePbrMaterials[zone] = it }
+    }
+
+    /**
+     * Mounts a balanced 2-point studio [DirectionalLightComponent] rig (Key + Soft Fill) whenever
+     * a PBR world (`TOY_BRICK` / `SCIFI_DECK`) is active so walls, roofs, wood, ceramic, and alloy
+     * surfaces exhibit real dynamic directional shading & moving specular highlights at 60 FPS!
+     */
+    private fun syncStudioLightsForStyle() {
+        val wantLights = shouldUsePbrNow()
+        if (!wantLights) {
+            if (studioLightsAttached) {
+                studioKeyLightEntity?.let { runCatching { rootEntity.removeChild(it) } }
+                studioFillLightEntity?.let { runCatching { rootEntity.removeChild(it) } }
+                studioLightsAttached = false
+            }
+            return
+        }
+
+        val isToy = currentWorldStyle == WorldVisualStyle.TOY_BRICK
+        val keyColor = if (isToy) Color4(1.00f, 0.92f, 0.78f, 1.0f) else Color4(0.86f, 0.96f, 1.00f, 1.0f)
+        val keyIntensity = if (isToy) 2.75f else 2.65f
+        val fillColor = if (isToy) Color4(0.76f, 0.82f, 0.98f, 1.0f) else Color4(0.44f, 0.86f, 1.00f, 1.0f)
+        val fillIntensity = if (isToy) 1.15f else 1.15f
+
+        val keyEnt = studioKeyLightEntity ?: Entity().apply {
+            setName("StudioPbrKeyLight")
+            // Shines diagonally down-forward-left like a warm playroom desk lamp / orbital starlight
+            components.set(
+                TransformComponent(
+                    Vector3(0f, 3.0f, 0f),
+                    quatFromNegZToDir(Vec3f(-0.46f, -0.78f, -0.42f)),
+                    Vector3(1f, 1f, 1f),
+                ),
+            )
+            components.set(DirectionalLightComponent(keyColor, keyIntensity, false))
+        }.also { studioKeyLightEntity = it }
+
+        val fillEnt = studioFillLightEntity ?: Entity().apply {
+            setName("StudioPbrFillLight")
+            // Opposing gentle bounce light illuminating back-facing walls & furniture sides
+            components.set(
+                TransformComponent(
+                    Vector3(0f, 2.2f, 0f),
+                    quatFromNegZToDir(Vec3f(0.56f, -0.36f, 0.74f)),
+                    Vector3(1f, 1f, 1f),
+                ),
+            )
+            components.set(DirectionalLightComponent(fillColor, fillIntensity, false))
+        }.also { studioFillLightEntity = it }
+
+        keyEnt.components[DirectionalLightComponent::class.java]?.apply {
+            color = keyColor
+            intensity = keyIntensity
+        }
+        fillEnt.components[DirectionalLightComponent::class.java]?.apply {
+            color = fillColor
+            intensity = fillIntensity
+        }
+
+        if (!studioLightsAttached) {
+            runCatching { rootEntity.addChild(keyEnt) }
+            runCatching { rootEntity.addChild(fillEnt) }
+            studioLightsAttached = true
+        }
+    }
+
+    private fun syncOutlineAndSilhouetteAttachment() {
+        val batch = bakedBatch ?: return
+        val wantOutlines = shouldDisplayOutlinesNow()
+        val wantSilhouette = wantOutlines && currentRenderedAlpha >= 0.992f && !scanningPreviewActive
+
+        batch.outlineEntity?.let { outEnt ->
+            if (wantOutlines && !batch.outlineAttached) {
+                runCatching { batch.containerEntity.addChild(outEnt) }
+                batch.outlineAttached = true
+            } else if (!wantOutlines && batch.outlineAttached) {
+                runCatching { batch.containerEntity.removeChild(outEnt) }
+                batch.outlineAttached = false
+            }
+        }
+        batch.silhouetteEntity?.let { silEnt ->
+            if (wantSilhouette && !batch.silhouetteAttached) {
+                runCatching { batch.containerEntity.addChild(silEnt) }
+                batch.silhouetteAttached = true
+            } else if (!wantSilhouette && batch.silhouetteAttached) {
+                runCatching { batch.containerEntity.removeChild(silEnt) }
+                batch.silhouetteAttached = false
+            }
+        }
+    }
+
     /**
      * Hides the inverted-hull backface shell whenever the surface is semi-transparent
-     * (Holographic Scan Veil or Safety Passthrough) so backfaces never bleed through.
+     * (Holographic Scan Veil or Safety Passthrough) or when style outlines are toggled off.
      */
     private fun applyAlphaToSilhouette(mat: UnlitMaterial, fillAlpha: Float) {
-        val opaque = fillAlpha >= 0.992f && !scanningPreviewActive
+        val opaque = fillAlpha >= 0.992f && !scanningPreviewActive && shouldDisplayOutlinesNow()
         val sr = currentWorldStyle.silhouetteR
         val sg = currentWorldStyle.silhouetteG
         val sb = currentWorldStyle.silhouetteB
@@ -310,17 +498,7 @@ class WhiteOutlineRenderer {
             mat.setBaseColor(Color4(sr, sg, sb, 0.0f))
             mat.setDepthWrite(false)
         }
-        // Detach baked silhouette mesh completely when semi-transparent so GPU skips shading it
-        bakedBatch?.let { batch ->
-            val sil = batch.silhouetteEntity ?: return@let
-            if (opaque && !batch.silhouetteAttached) {
-                batch.containerEntity.addChild(sil)
-                batch.silhouetteAttached = true
-            } else if (!opaque && batch.silhouetteAttached) {
-                batch.containerEntity.removeChild(sil)
-                batch.silhouetteAttached = false
-            }
-        }
+        syncOutlineAndSilhouetteAttachment()
     }
 
     private fun getOrCreateFillMaterial(): UnlitMaterial {
@@ -626,24 +804,51 @@ class WhiteOutlineRenderer {
         val bounds = BoundingBox(center, halfExtent)
 
         try {
-            // 1. Partition locked room triangles into 4 semantic texture zones (WALL, FLOOR, CEILING, FURNITURE),
-            //    each carrying world-space box-projected UV0 so every surface renders with its own seamless 512x512 texture!
-            val zoneIndexBuckets = SurfaceZone.entries.associateWith { ArrayList<Int>(4096) }
-            val zoneChunkRefs = SurfaceZone.entries.associateWith { ArrayList<Int>(2048) }
-            val zoneLocalVertRefs = SurfaceZone.entries.associateWith { ArrayList<Int>(2048) }
-            val zoneVertRemap = SurfaceZone.entries.associateWith { HashMap<Long, Int>(2048) }
+            // 1. Partition locked room triangles into 8 fine semantic architectural material zones
+            //    (WALL, FLOOR, CEILING, FLAT_ROOF_TOP, WOOD_HARD, SOFT_FABRIC, ACCENT_CERAMIC_METAL, FOLIAGE),
+            //    each carrying world-space box-projected UV0 and its own seamless 512x512 texture & PBR settings!
+            val zoneIndexBuckets = SurfaceZone.entries.associateWith { ArrayList<Int>(2048) }
+            val zoneChunkRefs = SurfaceZone.entries.associateWith { ArrayList<Int>(1024) }
+            val zoneLocalVertRefs = SurfaceZone.entries.associateWith { ArrayList<Int>(1024) }
+            val zoneVertRemap = SurfaceZone.entries.associateWith { HashMap<Long, Int>(1024) }
 
             valid.forEachIndexed { chunkIdx, c ->
                 val idx = c.data.indices
+                val pos = c.data.positions
                 val sem = c.data.vertexSemantics
+                val chunkAvgTriArea = c.totalArea / c.triangleCount.coerceAtLeast(1)
+                val chunkSpanY = (c.boundsMax.y - c.boundsMin.y).coerceAtLeast(0f)
+                val chunkSpanXZ = maxOf(c.boundsMax.x - c.boundsMin.x, c.boundsMax.z - c.boundsMin.z).coerceAtLeast(0f)
                 var t = 0
                 while (t + 2 < idx.size) {
                     val v0 = idx[t]
                     val v1 = idx[t + 1]
                     val v2 = idx[t + 2]
                     if (v0 in 0 until c.vertexCount && v1 in 0 until c.vertexCount && v2 in 0 until c.vertexCount) {
+                        val p0 = v0 * 3
+                        val p1 = v1 * 3
+                        val p2 = v2 * 3
+                        val ax = pos[p0]; val ay = pos[p0 + 1]; val az = pos[p0 + 2]
+                        val ux = pos[p1] - ax; val uy = pos[p1 + 1] - ay; val uz = pos[p1 + 2] - az
+                        val vx = pos[p2] - ax; val vy = pos[p2 + 1] - ay; val vz = pos[p2 + 2] - az
+                        val cx = uy * vz - uz * vy
+                        val cy = uz * vx - ux * vz
+                        val cz = ux * vy - uy * vx
+                        val crossLen = kotlin.math.sqrt(cx * cx + cy * cy + cz * cz)
+                        val triArea = 0.5f * crossLen
+                        val faceNy = if (crossLen > 1e-6f) cy / crossLen else 0f
+                        val centerY = (ay + pos[p1 + 1] + pos[p2 + 1]) / 3f
+
                         val cat = if (v0 < sem.size) sem[v0] else c.primaryCategory
-                        val zone = ProceduralStyleTextures.classifyZone(cat)
+                        val zone = ProceduralStyleTextures.classifyTriangleZone(
+                            category = cat,
+                            triArea = triArea,
+                            faceNy = faceNy,
+                            centerY = centerY,
+                            chunkAvgTriArea = chunkAvgTriArea,
+                            chunkSpanY = chunkSpanY,
+                            chunkSpanXZ = chunkSpanXZ,
+                        )
                         val remap = zoneVertRemap[zone]!!
                         val outIdx = zoneIndexBuckets[zone]!!
                         val cRefs = zoneChunkRefs[zone]!!
@@ -664,14 +869,14 @@ class WhiteOutlineRenderer {
                 }
             }
 
-            val bakedZoneMeshes = ArrayList<Triple<SurfaceZone, MeshResource, Pair<IntArray, IntArray>>>(4)
+            val bakedZoneMeshes = ArrayList<Triple<SurfaceZone, MeshResource, Pair<IntArray, IntArray>>>(8)
             for (zone in SurfaceZone.entries) {
                 val zIndices = zoneIndexBuckets[zone]!!
                 val zChunks = zoneChunkRefs[zone]!!
                 val zVerts = zoneLocalVertRefs[zone]!!
                 if (zIndices.size < 3 || zChunks.isEmpty()) continue
 
-                val uvScale = if (zone == SurfaceZone.FURNITURE) 1.25f else 0.65f
+                val uvScale = zone.uvScale
                 val zDesc = RawMeshDescriptorBuilder().use { b ->
                     b
                         // Stream 0: Static POSITION (12B) + NORMAL (12B) + UV0 (8B) = 32B stride
@@ -934,7 +1139,7 @@ class WhiteOutlineRenderer {
 
             val zoneFills = ArrayList<BakedZoneFill>(bakedZoneMeshes.size)
             for ((zone, zMesh, refs) in bakedZoneMeshes) {
-                val zMat = getOrCreateZoneFillMaterial(zone)
+                val zMat = activeMaterialForZone(zone)
                 val zEnt = ModelEntity(zMesh, zMat).apply {
                     setName("BakedRoomFill_${zone.name}")
                 }
@@ -949,8 +1154,11 @@ class WhiteOutlineRenderer {
                 ModelEntity(it, getOrCreateSilhouetteMaterial()).apply { setName("BakedRoomSilhouette") }
             }
 
-            val silOpaqueNow = currentRenderedAlpha >= 0.992f
-            outlineEntity?.let { container.addChild(it) }
+            val wantOutlinesNow = shouldDisplayOutlinesNow()
+            val silOpaqueNow = wantOutlinesNow && currentRenderedAlpha >= 0.992f && !scanningPreviewActive
+            if (outlineEntity != null && wantOutlinesNow) {
+                container.addChild(outlineEntity)
+            }
             if (silhouetteEntity != null && silOpaqueNow) {
                 container.addChild(silhouetteEntity)
             }
@@ -968,12 +1176,15 @@ class WhiteOutlineRenderer {
                 collisionMesh = collisionMesh,
                 chunks = valid,
                 bounds = bounds,
+                outlineAttached = outlineEntity != null && wantOutlinesNow,
                 silhouetteAttached = silhouetteEntity != null && silOpaqueNow,
             )
+            syncStudioLightsForStyle()
             rebuildStyleOverlaysForBakedBatch()
+            val zoneBreakdown = zoneFills.joinToString(", ") { "${it.zone.name}:${it.chunkIndices.size}v" }
             Log.i(
                 TAG,
-                "Baked ${valid.size} chunks into ${zoneFills.size}-Zone Textured Room Batch (verts=$totalFillVerts, outlineIdx=$totalOutlineIndices, silVerts=$totalSilVerts)",
+                "Baked ${valid.size} chunks into ${zoneFills.size}-Zone Hybrid Batch [$zoneBreakdown] (verts=$totalFillVerts, outlineIdx=$totalOutlineIndices, silVerts=$totalSilVerts)",
             )
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to bake locked room batch: ${t.message}", t)
@@ -1314,8 +1525,14 @@ class WhiteOutlineRenderer {
 
     fun destroy() {
         clearAll()
+        studioKeyLightEntity?.let { runCatching { it.destroy() } }
+        studioFillLightEntity?.let { runCatching { it.destroy() } }
+        studioKeyLightEntity = null
+        studioFillLightEntity = null
+        studioLightsAttached = false
         styleTextures.destroy()
         zoneFillMaterials.clear()
+        zonePbrMaterials.clear()
         sharedFillMaterial = null
         sharedOutlineMaterial = null
         sharedSilhouetteMaterial = null
@@ -1718,6 +1935,21 @@ class WhiteOutlineRenderer {
         const val COLLISION_GROUP_CANVAS: UInt = 2u
         const val COLLISION_GROUP_SPIRIT: UInt = 4u
         const val COLLISION_GROUP_RAY: UInt = 8u
+
+        /** Computes a quaternion rotating local -Z `(0, 0, -1)` onto [targetDir] for directional lights. */
+        private fun quatFromNegZToDir(targetDir: Vec3f): Quat {
+            val d = targetDir.normalized()
+            val dot = (-d.z).coerceIn(-1f, 1f)
+            if (dot > 0.9995f) return Quat.identity()
+            if (dot < -0.9995f) return Quat(Vector3(0f, 1f, 0f), kotlin.math.PI.toFloat())
+            // cross((0, 0, -1), d) = (d.y, -d.x, 0)
+            val ax = d.y
+            val ay = -d.x
+            val len = kotlin.math.sqrt(ax * ax + ay * ay)
+            if (len < 1e-5f) return Quat.identity()
+            val angle = kotlin.math.acos(dot)
+            return Quat(Vector3(ax / len, ay / len, 0f), angle)
+        }
 
         data class ToyStudPlacement(
             val x: Float,

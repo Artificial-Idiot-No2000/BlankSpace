@@ -87,6 +87,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
     val gunHoldSource by BlankCanvasCoordinator.gunHoldSource.collectAsState()
     val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
     val worldVisualStyle by BlankCanvasCoordinator.worldVisualStyle.collectAsState()
+    val showStyleOutlines by BlankCanvasCoordinator.showStyleOutlines.collectAsState()
     val isPalette3DVisible by BlankCanvasCoordinator.isPalette3DVisible.collectAsState()
     val timelineState by BlankCanvasCoordinator.timelineState.collectAsState()
 
@@ -170,10 +171,44 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier) {
                 }
 
                 if (appMode == AppMode.CREATIVE) {
-                    // Unified Spatial Scene Style Switcher (4 built-in styles sharing 1 scanned scene)
+                    // Unified Spatial Scene Style Switcher (4 single-line pills + compact header outline toggle)
                     CloudCrystalSectionCard(
                         title = "空间视觉风格",
-                        subtitle = worldVisualStyle.subtitleZh,
+                        subtitle = if (worldVisualStyle == WorldVisualStyle.PURE_WHITE_INK) {
+                            worldVisualStyle.subtitleZh
+                        } else {
+                            null
+                        },
+                        trailing = if (worldVisualStyle != WorldVisualStyle.PURE_WHITE_INK) {
+                            {
+                                val pillShape = RoundedCornerShape(10.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(pillShape)
+                                        .background(
+                                            if (showStyleOutlines) CloudCrystalTokens.AccentGold.copy(alpha = 0.88f)
+                                            else CloudCrystalTokens.UnselectedPillFill,
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (showStyleOutlines) CloudCrystalTokens.SelectedBorder else CloudCrystalTokens.CardBorder,
+                                            shape = pillShape,
+                                        )
+                                        .clickable { BlankCanvasCoordinator.setShowStyleOutlines(!showStyleOutlines) }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (showStyleOutlines) "描边：开" else "描边：关",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (showStyleOutlines) CloudCrystalTokens.TextOnAccent else CloudCrystalTokens.TextSecondary,
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

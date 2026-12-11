@@ -756,17 +756,29 @@ class BlankCanvasCoreTest {
         assertEquals(4, WorldVisualStyle.entries.size)
         val distinctContours = WorldVisualStyle.entries.map { Triple(it.contourR, it.contourG, it.contourB) }.toSet()
         assertEquals(4, distinctContours.size)
-        assertEquals(SurfaceZone.WALL, ProceduralStyleTextures.classifyZone(SemanticCategory.WALL))
-        assertEquals(SurfaceZone.FLOOR, ProceduralStyleTextures.classifyZone(SemanticCategory.FLOOR))
-        assertEquals(SurfaceZone.CEILING, ProceduralStyleTextures.classifyZone(SemanticCategory.CEILING))
-        assertEquals(SurfaceZone.FURNITURE, ProceduralStyleTextures.classifyZone(SemanticCategory.TABLE))
+        assertFalse(WorldVisualStyle.PURE_WHITE_INK.usesPbr)
+        assertFalse(WorldVisualStyle.GOLDEN_AFTERNOON.usesPbr)
+        assertTrue(WorldVisualStyle.TOY_BRICK.usesPbr)
+        assertTrue(WorldVisualStyle.SCIFI_DECK.usesPbr)
+
+        // 8-zone fine architectural material classification
+        assertEquals(8, SurfaceZone.entries.size)
+        assertEquals(SurfaceZone.WALL, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.WALL, 0.2f, 0f, 1.2f, 0.2f, 2.5f, 3.0f))
+        assertEquals(SurfaceZone.FLOOR, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.FLOOR, 0.2f, 1f, 0.0f, 0.2f, 0.02f, 4.0f))
+        assertEquals(SurfaceZone.CEILING, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.CEILING, 0.2f, -1f, 2.6f, 0.2f, 0.02f, 4.0f))
+        assertEquals(SurfaceZone.CEILING, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.WALL, 0.2f, -0.95f, 2.55f, 0.2f, 0.02f, 4.0f))
+        assertEquals(SurfaceZone.FLAT_ROOF_TOP, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.TABLE, 0.08f, 0.98f, 0.78f, 0.04f, 0.8f, 1.4f))
+        assertEquals(SurfaceZone.WOOD_HARD, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.CABINET, 0.05f, 0.0f, 0.55f, 0.04f, 1.0f, 1.2f))
+        assertEquals(SurfaceZone.SOFT_FABRIC, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.OTHER, 0.01f, 0.1f, 1.2f, 0.012f, 2.2f, 1.8f))
+        assertEquals(SurfaceZone.ACCENT_CERAMIC_METAL, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.OTHER, 0.0008f, 0.3f, 1.4f, 0.0008f, 0.35f, 0.30f))
+        assertEquals(SurfaceZone.FOLIAGE, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.OTHER, 0.001f, 0.95f, 0.85f, 0.0012f, 0.95f, 0.75f))
 
         // 2. Holographic glass veil scan mode is translucent and cyan-tinted
         assertTrue(WorldVisualStyle.SCAN_VEIL_ALPHA in 0.20f..0.42f)
         assertTrue("Scan veil must be cool cyan-tinted (b >= r)", WorldVisualStyle.SCAN_VEIL_B >= WorldVisualStyle.SCAN_VEIL_R)
         assertTrue("Scan veil must be bright enough to read geometry", WorldVisualStyle.SCAN_VEIL_G > 0.65f)
 
-        // 3. PaintableChunk color byte output + 4-zone procedural textures differentiate all 4 worlds cleanly
+        // 3. PaintableChunk color byte output + 8-zone procedural textures differentiate all 4 worlds cleanly
         val mockChunks = MockRoomMeshSource.buildDefaultStudioRoom().map { PaintableChunk(it) }
         val chunk = mockChunks.first()
         val whiteBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
@@ -779,11 +791,11 @@ class BlankCanvasCoreTest {
             (veilBuf.get(2).toInt() and 0xFF) > (veilBuf.get(0).toInt() and 0xFF),
         )
 
-        // Toy Town ("It Takes Two"): large flat furniture tops get crimson/mustard roof glaze; small plant leaves stay warm natural wood!
-        val flatRoof = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(0f, 0.8f, -1f, 0f, 1f, 0f, SemanticCategory.TABLE, 0, isLargeFlatTop = true)
-        val organicLeaf = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(0f, 0.8f, -1f, 0f, 1f, 0f, SemanticCategory.OTHER, 0, isLargeFlatTop = false)
-        assertTrue("Flat furniture roof top should get crimson roof glaze (R >> B)", flatRoof.first > flatRoof.third + 100)
-        assertTrue("Small organic leaf must NOT turn blood-red (G close to R)", organicLeaf.second > 200)
+        // PBR worlds (Toy Town & Sci-Fi Deck) emit bright neutral multipliers (>220) so real PBR lights + 8 textures never double-darken
+        val toyWallMul = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(0f, 1.0f, -1f, 0f, 0f, 1f, SemanticCategory.WALL, 0)
+        val scifiWallMul = WorldVisualStyle.SCIFI_DECK.shadeUnpaintedVertex(0f, 1.0f, -1f, 0f, 0f, 1f, SemanticCategory.WALL, 0)
+        assertTrue("Toy PBR vertex multiplier must stay bright neutral (>220), got $toyWallMul", toyWallMul.first > 220 && toyWallMul.second > 220)
+        assertTrue("Sci-Fi PBR vertex multiplier must stay bright neutral (>215), got $scifiWallMul", scifiWallMul.first > 215 && scifiWallMul.third > 220)
 
         // Golden Afternoon produces warm sunlit vs cool sky-shadow contrast depending on surface orientation
         val sunLit = WorldVisualStyle.GOLDEN_AFTERNOON.shadeUnpaintedVertex(0f, 1f, 0f, 0.7f, 0.5f, -0.5f, SemanticCategory.WALL)

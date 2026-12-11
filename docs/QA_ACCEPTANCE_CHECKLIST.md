@@ -32,13 +32,14 @@
 | **BUG-019** | 菜单召回 | 菜单已处于打开状态但用户转身/走动使其不在当前视野内时，点「打开菜单」不会将菜单移回视野中央 | [BlankCanvasCoordinator.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/core/BlankCanvasCoordinator.kt) `shouldResummonToolboxToCenter()` + [BlankCanvasStage.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/ui/stage/BlankCanvasStage.kt) 超出 28° 视锥或距离异常时自动关闭并重新在视野正中打开，同时保留当前子页 | 单测 + 打开菜单 -> 转身使菜单移出视野 -> 点击底部 Dock「打开菜单」-> 菜单立刻回到眼前正中央 | PASS | v1.3.2 |
 | **BUG-020** | 长按连喷 | 修复双点问题禁用模拟器偏移手柄补射后，长按鼠标不移动时不再连续喷涂 | [BlankCanvasCoordinator.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/core/BlankCanvasCoordinator.kt) `updateActiveSpatialPointerHold` + `onFrameUpdate` 42ms 连续在精确光标位置补喷（松手自动停止并封笔），彻底兼顾「单点单落点」与「长按/拖拽丝滑连喷」 | 模拟器长按拖动与定点长按（散弹/炸弹/笔刷），确认连续喷涂流畅、松手即停、枪口零杂点 | PASS | v1.3.4 |
 | **BUG-021** | 撤销体验 | 第一次点击底部 Dock「撤销」后，因状态文本变短导致撤销按钮水平位移，不便连续点击；缺少长按连续撤销 | [BlankCanvasStage.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/ui/stage/BlankCanvasStage.kt) 底部 Dock 状态文字定宽 `228.dp`（单行省略）+「撤销」常驻定宽 `54.dp` 槽位 + [CloudCrystalComponents.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/ui/theme/CloudCrystalComponents.kt) `pressAndHoldRepeat` 支持单点撤销与长按 `115ms` 连续回退 | 模拟器点击「撤销」前后对比按钮坐标完全零偏移；长按连续撤销顺滑回退多步 | PASS | v2.0.0 |
+| **BUG-022** | 风格切换贴图 | 切换空间视觉风格后，PICO SDK 自动释放了未全局化的旧 `TextureResource`，导致切回「纯白墨线」或其他风格时抛出 `You can't setBaseColorTextureParameter with a closed TextureResource`，全场景锁死在午后暖阳木地板上 | [ProceduralStyleTextures.kt](file:///e:/antigravity_workspace/blankspace/BlankSpace/app/src/main/java/com/blankcanvas/spatial/core/mesh/ProceduralStyleTextures.kt) 对每个缓存的 `TextureResource` 与中性纯白贴图均调用 `.toGlobal()` | 依次循环切换 4 套世界观并切回「纯白墨线」，确认纯白模式 100% 恢复洁白零木纹残留，且 `adb logcat -s WhiteOutlineRenderer:W` 零报错 | PASS | v2.0.1 |
 
 ---
 
 ## 二、核心功能与体验验收项（每次整体验收必测）
 
 1. **编译与单元测试**：`.\gradlew.bat assembleDebug testDebugUnitTest --no-daemon --offline` 全部通过，0 Error。
-2. **统一场景表示 + Holo-LiDAR 全息激光扫描 + 4 大差异化世界观**：扫描阶段以 36 球面真实密度区进度 + 34% 晶蓝玻璃面纱 + 0.5m 正交建筑激光网格 + 电光青轮廓线呈现（未扫区纯实景 + 琥珀金 3D 引导环）；锁定后支持 `纯白墨线` / `积木玩具（3D乐高凸点+砖缝+分色拼块）` / `午后暖阳（四点半窗格斜射日光+紫蓝冷影+金色浮尘）` / `星际科幻（航天钛银分层舱壁+装甲缝线+上升全息光粒）` 4 套截然不同的空间世界观秒切且保留全部笔迹。
+2. **统一场景表示 + Holo-LiDAR 全息激光扫描 + 8 区混合 PBR 四大世界观**：扫描阶段以 36 球面真实密度区进度 + 34% 晶蓝玻璃面纱 + 0.5m 正交建筑激光网格 + 电光青轮廓线呈现（未扫区纯实景 + 琥珀金 3D 引导环）；锁定后按 8 个建筑语义材质区（墙/地/顶/平顶屋面/硬木/软织物/陶瓷金属/绿植）支持 `纯白墨线（100%纯白Unlit）` / `木玩小镇（双人成行8区质感+双方向光PBR）` / `午后暖阳（细腻水彩灰泥无圆点+蜂蜜橡木+四点半日光冷影）` / `星际科幻（航天钛银+枪灰甲板+真实PBR金属高光）` 4 套世界观秒切且支持描边一键开关与零笔迹丢失。
 3. **雕塑级 3D 玻璃宝石星环空间调色盘**：底部 Dock 与菜单均可呼出纯 3D 雕塑级黑曜石星盘（12 颗程序化摄影棚高光玻璃珠 + 中心双轴反向旋转星仪陀螺环 + 一体工具台含 3 明度宝石/8 切面钻石主题水晶/双色画室橡皮擦/立体 `×` 关闭徽章），点击取色即时生效且零穿透到后方墙面；传统 2D VR 色轮子页同样零裁切可用。
 4. **定宽长按撤销 + Git 风格时间线与多分支**：底部 Dock「撤销」位置恒定不位移，支持单点与长按连续撤销；菜单「时间线」子页支持多步滑条回溯、历史节点手动/自动无损建分支、分支秒切还原 3D 笔迹与画廊快照保存。
 5. **菜单召回与安全透视**：菜单移出视野后点击「打开菜单」立即回到视野正中；`沉浸100%` / `轻透视80%` / `安全55%` 切换时表面与颜料透明度同步、无灰矩形阴影。
