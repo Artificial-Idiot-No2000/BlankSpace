@@ -82,10 +82,13 @@ class SpatialScanWaveEffect {
             toGlobal()
         }.also { lockMaterial = it }
 
-        val flatRotation = Quat(Vector3(1f, 0f, 0f), (PI / 2.0).toFloat())
-        ringEntity = createRingEntity("ScanWavePrimaryRing", mesh, mat1, flatRotation)
-        secondaryRingEntity = createRingEntity("ScanWaveSecondaryRing", mesh, mat2, flatRotation)
-        lockRingEntity = createRingEntity("ScanLockCompletionRing", mesh, matLock, flatRotation)
+        // MeshResource.createTorus lies flat in the horizontal XZ plane (normal = +Y) by default!
+        // Keep radar sweep waves horizontal (Quat.identity) and only stand the 8 frontier beacons upright.
+        val horizontalRotation = Quat.identity()
+        val uprightRotation = Quat(Vector3(1f, 0f, 0f), (PI / 2.0).toFloat())
+        ringEntity = createRingEntity("ScanWavePrimaryRing", mesh, mat1, horizontalRotation)
+        secondaryRingEntity = createRingEntity("ScanWaveSecondaryRing", mesh, mat2, horizontalRotation)
+        lockRingEntity = createRingEntity("ScanLockCompletionRing", mesh, matLock, horizontalRotation)
 
         // 8 floating 3D frontier beacons around the user (sector 0 = Front -Z, clockwise every 45°)
         val bRingMesh = MeshResource.createTorus(0.115f, 0.094f).also { beaconRingMesh = it }
@@ -120,7 +123,7 @@ class SpatialScanWaveEffect {
                 components.set(
                     TransformComponent().apply {
                         // Stand torus upright in XY plane so the hollow ring faces straight at the user
-                        setQuaternion(flatRotation)
+                        setQuaternion(uprightRotation)
                     },
                 )
             }.also { bRoot.addChild(it) }
@@ -202,7 +205,7 @@ class SpatialScanWaveEffect {
                 lockMaterial?.setBaseColor(Color4(0.0f, 0.96f, 0.68f, alpha))
                 lockRingEntity?.components?.get(TransformComponent::class.java)?.apply {
                     position = Vector3(origin.x, y, origin.z)
-                    setScaleVector(Vector3(radius, radius, 1f))
+                    setScaleVector(Vector3(radius, 1f, radius))
                 }
             }
         } else {
@@ -281,7 +284,7 @@ class SpatialScanWaveEffect {
         material?.setBaseColor(Color4(r, g, b, alpha))
         target.components[TransformComponent::class.java]?.apply {
             position = Vector3(origin.x, y, origin.z)
-            setScaleVector(Vector3(radius, radius, 1f))
+            setScaleVector(Vector3(radius, 1f, radius))
         }
     }
 
