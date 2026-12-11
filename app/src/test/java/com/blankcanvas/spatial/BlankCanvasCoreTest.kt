@@ -780,9 +780,15 @@ class BlankCanvasCoreTest {
             (veilBuf.get(2).toInt() and 0xFF) > (veilBuf.get(0).toInt() and 0xFF),
         )
 
-        // Toy Brick assigns distinct playful colors to furniture vs floor/walls & places 3D LEGO studs on tabletops!
+        // Toy Brick ("It Takes Two" wooden toy town): storybook sky-blue walls, meadow-green carpet, crimson/wood roofs & 3D pegs
+        val toyWall = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(0f, 1.5f, -2f, 0f, 0f, 1f, SemanticCategory.WALL, 1)
+        val toyFloor = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(1.5f, 0f, -1f, 0f, 1f, 0f, SemanticCategory.FLOOR, 1)
+        val toyRoof = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(0f, 0.8f, -1f, 0f, 1f, 0f, SemanticCategory.TABLE, 0)
+        assertTrue("Toy Town wall should be storybook blue (B > R)", toyWall.third > toyWall.first)
+        assertTrue("Toy Town meadow carpet should be green-dominant (G > R)", toyFloor.second > toyFloor.first)
+        assertTrue("Toy Town furniture roof top should be warm painted red/gold (R > B)", toyRoof.first > toyRoof.third + 40)
         val studs = WhiteOutlineRenderer.collectToyStudPlacements(mockChunks, WorldVisualStyle.TOY_BRICK)
-        assertTrue("Expected 3D LEGO studs on horizontal studio furniture tops, got ${studs.size}", studs.size >= 10)
+        assertTrue("Expected 3D wooden toy pegs on horizontal studio furniture tops, got ${studs.size}", studs.size >= 8)
 
         // Golden Afternoon produces warm sunlit vs cool sky-shadow contrast depending on surface orientation
         val sunLit = WorldVisualStyle.GOLDEN_AFTERNOON.shadeUnpaintedVertex(0f, 1f, 0f, 0.7f, 0.5f, -0.5f, SemanticCategory.WALL)

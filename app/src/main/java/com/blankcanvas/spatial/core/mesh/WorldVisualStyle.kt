@@ -60,20 +60,20 @@ enum class WorldVisualStyle(
         id = "toy_brick",
         nameZh = "积木玩具",
         shortNameZh = "积木玩具",
-        subtitleZh = "乐高分色积木 · 3D凸点与砖缝",
-        previewAccentArgb = 0xFFFB7185.toInt(),
-        previewBgArgb = 0xFFFFF7ED.toInt(),
-        contourR = 0.34f,
-        contourG = 0.24f,
-        contourB = 0.19f,
-        silhouetteR = 0.30f,
-        silhouetteG = 0.20f,
-        silhouetteB = 0.16f,
-        accentGridSpacingMeters = 0.24f,
-        accentGridR = 0.44f,
-        accentGridG = 0.34f,
-        accentGridB = 0.27f,
-        accentGridAlpha = 0.38f,
+        subtitleZh = "木质玩具小镇 · 红顶原木与云朵壁纸",
+        previewAccentArgb = 0xFFD93838.toInt(),
+        previewBgArgb = 0xFF5D84B0.toInt(),
+        contourR = 0.20f,
+        contourG = 0.12f,
+        contourB = 0.07f,
+        silhouetteR = 0.17f,
+        silhouetteG = 0.10f,
+        silhouetteB = 0.06f,
+        accentGridSpacingMeters = 0.32f,
+        accentGridR = 0.28f,
+        accentGridG = 0.18f,
+        accentGridB = 0.11f,
+        accentGridAlpha = 0.36f,
         enableToyStuds = true,
     ),
 
@@ -143,10 +143,12 @@ enum class WorldVisualStyle(
     }
 
     /**
-     * Toy Brick / LEGO Studio shading:
-     * - Cheerful Scandinavian pastel-matte color-blocking per semantic category & furniture group
-     * - Subtle modular brick-tile luminance modulation on floors/walls
-     * - Molded ABS plastic studio key light + soft glossy specular highlight
+     * Handcrafted Wooden Toy Town shading inspired by "It Takes Two" (Rose's Playroom / Train Station):
+     * - Walls: Storybook dusty sky-blue nursery wallpaper with soft painted puffy cream clouds
+     * - Floor: Tactile woven meadow-green toy playmat carpet + miniature grey-cream toy road band
+     * - Furniture: Warm hand-carved honey-oak / walnut wooden toy houses with iconic painted
+     *   crimson-red toy station roof caps on upward-facing tops & subtle horizontal wood grain!
+     * - Lighting: Warm golden playroom desk-lamp key light + rich cozy miniature-diorama shadows
      */
     private fun shadeToyBrick(
         px: Float,
@@ -158,24 +160,73 @@ enum class WorldVisualStyle(
         category: SemanticCategory,
         groupHash: Int,
     ): Triple<Int, Int, Int> {
-        val (baseR, baseG, baseB) = pickToyMaterialColor(category, groupHash)
-        // Bright playful top-left studio toy-box lighting + subtle plastic highlight
-        val key = (nx * -0.32f + ny * 0.86f + nz * 0.38f).coerceIn(-1f, 1f)
-        val diffuse = 0.82f + key * 0.16f
-        val plasticSheen = key.coerceAtLeast(0f).pow(6f) * 0.11f
+        val h = groupHash and 0x7FFFFFFF
 
-        // Subtle checkerboard wooden-block modulation on floors so large rooms read as modular tiles
-        val tileMod = if (category == SemanticCategory.FLOOR) {
-            val tx = floor(px / 0.48f).toInt()
-            val tz = floor(pz / 0.48f).toInt()
-            if (((tx + tz) and 1) == 0) 1.02f else 0.95f
-        } else {
-            1.0f
+        val (baseR, baseG, baseB) = when (category) {
+            SemanticCategory.WALL -> {
+                // Deep storybook dusty-blue nursery wallpaper (It Takes Two Rose's Playroom) with warm cloud puffs
+                val skyR = 0.25f; val skyG = 0.41f; val skyB = 0.62f
+                val cloudWave = (0.5f + 0.5f * cos(px * 2.1f + pz * 1.9f)) *
+                    (0.5f + 0.5f * sin(py * 2.4f - 0.6f))
+                val cloudMask = smoothStep(0.56f, 0.82f, cloudWave) *
+                    smoothStep(0.70f, 1.35f, py)
+                val panelSeam = if (abs((px + pz) % 0.85f) < 0.03f) 0.92f else 1.0f
+                Triple(
+                    (skyR + (0.78f - skyR) * cloudMask * 0.68f) * panelSeam,
+                    (skyG + (0.82f - skyG) * cloudMask * 0.68f) * panelSeam,
+                    (skyB + (0.87f - skyB) * cloudMask * 0.68f) * panelSeam,
+                )
+            }
+            SemanticCategory.CEILING -> {
+                // Cozy warm nursery ceiling timber & soft cream plaster
+                val beam = 0.90f + 0.10f * cos(px * 4.0f)
+                Triple(0.74f * beam, 0.65f * beam, 0.53f * beam)
+            }
+            SemanticCategory.FLOOR -> {
+                // Rich velvety woven meadow-green toy playmat carpet + miniature grey-cream toy road ribbon
+                val roadCurve = sin(pz * 0.95f) * 0.55f
+                val distToRoad = abs(px - roadCurve)
+                val isRoad = distToRoad < 0.34f
+                val weave = if (((floor(px / 0.14f).toInt() + floor(pz / 0.14f).toInt()) and 1) == 0) 1.06f else 0.91f
+                if (isRoad) {
+                    val isDash = distToRoad < 0.045f && ((floor(pz / 0.24f).toInt() and 1) == 0)
+                    if (isDash) Triple(0.90f, 0.87f, 0.78f) else Triple(0.36f * weave, 0.35f * weave, 0.39f * weave)
+                } else {
+                    Triple(0.18f * weave, 0.39f * weave, 0.19f * weave)
+                }
+            }
+            else -> {
+                // Handcrafted wooden toy buildings & blocks:
+                // Horizontal upward-facing tops wear iconic painted Train-Station Crimson Red / Mustard roof caps!
+                val isRoofTop = ny > 0.72f && py > 0.32f
+                val woodGrain = 0.91f + 0.09f * sin(py * 26f + px * 5f + pz * 5f)
+                if (isRoofTop) {
+                    when (h % 4) {
+                        0, 1, 2 -> Triple(0.76f, 0.12f, 0.11f) // Iconic Train-Station Painted Crimson Red Roof
+                        else -> Triple(0.84f, 0.61f, 0.16f)    // Warm Painted Toy Mustard-Gold Roof
+                    }
+                } else {
+                    when (h % 5) {
+                        0, 1 -> Triple(0.72f * woodGrain, 0.45f * woodGrain, 0.22f * woodGrain) // Honey-Caramel Wooden House Wall
+                        2 -> Triple(0.58f * woodGrain, 0.34f * woodGrain, 0.17f * woodGrain)    // Deep Walnut Toy Timber
+                        3 -> Triple(0.80f * woodGrain, 0.63f * woodGrain, 0.40f * woodGrain)    // Warm Natural Beech Toy Block
+                        else -> Triple(0.72f * woodGrain, 0.16f * woodGrain, 0.14f * woodGrain) // Painted Toy Red Accent Block
+                    }
+                }
+            }
         }
 
-        val r = (baseR * diffuse * tileMod + plasticSheen).coerceIn(0f, 1f)
-        val g = (baseG * diffuse * tileMod + plasticSheen).coerceIn(0f, 1f)
-        val b = (baseB * diffuse * tileMod + plasticSheen).coerceIn(0f, 1f)
+        // Cozy golden playroom desk-lamp key light + rich warm-umber miniature-diorama ambient shadows
+        val lampDot = (nx * 0.45f + ny * 0.76f + nz * -0.46f)
+        val key = ((lampDot + 0.42f) / 1.42f).coerceIn(0f, 1f)
+        val warmLightR = 0.46f + key * 0.64f
+        val warmLightG = 0.41f + key * 0.56f
+        val warmLightB = 0.40f + key * 0.40f
+        val lacquer = lampDot.coerceAtLeast(0f).pow(8f) * 0.11f
+
+        val r = (baseR * warmLightR + lacquer * 1.00f).coerceIn(0f, 1f)
+        val g = (baseG * warmLightG + lacquer * 0.90f).coerceIn(0f, 1f)
+        val b = (baseB * warmLightB + lacquer * 0.72f).coerceIn(0f, 1f)
         return toRgbBytes(r, g, b)
     }
 
@@ -303,26 +354,26 @@ enum class WorldVisualStyle(
         const val SCAN_GRID_B = 1.00f
         const val SCAN_GRID_ALPHA = 0.72f
 
-        // Curated Scandinavian LEGO / Designer Toy pastel-matte furniture block colors
+        // Iconic "It Takes Two" Train-Station handcrafted painted wooden toy peg/dowel colors
         private val TOY_FURNITURE_PALETTE = arrayOf(
-            Triple(0.56f, 0.84f, 0.98f), // Sky Brick Blue
-            Triple(0.99f, 0.66f, 0.71f), // Coral Toy Pink
-            Triple(0.54f, 0.90f, 0.75f), // Mint Matcha Green
-            Triple(0.99f, 0.86f, 0.44f), // Buttercup LEGO Yellow
-            Triple(0.79f, 0.72f, 0.98f), // Soft Lavender Block
-            Triple(0.99f, 0.76f, 0.52f), // Peach Tangerine Block
+            Triple(0.84f, 0.20f, 0.18f), // Painted Train-Station Crimson Red
+            Triple(0.84f, 0.58f, 0.33f), // Hand-Carved Honey Beech Wood
+            Triple(0.88f, 0.68f, 0.22f), // Classic Painted Toy Mustard Yellow
+            Triple(0.72f, 0.45f, 0.25f), // Warm Walnut Wood Dowel
+            Triple(0.32f, 0.56f, 0.34f), // Toy Meadow Pine Green
+            Triple(0.90f, 0.80f, 0.62f), // Painted Cream Toy Trim
         )
 
         fun pickToyMaterialColor(category: SemanticCategory, groupHash: Int): Triple<Float, Float, Float> =
             when (category) {
-                SemanticCategory.WALL -> Triple(0.99f, 0.97f, 0.92f) // Warm creamy LEGO brick wall
-                SemanticCategory.CEILING -> Triple(0.99f, 0.99f, 1.00f) // Bright milk-white cloud ceiling
-                SemanticCategory.FLOOR -> Triple(0.95f, 0.86f, 0.69f) // Honey-birch wooden playroom floor
-                SemanticCategory.TABLE -> Triple(0.99f, 0.85f, 0.45f) // Buttercup yellow desk block
-                SemanticCategory.SOFA -> Triple(0.56f, 0.84f, 0.98f) // Sky blue sofa block
-                SemanticCategory.CHAIR -> Triple(0.99f, 0.66f, 0.71f) // Coral pink chair block
-                SemanticCategory.CABINET -> Triple(0.54f, 0.90f, 0.75f) // Mint cabinet block
-                SemanticCategory.LAMP -> Triple(0.99f, 0.76f, 0.52f) // Peach lamp block
+                SemanticCategory.WALL -> Triple(0.39f, 0.55f, 0.74f)    // Storybook sky-blue nursery wall
+                SemanticCategory.CEILING -> Triple(0.86f, 0.79f, 0.69f) // Warm nursery wood ceiling
+                SemanticCategory.FLOOR -> Triple(0.30f, 0.53f, 0.29f)   // Woven meadow playmat green
+                SemanticCategory.TABLE -> Triple(0.82f, 0.20f, 0.18f)   // Crimson roof wood top
+                SemanticCategory.SOFA -> Triple(0.84f, 0.58f, 0.33f)    // Honey-beech wooden bench
+                SemanticCategory.CHAIR -> Triple(0.88f, 0.68f, 0.22f)   // Mustard wooden chair
+                SemanticCategory.CABINET -> Triple(0.72f, 0.45f, 0.25f) // Warm walnut wood cabinet
+                SemanticCategory.LAMP -> Triple(0.86f, 0.24f, 0.20f)    // Painted red station lamp
                 else -> TOY_FURNITURE_PALETTE[(groupHash and 0x7FFFFFFF) % TOY_FURNITURE_PALETTE.size]
             }
 

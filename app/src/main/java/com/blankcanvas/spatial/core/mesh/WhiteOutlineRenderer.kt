@@ -1129,8 +1129,8 @@ class WhiteOutlineRenderer {
 
         val cosT = FloatArray(sides) { i -> kotlin.math.cos(2.0 * kotlin.math.PI * i / sides).toFloat() }
         val sinT = FloatArray(sides) { i -> kotlin.math.sin(2.0 * kotlin.math.PI * i / sides).toFloat() }
-        val studR = 0.025f
-        val studH = 0.016f
+        val studR = 0.028f
+        val studH = 0.018f
 
         val raw = RawMesh.create(desc)
         raw.populateVertexBuffer(0) { buffer ->
@@ -1637,8 +1637,8 @@ class WhiteOutlineRenderer {
         fun collectToyStudPlacements(
             chunks: List<PaintableChunk>,
             style: WorldVisualStyle = WorldVisualStyle.TOY_BRICK,
-            spacingMeters: Float = 0.14f,
-            maxStuds: Int = 680,
+            spacingMeters: Float = 0.22f,
+            maxStuds: Int = 520,
         ): List<ToyStudPlacement> {
             val result = ArrayList<ToyStudPlacement>(256)
             val occupied = HashSet<Long>(512)
@@ -1667,7 +1667,8 @@ class WhiteOutlineRenderer {
                             val fny = uz * vx - ux * vz
                             val fnz = ux * vy - uy * vx
                             val len = kotlin.math.sqrt(fnx * fnx + fny * fny + fnz * fnz)
-                            if (len > 2e-4f && (fny / len) > 0.88f) {
+                            // len = 2 * triangleArea: require >= 0.0045f (~22cm^2) so thin plant leaves never sprout pegs!
+                            if (len > 0.0045f && (fny / len) > 0.92f) {
                                 val mx = (ax + bx + cx) / 3f
                                 val mz = (az + bz + cz) / 3f
                                 val gx = kotlin.math.floor(mx / spacingMeters).toInt()

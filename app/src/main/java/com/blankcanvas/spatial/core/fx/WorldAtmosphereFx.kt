@@ -177,10 +177,10 @@ class WorldAtmosphereFx {
                     else -> Color4(0.45f, 0.58f, 1.00f, 0.55f)
                 }
                 WorldVisualStyle.TOY_BRICK -> when (m.colorSlot) {
-                    0 -> Color4(0.99f, 0.56f, 0.64f, 0.75f)
-                    1 -> Color4(0.42f, 0.84f, 0.99f, 0.75f)
-                    2 -> Color4(0.99f, 0.84f, 0.34f, 0.75f)
-                    else -> Color4(0.44f, 0.90f, 0.70f, 0.75f)
+                    0 -> Color4(0.86f, 0.22f, 0.20f, 0.80f) // Painted Train-Station Red wooden star
+                    1 -> Color4(0.95f, 0.78f, 0.30f, 0.80f) // Warm Honey-Gold nursery mobile
+                    2 -> Color4(0.92f, 0.82f, 0.62f, 0.76f) // Natural Birch wood ornament
+                    else -> Color4(0.45f, 0.68f, 0.88f, 0.76f) // Storybook sky-blue wooden charm
                 }
                 WorldVisualStyle.PURE_WHITE_INK -> Color4(1f, 1f, 1f, 0f)
             }
