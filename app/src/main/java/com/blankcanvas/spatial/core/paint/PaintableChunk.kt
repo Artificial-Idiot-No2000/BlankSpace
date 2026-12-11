@@ -55,6 +55,9 @@ class PaintableChunk(
     /** Exact geometric area contribution (`m²`) of each vertex = sum(triangleArea / 3). */
     private val vertexAreaWeights: FloatArray = FloatArray(vertexCount)
 
+    /** True only for vertices belonging to large flat horizontal furniture tops (never plant leaves!). */
+    private val largeFlatTopMask: BooleanArray = BooleanArray(vertexCount)
+
     /** Total geometric surface area (`m²`) of this chunk. */
     val totalArea: Float
 
@@ -112,7 +115,16 @@ class PaintableChunk(
                 val cx = uy * vz - uz * vy
                 val cy = uz * vx - ux * vz
                 val cz = ux * vy - uy * vx
-                val triArea = 0.5f * sqrt(cx * cx + cy * cy + cz * cz)
+                val crossLen = sqrt(cx * cx + cy * cy + cz * cz)
+                val triArea = 0.5f * crossLen
+                if (triArea >= 0.015f && crossLen > 1e-5f && (cy / crossLen) > 0.94f) {
+                    val my = (pos[p0 + 1] + pos[p1 + 1] + pos[p2 + 1]) / 3f
+                    if (my in 0.34f..1.48f) {
+                        largeFlatTopMask[i0] = true
+                        largeFlatTopMask[i1] = true
+                        largeFlatTopMask[i2] = true
+                    }
+                }
                 if (triArea > 0f) {
                     val share = triArea / 3f
                     vertexAreaWeights[i0] += share
@@ -343,56 +355,82 @@ class PaintableChunk(
 
         val groupHash = (data.sourceGroupId.hashCode() * 31) xor id.hashCode()
         for (v in 0 until vertexCount) {
-            val cBase = v * 4
-            if (owners[v] == PaintOwner.UNPAINTED && v * 3 + 2 < normals.size) {
-                val nBase = v * 3
-                val px = positions[nBase]
-                val py = positions[nBase + 1]
-                val pz = positions[nBase + 2]
-                val nx = normals[nBase]
-                val ny = normals[nBase + 1]
-                val nz = normals[nBase + 2]
-                var rf: Float
-                var gf: Float
-                var bf: Float
+            writeSingleVertexColor(v, buffer, style, scanVeilMode, groupHash)
+        }
+    }
 
-                if (scanVeilMode) {
-                    // Holographic translucent glass veil tint during scanning (clearly distinct from real walls)
-                    val ndotl = (nx * 0.35f + ny * 0.85f + nz * 0.40f).coerceIn(-1f, 1f)
-                    val sheen = 0.84f + ndotl * 0.16f
-                    rf = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.SCAN_VEIL_R * sheen * 255f
-                    gf = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.SCAN_VEIL_G * sheen * 255f
-                    bf = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.SCAN_VEIL_B * sheen * 255f
-                } else {
-                    val cat = if (v < semantics.size) semantics[v] else primaryCategory
-                    val (sr, sg, sb) = style.shadeUnpaintedVertex(px, py, pz, nx, ny, nz, cat, groupHash)
-                    rf = sr.toFloat()
-                    gf = sg.toFloat()
-                    bf = sb.toFloat()
-                }
+    /** Writes 4 RGBA bytes for a single vertex [v] into [buffer] (used by 4-zone textured batching). */
+    fun writeSingleVertexColor(
+        v: Int,
+        buffer: ByteBuffer,
+        style: com.blankcanvas.spatial.core.mesh.WorldVisualStyle = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.PURE_WHITE_INK,
+        scanVeilMode: Boolean = false,
+        groupHash: Int = (data.sourceGroupId.hashCode() * 31) xor id.hashCode(),
+    ) {
+        val normals = data.normals
+        val positions = data.positions
+        val semantics = data.vertexSemantics
+        val reveal = scanRevealProgress
+        val revealing = reveal < 0.995f
+        val minY = boundsMin.y
+        val invHeight = 1f / (boundsMax.y - minY).coerceAtLeast(0.15f)
+        val cBase = v * 4
+        if (owners[v] == PaintOwner.UNPAINTED && v * 3 + 2 < normals.size) {
+            val nBase = v * 3
+            val px = positions[nBase]
+            val py = positions[nBase + 1]
+            val pz = positions[nBase + 2]
+            val nx = normals[nBase]
+            val ny = normals[nBase + 1]
+            val nz = normals[nBase + 2]
+            var rf: Float
+            var gf: Float
+            var bf: Float
 
-                if (revealing) {
-                    val hNorm = ((positions[nBase + 1] - minY) * invHeight).coerceIn(0f, 1f)
-                    val bandDist = kotlin.math.abs(hNorm - reveal)
-                    // High-energy LiDAR electric cyan-white materialization sweep band
-                    val bandGlow = (1f - bandDist / 0.34f).coerceIn(0f, 1f)
-                    val tailTint = (1f - reveal) * 0.48f
-                    val mix = (bandGlow * 0.95f + tailTint).coerceIn(0f, 0.98f)
-                    rf = rf * (1f - mix) + 120f * mix
-                    gf = gf * (1f - mix) + 248f * mix
-                    bf = bf * (1f - mix) + 255f * mix
-                }
-
-                buffer.put(rf.toInt().coerceIn(0, 255).toByte())
-                buffer.put(gf.toInt().coerceIn(0, 255).toByte())
-                buffer.put(bf.toInt().coerceIn(0, 255).toByte())
-                buffer.put(255.toByte())
+            if (scanVeilMode) {
+                val ndotl = (nx * 0.35f + ny * 0.85f + nz * 0.40f).coerceIn(-1f, 1f)
+                val sheen = 0.84f + ndotl * 0.16f
+                rf = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.SCAN_VEIL_R * sheen * 255f
+                gf = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.SCAN_VEIL_G * sheen * 255f
+                bf = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.SCAN_VEIL_B * sheen * 255f
             } else {
-                buffer.put(colorBytes[cBase])
-                buffer.put(colorBytes[cBase + 1])
-                buffer.put(colorBytes[cBase + 2])
-                buffer.put(colorBytes[cBase + 3])
+                val cat = if (v < semantics.size) semantics[v] else primaryCategory
+                val (sr, sg, sb) = style.shadeUnpaintedVertex(
+                    px = px,
+                    py = py,
+                    pz = pz,
+                    nx = nx,
+                    ny = ny,
+                    nz = nz,
+                    category = cat,
+                    groupHash = groupHash,
+                    isLargeFlatTop = largeFlatTopMask[v],
+                )
+                rf = sr.toFloat()
+                gf = sg.toFloat()
+                bf = sb.toFloat()
             }
+
+            if (revealing) {
+                val hNorm = ((positions[nBase + 1] - minY) * invHeight).coerceIn(0f, 1f)
+                val bandDist = kotlin.math.abs(hNorm - reveal)
+                val bandGlow = (1f - bandDist / 0.34f).coerceIn(0f, 1f)
+                val tailTint = (1f - reveal) * 0.48f
+                val mix = (bandGlow * 0.95f + tailTint).coerceIn(0f, 0.98f)
+                rf = rf * (1f - mix) + 120f * mix
+                gf = gf * (1f - mix) + 248f * mix
+                bf = bf * (1f - mix) + 255f * mix
+            }
+
+            buffer.put(rf.toInt().coerceIn(0, 255).toByte())
+            buffer.put(gf.toInt().coerceIn(0, 255).toByte())
+            buffer.put(bf.toInt().coerceIn(0, 255).toByte())
+            buffer.put(255.toByte())
+        } else {
+            buffer.put(colorBytes[cBase])
+            buffer.put(colorBytes[cBase + 1])
+            buffer.put(colorBytes[cBase + 2])
+            buffer.put(colorBytes[cBase + 3])
         }
     }
 

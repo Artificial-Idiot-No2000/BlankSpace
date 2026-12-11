@@ -3,20 +3,15 @@ package com.blankcanvas.spatial.core.mesh
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * Unified 4-World Spatial Art Direction Engine built on BlankCanvas's single internal scanned scene
  * representation ([SpatialMeshChunkData]: positions, normals, [contourEdges], [vertexSemantics], [sourceGroupId]).
  *
- * Every world transforms the SAME scanned room with genuinely distinct:
- * - Semantic material color-blocking & spatial lighting models
- * - Procedural world-space surface light/pattern projection (window sunbeams, hull vertical lighting, wood tiles)
- * - Optional batched 3D architectural geometry overlays (3D LEGO studs, toy brick seams, Sci-Fi bulkhead seams)
- * - Dedicated 3D ambient atmosphere particles (drifting golden sun-dust, rising cyan holo-motes, pastel toy cubes)
+ * Paired with [ProceduralStyleTextures] (dedicated seamless 512x512 textures per [SurfaceZone]:
+ * WALL / FLOOR / CEILING / FURNITURE), `shadeUnpaintedVertex` outputs clean lighting & tint
+ * multipliers (`FinalRGB = TextureRGB * VertexRGB`) so every world has genuine tactile craft at 60 FPS!
  */
 enum class WorldVisualStyle(
     val id: String,
@@ -33,7 +28,9 @@ enum class WorldVisualStyle(
     val silhouetteR: Float,
     val silhouetteG: Float,
     val silhouetteB: Float,
-    // Optional architectural panel/brick seam overlay (null = disabled)
+    // UV tiling scale per meter for wall/floor vs furniture textures
+    val roomUvScale: Float = 0.72f,
+    val furnitureUvScale: Float = 1.25f,
     val accentGridSpacingMeters: Float = 0f,
     val accentGridR: Float = 0f,
     val accentGridG: Float = 0f,
@@ -58,23 +55,19 @@ enum class WorldVisualStyle(
 
     TOY_BRICK(
         id = "toy_brick",
-        nameZh = "积木玩具",
-        shortNameZh = "积木玩具",
-        subtitleZh = "木质玩具小镇 · 红顶原木与云朵壁纸",
-        previewAccentArgb = 0xFFD93838.toInt(),
-        previewBgArgb = 0xFF5D84B0.toInt(),
-        contourR = 0.20f,
-        contourG = 0.12f,
-        contourB = 0.07f,
-        silhouetteR = 0.17f,
-        silhouetteG = 0.10f,
-        silhouetteB = 0.06f,
-        accentGridSpacingMeters = 0.32f,
-        accentGridR = 0.28f,
-        accentGridG = 0.18f,
-        accentGridB = 0.11f,
-        accentGridAlpha = 0.36f,
-        enableToyStuds = true,
+        nameZh = "木玩小镇",
+        shortNameZh = "木玩小镇",
+        subtitleZh = "双人成行风格 · 云朵壁纸与红顶木屋",
+        previewAccentArgb = 0xFFE0423F.toInt(),
+        previewBgArgb = 0xFF6B8FB5.toInt(),
+        contourR = 0.24f,
+        contourG = 0.15f,
+        contourB = 0.09f,
+        silhouetteR = 0.20f,
+        silhouetteG = 0.12f,
+        silhouetteB = 0.07f,
+        roomUvScale = 0.58f,
+        furnitureUvScale = 1.35f,
     ),
 
     GOLDEN_AFTERNOON(
@@ -84,37 +77,39 @@ enum class WorldVisualStyle(
         subtitleZh = "四点半窗格日光 · 紫蓝冷影浮尘",
         previewAccentArgb = 0xFFF59E0B.toInt(),
         previewBgArgb = 0xFFFFF4DC.toInt(),
-        contourR = 0.29f,
-        contourG = 0.20f,
-        contourB = 0.15f,
-        silhouetteR = 0.25f,
-        silhouetteG = 0.17f,
+        contourR = 0.30f,
+        contourG = 0.21f,
+        contourB = 0.16f,
+        silhouetteR = 0.26f,
+        silhouetteG = 0.18f,
         silhouetteB = 0.14f,
+        roomUvScale = 0.70f,
+        furnitureUvScale = 1.20f,
     ),
 
     SCIFI_DECK(
         id = "scifi_deck",
         nameZh = "星际科幻",
         shortNameZh = "星际科幻",
-        subtitleZh = "航天钛银舱壁 · 装甲缝线全息舱",
+        subtitleZh = "航天钛银舱壁 · 铆钉甲板全息舱",
         previewAccentArgb = 0xFF38BDF8.toInt(),
-        previewBgArgb = 0xFF141E30.toInt(),
+        previewBgArgb = 0xFF1F2E44.toInt(),
         contourR = 0.28f,
         contourG = 0.90f,
         contourB = 1.00f,
         silhouetteR = 0.16f,
         silhouetteG = 0.72f,
         silhouetteB = 0.98f,
-        accentGridSpacingMeters = 0.85f,
-        accentGridR = 0.20f,
-        accentGridG = 0.84f,
-        accentGridB = 1.00f,
-        accentGridAlpha = 0.40f,
+        roomUvScale = 0.65f,
+        furnitureUvScale = 1.15f,
     );
 
     /**
-     * Computes world-space stylized unpainted vertex RGB bytes `[0..255]` using full 3D position,
-     * surface normal, semantic category, and discrete object group hash.
+     * Computes lighting & subtle tint multiplier RGB bytes `[0..255]` multiplied against the zone's
+     * seamless 512x512 procedural texture (`FinalRGB = TextureRGB * VertexRGB`).
+     *
+     * [isLargeFlatTop] is true ONLY on genuine large horizontal furniture tops (beds, tabletops,
+     * cabinets, benches — NEVER on small plant leaves or curved vases!).
      */
     fun shadeUnpaintedVertex(
         px: Float,
@@ -125,14 +120,15 @@ enum class WorldVisualStyle(
         nz: Float,
         category: SemanticCategory,
         groupHash: Int = 0,
+        isLargeFlatTop: Boolean = false,
     ): Triple<Int, Int, Int> = when (this) {
         PURE_WHITE_INK -> shadePureWhiteInk(nx, ny, nz)
-        TOY_BRICK -> shadeToyBrick(px, py, pz, nx, ny, nz, category, groupHash)
-        GOLDEN_AFTERNOON -> shadeGoldenAfternoon(px, py, pz, nx, ny, nz, category)
-        SCIFI_DECK -> shadeSciFiDeck(px, py, pz, nx, ny, nz, category, groupHash)
+        TOY_BRICK -> shadeToyTownLit(nx, ny, nz, category, groupHash, isLargeFlatTop)
+        GOLDEN_AFTERNOON -> shadeGoldenAfternoonLit(px, py, pz, nx, ny, nz, category)
+        SCIFI_DECK -> shadeSciFiDeckLit(py, nx, ny, nz, category)
     }
 
-    /** Returns a matching base RGB `[0..1]` for 3D LEGO studs placed on a surface of this category/group. */
+    /** Returns a matching base RGB `[0..1]` for tests / accent previews. */
     fun toyStudColorFor(category: SemanticCategory, groupHash: Int): Triple<Float, Float, Float> =
         pickToyMaterialColor(category, groupHash)
 
@@ -143,99 +139,63 @@ enum class WorldVisualStyle(
     }
 
     /**
-     * Handcrafted Wooden Toy Town shading inspired by "It Takes Two" (Rose's Playroom / Train Station):
-     * - Walls: Storybook dusty sky-blue nursery wallpaper with soft painted puffy cream clouds
-     * - Floor: Tactile woven meadow-green toy playmat carpet + miniature grey-cream toy road band
-     * - Furniture: Warm hand-carved honey-oak / walnut wooden toy houses with iconic painted
-     *   crimson-red toy station roof caps on upward-facing tops & subtle horizontal wood grain!
-     * - Lighting: Warm golden playroom desk-lamp key light + rich cozy miniature-diorama shadows
+     * "It Takes Two" Rose's Playroom / Train Station warm desk-lamp lighting multiplier:
+     * - Walls/Floor/Ceiling stay bright & warmly lit (`0.84..1.00`) so the 512x512 hand-painted
+     *   cloud wallpaper, woven green felt carpet, and nursery timber ceiling shine warmly with
+     *   ZERO eerie dark/blue Backrooms shadows!
+     * - Large flat furniture tops (`isLargeFlatTop = true`) receive the iconic Train-Station
+     *   Painted Crimson-Red wood glaze (`(1.00, 0.30, 0.25)`) letting wood grain peek through;
+     *   vertical wooden furniture sides & organic objects stay warm hand-carved honey/walnut oak!
      */
-    private fun shadeToyBrick(
-        px: Float,
-        py: Float,
-        pz: Float,
+    private fun shadeToyTownLit(
         nx: Float,
         ny: Float,
         nz: Float,
         category: SemanticCategory,
         groupHash: Int,
+        isLargeFlatTop: Boolean,
     ): Triple<Int, Int, Int> {
-        val h = groupHash and 0x7FFFFFFF
+        // Gentle, inviting nursery desk-lamp illumination (never dark or eerie!)
+        val lamp = (nx * 0.32f + ny * 0.78f + nz * 0.42f).coerceIn(-1f, 1f)
+        val lightR = 0.86f + lamp * 0.14f
+        val lightG = 0.84f + lamp * 0.14f
+        val lightB = 0.80f + lamp * 0.13f
 
-        val (baseR, baseG, baseB) = when (category) {
-            SemanticCategory.WALL -> {
-                // Deep storybook dusty-blue nursery wallpaper (It Takes Two Rose's Playroom) with warm cloud puffs
-                val skyR = 0.25f; val skyG = 0.41f; val skyB = 0.62f
-                val cloudWave = (0.5f + 0.5f * cos(px * 2.1f + pz * 1.9f)) *
-                    (0.5f + 0.5f * sin(py * 2.4f - 0.6f))
-                val cloudMask = smoothStep(0.56f, 0.82f, cloudWave) *
-                    smoothStep(0.70f, 1.35f, py)
-                val panelSeam = if (abs((px + pz) % 0.85f) < 0.03f) 0.92f else 1.0f
-                Triple(
-                    (skyR + (0.78f - skyR) * cloudMask * 0.68f) * panelSeam,
-                    (skyG + (0.82f - skyG) * cloudMask * 0.68f) * panelSeam,
-                    (skyB + (0.87f - skyB) * cloudMask * 0.68f) * panelSeam,
-                )
-            }
+        return when (category) {
+            SemanticCategory.WALL,
+            SemanticCategory.FLOOR,
             SemanticCategory.CEILING -> {
-                // Cozy warm nursery ceiling timber & soft cream plaster
-                val beam = 0.90f + 0.10f * cos(px * 4.0f)
-                Triple(0.74f * beam, 0.65f * beam, 0.53f * beam)
-            }
-            SemanticCategory.FLOOR -> {
-                // Rich velvety woven meadow-green toy playmat carpet + miniature grey-cream toy road ribbon
-                val roadCurve = sin(pz * 0.95f) * 0.55f
-                val distToRoad = abs(px - roadCurve)
-                val isRoad = distToRoad < 0.34f
-                val weave = if (((floor(px / 0.14f).toInt() + floor(pz / 0.14f).toInt()) and 1) == 0) 1.06f else 0.91f
-                if (isRoad) {
-                    val isDash = distToRoad < 0.045f && ((floor(pz / 0.24f).toInt() and 1) == 0)
-                    if (isDash) Triple(0.90f, 0.87f, 0.78f) else Triple(0.36f * weave, 0.35f * weave, 0.39f * weave)
-                } else {
-                    Triple(0.18f * weave, 0.39f * weave, 0.19f * weave)
-                }
+                // Keep textures bright, crisp, and warmly lit with zero harsh shadow bands
+                toRgbBytes(lightR, lightG, lightB)
             }
             else -> {
-                // Handcrafted wooden toy buildings & blocks:
-                // Horizontal upward-facing tops wear iconic painted Train-Station Crimson Red / Mustard roof caps!
-                val isRoofTop = ny > 0.72f && py > 0.32f
-                val woodGrain = 0.91f + 0.09f * sin(py * 26f + px * 5f + pz * 5f)
-                if (isRoofTop) {
-                    when (h % 4) {
-                        0, 1, 2 -> Triple(0.76f, 0.12f, 0.11f) // Iconic Train-Station Painted Crimson Red Roof
-                        else -> Triple(0.84f, 0.61f, 0.16f)    // Warm Painted Toy Mustard-Gold Roof
+                val h = groupHash and 0x7FFFFFFF
+                if (isLargeFlatTop) {
+                    // Iconic It Takes Two Train-Station painted crimson-red or mustard wooden roof cap!
+                    val (tr, tg, tb) = if ((h % 3) != 2) {
+                        Triple(0.98f, 0.28f, 0.24f) // Painted Crimson-Red Wood Glaze
+                    } else {
+                        Triple(1.00f, 0.82f, 0.34f) // Painted Warm Mustard-Yellow Wood Glaze
                     }
+                    toRgbBytes(tr * lightR, tg * lightG, tb * lightB)
                 } else {
-                    when (h % 5) {
-                        0, 1 -> Triple(0.72f * woodGrain, 0.45f * woodGrain, 0.22f * woodGrain) // Honey-Caramel Wooden House Wall
-                        2 -> Triple(0.58f * woodGrain, 0.34f * woodGrain, 0.17f * woodGrain)    // Deep Walnut Toy Timber
-                        3 -> Triple(0.80f * woodGrain, 0.63f * woodGrain, 0.40f * woodGrain)    // Warm Natural Beech Toy Block
-                        else -> Triple(0.72f * woodGrain, 0.16f * woodGrain, 0.14f * woodGrain) // Painted Toy Red Accent Block
+                    // Natural carved wood warmth variation across furniture pieces (honey / walnut / warm birch)
+                    val (wr, wg, wb) = when (h % 3) {
+                        0 -> Triple(1.00f, 0.96f, 0.90f) // Honey Oak Wood
+                        1 -> Triple(0.90f, 0.82f, 0.72f) // Warm Walnut Wood
+                        else -> Triple(1.00f, 0.98f, 0.94f) // Light Birch Toy Wood
                     }
+                    toRgbBytes(wr * lightR, wg * lightG, wb * lightB)
                 }
             }
         }
-
-        // Cozy golden playroom desk-lamp key light + rich warm-umber miniature-diorama ambient shadows
-        val lampDot = (nx * 0.45f + ny * 0.76f + nz * -0.46f)
-        val key = ((lampDot + 0.42f) / 1.42f).coerceIn(0f, 1f)
-        val warmLightR = 0.46f + key * 0.64f
-        val warmLightG = 0.41f + key * 0.56f
-        val warmLightB = 0.40f + key * 0.40f
-        val lacquer = lampDot.coerceAtLeast(0f).pow(8f) * 0.11f
-
-        val r = (baseR * warmLightR + lacquer * 1.00f).coerceIn(0f, 1f)
-        val g = (baseG * warmLightG + lacquer * 0.90f).coerceIn(0f, 1f)
-        val b = (baseB * warmLightB + lacquer * 0.72f).coerceIn(0f, 1f)
-        return toRgbBytes(r, g, b)
     }
 
     /**
-     * Golden Afternoon (4:30 PM Ghibli / Makoto Shinkai) shading:
-     * - Warm directional golden sunlight vs dreamy cool lavender-periwinkle sky shadow bounce
-     * - Projected diagonal sunlit window-pane light dapples across floors, beds, and walls!
+     * Golden Afternoon (4:30 PM Ghibli / Makoto Shinkai) directional sunbeam lighting multiplier
+     * applied over sunlit lime plaster, honey-oak wood floor, and warm woven linen textures!
      */
-    private fun shadeGoldenAfternoon(
+    private fun shadeGoldenAfternoonLit(
         px: Float,
         py: Float,
         pz: Float,
@@ -244,104 +204,55 @@ enum class WorldVisualStyle(
         nz: Float,
         category: SemanticCategory,
     ): Triple<Int, Int, Int> {
-        // 4:30 PM Golden Hour Sun streaming diagonally across the room
         val sunX = 0.66f; val sunY = 0.50f; val sunZ = -0.56f
         val ndotsun = (nx * sunX + ny * sunY + nz * sunZ)
-        val sunFactor = ((ndotsun + 0.30f) / 1.30f).coerceIn(0f, 1f)
+        val sunFactor = ((ndotsun + 0.35f) / 1.35f).coerceIn(0f, 1f)
 
-        // Crisp Makoto Shinkai / Ghibli diagonal sunlit window-pane light bands across walls, bench & floor
+        // Projected diagonal sunlit window-pane light bands across walls, bench & floor
         val beamU = px * 0.72f + pz * 0.69f - py * 0.55f
         val beamV = py * 0.85f + (px * 0.35f - pz * 0.40f) * 0.50f
         val stripeWave = 0.5f + 0.5f * cos(beamU * (2.0 * PI / 0.68).toFloat())
         val mullionWave = 0.5f + 0.5f * cos(beamV * (2.0 * PI / 1.05).toFloat())
         val windowPatch = smoothStep(0.42f, 0.72f, stripeWave) * smoothStep(0.18f, 0.46f, mullionWave)
-        val directSunBeam = (sunFactor * 0.42f + windowPatch * (0.35f + sunFactor * 0.65f)).coerceIn(0f, 1f)
+        val directSunBeam = (sunFactor * 0.45f + windowPatch * (0.35f + sunFactor * 0.65f)).coerceIn(0f, 1f)
 
-        // Rich warm-home semantic base albedo (sun-baked plaster, terracotta-oak floor, warm linen)
-        val (albedoR, albedoG, albedoB) = when (category) {
-            SemanticCategory.FLOOR -> Triple(0.88f, 0.68f, 0.46f) // Sun-warmed honey-terracotta wood
-            SemanticCategory.CEILING -> Triple(0.95f, 0.89f, 0.78f) // Warm golden-bounced ceiling
-            SemanticCategory.WALL -> Triple(0.96f, 0.88f, 0.74f) // Sunlit Mediterranean cream wall
-            else -> Triple(0.95f, 0.83f, 0.67f) // Warm apricot-linen furniture
-        }
+        // Dreamy lavender-periwinkle sky shadow vs radiant 4:30 PM honey-amber sunlight
+        val shadowR = 0.72f; val shadowG = 0.75f; val shadowB = 0.89f
+        val litR = 1.00f; val litG = 0.92f; val litB = 0.72f
 
-        // Dramatic Ghibli warm-vs-cool contrast: dreamy lavender-periwinkle sky shadow vs honey-amber sunlight
-        val shadowR = 0.60f; val shadowG = 0.64f; val shadowB = 0.82f
-        val litR = 1.08f; val litG = 0.91f; val litB = 0.64f
-
-        val lightR = shadowR + (litR - shadowR) * directSunBeam
-        val lightG = shadowG + (litG - shadowG) * directSunBeam
-        val lightB = shadowB + (litB - shadowB) * directSunBeam
-
-        // Radiant golden-hour bloom inside bright diagonal window-beam pools
-        val bloom = windowPatch * (0.20f + sunFactor * 0.14f)
-        val r = (albedoR * lightR + bloom * 1.00f).coerceIn(0f, 1f)
-        val g = (albedoG * lightG + bloom * 0.78f).coerceIn(0f, 1f)
-        val b = (albedoB * lightB + bloom * 0.30f).coerceIn(0f, 1f)
+        val r = (shadowR + (litR - shadowR) * directSunBeam + windowPatch * 0.08f).coerceIn(0f, 1f)
+        val g = (shadowG + (litG - shadowG) * directSunBeam + windowPatch * 0.06f).coerceIn(0f, 1f)
+        val b = (shadowB + (litB - shadowB) * directSunBeam).coerceIn(0f, 1f)
         return toRgbBytes(r, g, b)
     }
 
     /**
-     * Sci-Fi Aerospace Observation Deck shading:
-     * - Multi-zone titanium-ceramic hull architecture (gunmetal armored deck, satin titanium walls
-     *   with cool overhead cabin strip-light gradient, bright skylight ceiling, brushed silver-cyan furniture)
-     * - Crisp metallic top-light & Fresnel-style specular rim so furniture reads as machined hardware!
+     * Sci-Fi Aerospace Observation Deck cabin lighting multiplier applied over machined titanium
+     * bulkhead, armored gunmetal deck, skylight ceiling, and brushed titanium module textures!
      */
-    private fun shadeSciFiDeck(
-        px: Float,
+    private fun shadeSciFiDeckLit(
         py: Float,
-        pz: Float,
         nx: Float,
         ny: Float,
         nz: Float,
         category: SemanticCategory,
-        groupHash: Int,
     ): Triple<Int, Int, Int> {
         val heightFactor = ((py - 0.15f) / 2.6f).coerceIn(0f, 1f)
-        val topLight = (nx * 0.22f + ny * 0.90f + nz * 0.36f).coerceIn(-1f, 1f)
-        val metalSpec = topLight.coerceAtLeast(0f).pow(4f) * 0.26f
-        val rimGlow = (1f - abs(ny)).pow(2f) * 0.10f
-
-        val (baseR, baseG, baseB) = when (category) {
-            SemanticCategory.FLOOR -> {
-                // Armored gunmetal titanium deck with subtle recessed deck bay tiles
-                val bay = ((floor(px / 0.85f).toInt() + floor(pz / 0.85f).toInt()) and 1)
-                if (bay == 0) Triple(0.09f, 0.13f, 0.21f) else Triple(0.115f, 0.165f, 0.255f)
-            }
-            SemanticCategory.CEILING -> {
-                // Luminous frosted aerospace skylight ceiling panels
-                val panel = 0.86f + 0.14f * cos(px * 3.2f) * cos(pz * 3.2f)
-                Triple(0.36f * panel, 0.50f * panel, 0.66f * panel)
-            }
-            SemanticCategory.WALL -> {
-                // Satin ceramic-titanium bulkhead brightening gently toward ceiling light-strips
-                val strip = 0.72f + heightFactor * 0.42f
-                Triple(0.15f * strip, 0.21f * strip, 0.31f * strip)
-            }
-            else -> {
-                // Machined brushed aerospace alloy furniture modules (distinct silver-slate & cool indigo accents)
-                if ((groupHash and 1) == 0) {
-                    Triple(0.46f, 0.56f, 0.69f) // Brushed satin titanium-silver
-                } else {
-                    Triple(0.28f, 0.42f, 0.58f) // Anodized aerospace slate-blue
-                }
-            }
+        val topLight = (nx * 0.22f + ny * 0.88f + nz * 0.36f).coerceIn(-1f, 1f)
+        val base = when (category) {
+            SemanticCategory.CEILING -> 0.94f
+            SemanticCategory.WALL -> 0.78f + heightFactor * 0.22f
+            else -> 0.82f + topLight * 0.18f
         }
-
-        val diffuse = 0.76f + topLight * 0.24f
-        val r = (baseR * diffuse + metalSpec * 0.65f + rimGlow * 0.12f).coerceIn(0f, 1f)
-        val g = (baseG * diffuse + metalSpec * 0.94f + rimGlow * 0.78f).coerceIn(0f, 1f)
-        val b = (baseB * diffuse + metalSpec * 1.00f + rimGlow * 1.00f).coerceIn(0f, 1f)
-        return toRgbBytes(r, g, b)
+        val rim = (1f - abs(ny)).pow(2f) * 0.08f
+        return toRgbBytes(
+            (base * 0.94f).coerceIn(0f, 1f),
+            (base * 0.98f + rim * 0.6f).coerceIn(0f, 1f),
+            (base * 1.00f + rim).coerceIn(0f, 1f),
+        )
     }
 
     companion object {
-        /**
-         * Dedicated Holo-LiDAR Architectural Scan specification used during active room scanning:
-         * - Crystalline translucent sapphire-cyan glass veil (34% opacity) contrasts unmistakably
-         *   against warm real-world passthrough while keeping furniture & obstacles crystal clear.
-         * - Luminous electric-cyan architectural contours + 0.5m orthogonal architectural laser grid.
-         */
         const val SCAN_VEIL_ALPHA = 0.34f
         const val SCAN_VEIL_R = 0.14f
         const val SCAN_VEIL_G = 0.72f
@@ -354,26 +265,25 @@ enum class WorldVisualStyle(
         const val SCAN_GRID_B = 1.00f
         const val SCAN_GRID_ALPHA = 0.72f
 
-        // Iconic "It Takes Two" Train-Station handcrafted painted wooden toy peg/dowel colors
         private val TOY_FURNITURE_PALETTE = arrayOf(
-            Triple(0.84f, 0.20f, 0.18f), // Painted Train-Station Crimson Red
-            Triple(0.84f, 0.58f, 0.33f), // Hand-Carved Honey Beech Wood
-            Triple(0.88f, 0.68f, 0.22f), // Classic Painted Toy Mustard Yellow
-            Triple(0.72f, 0.45f, 0.25f), // Warm Walnut Wood Dowel
-            Triple(0.32f, 0.56f, 0.34f), // Toy Meadow Pine Green
-            Triple(0.90f, 0.80f, 0.62f), // Painted Cream Toy Trim
+            Triple(0.84f, 0.20f, 0.18f),
+            Triple(0.84f, 0.58f, 0.33f),
+            Triple(0.88f, 0.68f, 0.22f),
+            Triple(0.72f, 0.45f, 0.25f),
+            Triple(0.32f, 0.56f, 0.34f),
+            Triple(0.90f, 0.80f, 0.62f),
         )
 
         fun pickToyMaterialColor(category: SemanticCategory, groupHash: Int): Triple<Float, Float, Float> =
             when (category) {
-                SemanticCategory.WALL -> Triple(0.39f, 0.55f, 0.74f)    // Storybook sky-blue nursery wall
-                SemanticCategory.CEILING -> Triple(0.86f, 0.79f, 0.69f) // Warm nursery wood ceiling
-                SemanticCategory.FLOOR -> Triple(0.30f, 0.53f, 0.29f)   // Woven meadow playmat green
-                SemanticCategory.TABLE -> Triple(0.82f, 0.20f, 0.18f)   // Crimson roof wood top
-                SemanticCategory.SOFA -> Triple(0.84f, 0.58f, 0.33f)    // Honey-beech wooden bench
-                SemanticCategory.CHAIR -> Triple(0.88f, 0.68f, 0.22f)   // Mustard wooden chair
-                SemanticCategory.CABINET -> Triple(0.72f, 0.45f, 0.25f) // Warm walnut wood cabinet
-                SemanticCategory.LAMP -> Triple(0.86f, 0.24f, 0.20f)    // Painted red station lamp
+                SemanticCategory.WALL -> Triple(0.42f, 0.56f, 0.71f)
+                SemanticCategory.CEILING -> Triple(0.90f, 0.84f, 0.74f)
+                SemanticCategory.FLOOR -> Triple(0.28f, 0.47f, 0.27f)
+                SemanticCategory.TABLE -> Triple(0.82f, 0.20f, 0.18f)
+                SemanticCategory.SOFA -> Triple(0.84f, 0.58f, 0.33f)
+                SemanticCategory.CHAIR -> Triple(0.88f, 0.68f, 0.22f)
+                SemanticCategory.CABINET -> Triple(0.72f, 0.45f, 0.25f)
+                SemanticCategory.LAMP -> Triple(0.86f, 0.24f, 0.20f)
                 else -> TOY_FURNITURE_PALETTE[(groupHash and 0x7FFFFFFF) % TOY_FURNITURE_PALETTE.size]
             }
 

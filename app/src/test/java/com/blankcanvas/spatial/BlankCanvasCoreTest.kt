@@ -11,12 +11,14 @@ import com.blankcanvas.spatial.core.mesh.CustomRoomLoader
 import com.blankcanvas.spatial.core.mesh.GazeScanSimulator
 import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
 import com.blankcanvas.spatial.core.mesh.PaintColor
+import com.blankcanvas.spatial.core.mesh.ProceduralStyleTextures
 import com.blankcanvas.spatial.core.mesh.ScanGuideTracker
 import com.blankcanvas.spatial.core.mesh.ScanPhase
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.SemanticHudGroup
 import com.blankcanvas.spatial.core.mesh.SpatialTileSplitter
 import com.blankcanvas.spatial.core.mesh.SubdividedMeshBuilder
+import com.blankcanvas.spatial.core.mesh.SurfaceZone
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.core.mesh.WhiteOutlineRenderer
 import com.blankcanvas.spatial.core.mesh.WorldVisualStyle
@@ -754,41 +756,34 @@ class BlankCanvasCoreTest {
         assertEquals(4, WorldVisualStyle.entries.size)
         val distinctContours = WorldVisualStyle.entries.map { Triple(it.contourR, it.contourG, it.contourB) }.toSet()
         assertEquals(4, distinctContours.size)
-        assertTrue(WorldVisualStyle.TOY_BRICK.enableToyStuds)
-        assertFalse(WorldVisualStyle.PURE_WHITE_INK.enableToyStuds)
+        assertEquals(SurfaceZone.WALL, ProceduralStyleTextures.classifyZone(SemanticCategory.WALL))
+        assertEquals(SurfaceZone.FLOOR, ProceduralStyleTextures.classifyZone(SemanticCategory.FLOOR))
+        assertEquals(SurfaceZone.CEILING, ProceduralStyleTextures.classifyZone(SemanticCategory.CEILING))
+        assertEquals(SurfaceZone.FURNITURE, ProceduralStyleTextures.classifyZone(SemanticCategory.TABLE))
 
         // 2. Holographic glass veil scan mode is translucent and cyan-tinted
         assertTrue(WorldVisualStyle.SCAN_VEIL_ALPHA in 0.20f..0.42f)
         assertTrue("Scan veil must be cool cyan-tinted (b >= r)", WorldVisualStyle.SCAN_VEIL_B >= WorldVisualStyle.SCAN_VEIL_R)
         assertTrue("Scan veil must be bright enough to read geometry", WorldVisualStyle.SCAN_VEIL_G > 0.65f)
 
-        // 3. PaintableChunk color byte output genuinely differentiates all 4 worlds (lighting + semantic color-blocking)
+        // 3. PaintableChunk color byte output + 4-zone procedural textures differentiate all 4 worlds cleanly
         val mockChunks = MockRoomMeshSource.buildDefaultStudioRoom().map { PaintableChunk(it) }
         val chunk = mockChunks.first()
         val whiteBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
-        val scifiBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
         val veilBuf = java.nio.ByteBuffer.allocate(chunk.vertexCount * 4)
         chunk.writeColorBytes(whiteBuf, WorldVisualStyle.PURE_WHITE_INK, scanVeilMode = false)
-        chunk.writeColorBytes(scifiBuf, WorldVisualStyle.SCIFI_DECK, scanVeilMode = false)
         chunk.writeColorBytes(veilBuf, WorldVisualStyle.PURE_WHITE_INK, scanVeilMode = true)
-        assertTrue(
-            "Pure White surface luminance should be brighter than Sci-Fi Deck titanium hull",
-            (whiteBuf.get(0).toInt() and 0xFF) > (scifiBuf.get(0).toInt() and 0xFF) + 60,
-        )
+        assertTrue("Pure White Ink must stay bright white", (whiteBuf.get(0).toInt() and 0xFF) > 220)
         assertTrue(
             "Holographic scan veil should be cyan-dominant (B > R)",
             (veilBuf.get(2).toInt() and 0xFF) > (veilBuf.get(0).toInt() and 0xFF),
         )
 
-        // Toy Brick ("It Takes Two" wooden toy town): storybook sky-blue walls, meadow-green carpet, crimson/wood roofs & 3D pegs
-        val toyWall = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(0f, 1.5f, -2f, 0f, 0f, 1f, SemanticCategory.WALL, 1)
-        val toyFloor = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(1.5f, 0f, -1f, 0f, 1f, 0f, SemanticCategory.FLOOR, 1)
-        val toyRoof = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(0f, 0.8f, -1f, 0f, 1f, 0f, SemanticCategory.TABLE, 0)
-        assertTrue("Toy Town wall should be storybook blue (B > R)", toyWall.third > toyWall.first)
-        assertTrue("Toy Town meadow carpet should be green-dominant (G > R)", toyFloor.second > toyFloor.first)
-        assertTrue("Toy Town furniture roof top should be warm painted red/gold (R > B)", toyRoof.first > toyRoof.third + 40)
-        val studs = WhiteOutlineRenderer.collectToyStudPlacements(mockChunks, WorldVisualStyle.TOY_BRICK)
-        assertTrue("Expected 3D wooden toy pegs on horizontal studio furniture tops, got ${studs.size}", studs.size >= 8)
+        // Toy Town ("It Takes Two"): large flat furniture tops get crimson/mustard roof glaze; small plant leaves stay warm natural wood!
+        val flatRoof = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(0f, 0.8f, -1f, 0f, 1f, 0f, SemanticCategory.TABLE, 0, isLargeFlatTop = true)
+        val organicLeaf = WorldVisualStyle.TOY_BRICK.shadeUnpaintedVertex(0f, 0.8f, -1f, 0f, 1f, 0f, SemanticCategory.OTHER, 0, isLargeFlatTop = false)
+        assertTrue("Flat furniture roof top should get crimson roof glaze (R >> B)", flatRoof.first > flatRoof.third + 100)
+        assertTrue("Small organic leaf must NOT turn blood-red (G close to R)", organicLeaf.second > 200)
 
         // Golden Afternoon produces warm sunlit vs cool sky-shadow contrast depending on surface orientation
         val sunLit = WorldVisualStyle.GOLDEN_AFTERNOON.shadeUnpaintedVertex(0f, 1f, 0f, 0.7f, 0.5f, -0.5f, SemanticCategory.WALL)
