@@ -36,7 +36,7 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
                      private val mode:DetailMode=DetailMode.ROOM) {
     private val walking=mode.continuous
     private val item=mode==DetailMode.ITEM
-    private val capacity=when(mode) { DetailMode.WALK -> WALK_LIMIT; DetailMode.ITEM -> 60; else -> MAX_VIEWS }
+    private val capacity=limit(mode)
     private val partial=ArrayList<DepthFrame>(3)
     private val hashes=LinkedHashSet<Int>()
     private val views=ArrayList<DepthFrame>(initial)
@@ -325,7 +325,15 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         link(views.lastIndex)
         return true
     }
-    companion object { const val MAX_VIEWS=40; const val WALK_LIMIT=180 }
+    companion object {
+        const val MAX_VIEWS=40
+        const val WALK_LIMIT=180
+        fun limit(mode: DetailMode) = when (mode) {
+            DetailMode.WALK -> WALK_LIMIT
+            DetailMode.ITEM -> 60
+            else -> MAX_VIEWS
+        }
+    }
 }
 
 /** These are projection hypotheses, not factory calibration. Depth may be radial range

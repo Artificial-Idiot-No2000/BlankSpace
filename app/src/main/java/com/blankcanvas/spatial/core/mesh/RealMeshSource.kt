@@ -175,7 +175,7 @@ class RealMeshSource(private val refineOnLock:Boolean = false) : SpatialMeshSour
                 }
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "MeshTrackingManager failed to start: ${t.message}")
+            Log.w(TAG, "MeshTrackingManager failed to start: ${t.javaClass.simpleName}")
         }
 
         try {
@@ -197,12 +197,15 @@ class RealMeshSource(private val refineOnLock:Boolean = false) : SpatialMeshSour
             PlaneTrackingManager.start()
             anyStarted = true
         } catch (t: Throwable) {
-            Log.w(TAG, "PlaneTrackingManager failed to start: ${t.message}")
+            Log.w(TAG, "PlaneTrackingManager failed to start: ${t.javaClass.simpleName}")
         }
 
         if (!anyStarted) {
-            _isScanning.value = false
-            _statusMessage.value = "环境感知接口不可用（请在真机授权或使用演练扫描房间）"
+            // subscribeAnchorUpdate may have succeeded before start() threw.
+            // Cancel those callbacks without publishing Cleared on a supplement.
+            isLocked = true
+            stopInternal(clearExisting = false)
+            _statusMessage.value = "房间扫描未启动，请重试或进入海滨画室"
         }
     }
 

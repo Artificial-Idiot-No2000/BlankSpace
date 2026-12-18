@@ -783,6 +783,7 @@ object BlankCanvasCoordinator {
         spatialPalette3D.leftHanded = next.left
         spatialPalette3D.pin = next.pinned
         if (changed) {
+            cancelShortcutWheel()
             clearActiveSpatialPointerHold()
             breakFineStrokeChain()
             setTemporaryEraserHeld(false)
@@ -798,7 +799,7 @@ object BlankCanvasCoordinator {
 
     val wheelOpen = MutableStateFlow(false)
     val wheelChoice = MutableStateFlow<QuickAction?>(null)
-    private var wheelStart = 0L
+    private val shortcutStick = ShortcutStick()
     private var handHeld = false
 
     fun quickAction(action: QuickAction) {
@@ -822,8 +823,12 @@ object BlankCanvasCoordinator {
     fun resetControllerState() {
         closeContext()
         hands.clear()
-        wheelStart = 0L
         handHeld = false
+        cancelShortcutWheel()
+    }
+
+    internal fun cancelShortcutWheel() {
+        shortcutStick.clear()
         wheelOpen.value = false
         wheelChoice.value = null
     }
@@ -921,10 +926,13 @@ object BlankCanvasCoordinator {
         if(next!=focusing.value) focusing.value=next
     }
 
-    fun handleSticks(pressed: Boolean, x: Float, y: Float, handGrip: Boolean, hand: Vec3f?) {
-        if (motion.blocked || motion.selecting.value || viewer.open || tour.overlay || console.value || contextHit.value!=null) return
+    fun handleSticks(pressed: Boolean, x: Float, y: Float, handGrip: Boolean, hand: Vec3f?, controllerLeft: Boolean?) {
+        if (motion.blocked || motion.selecting.value || viewer.open || tour.overlay || console.value || contextHit.value!=null) {
+            cancelShortcutWheel()
+            return
+        }
         if (!_isSpaceLocked.value || _appMode.value != AppMode.CREATIVE) {
-            if (wheelStart != 0L || handHeld) resetControllerState()
+            if (shortcutStick.pressed || handHeld) resetControllerState()
             return
         }
         if (handGrip && hand != null && controls.value.wrist) {
@@ -932,25 +940,15 @@ object BlankCanvasCoordinator {
             spatialPalette3D.followHand(latestEyeOrigin,hand)
         }
         handHeld = handGrip && hand != null
-        val now = android.os.SystemClock.uptimeMillis()
-        if (pressed) {
-            if (wheelStart == 0L) wheelStart = now
-            if (now-wheelStart >= 300L) {
-                if (!wheelOpen.value) { pulse(); breakFineStrokeChain() }
-                wheelOpen.value = true
-                wheelChoice.value = QuickAction.fromStick(x,y)
-                notifyUiInteraction(120L)
-            }
-        } else if (wheelStart != 0L) {
-            val choice = wheelChoice.value
-            wheelStart = 0L
-            wheelOpen.value = false
-            wheelChoice.value = null
-            if (choice != null) quickAction(choice)
-        } else if (_isPalette3DVisible.value) {
-            spatialPalette3D.adjustPose(latestEyeOrigin,x,y)
-        } else {
-            adjustBrushRadiusByThumbstick(y,.016f)
+        val action = shortcutStick.update(controllerLeft,pressed,x,y,android.os.SystemClock.uptimeMillis())
+        if (shortcutStick.open && !wheelOpen.value) { pulse(); breakFineStrokeChain() }
+        if (wheelOpen.value != shortcutStick.open) wheelOpen.value = shortcutStick.open
+        if (wheelChoice.value != shortcutStick.choice) wheelChoice.value = shortcutStick.choice
+        if (shortcutStick.open) notifyUiInteraction(120L)
+        else if (action != null) quickAction(action)
+        else if (shortcutStick.adjusting) {
+            if (_isPalette3DVisible.value) spatialPalette3D.adjustPose(latestEyeOrigin,x,y)
+            else adjustBrushRadiusByThumbstick(y,.016f)
         }
     }
 
@@ -1218,9 +1216,24 @@ object BlankCanvasCoordinator {
             depthCapture.start(mainScope,if(walk) DetailMode.WALK else DetailMode.ROOM)
     }
 
+    internal fun retakeDepth(serial: Long) {
+        val h = depthHint.value
+        if (h.serial != serial || !h.needsRetake || !studioActive || !depthDevice ||
+            _assembly.value != 0 || _isSpaceLocked.value || permissionPanelOpen.value) return
+        // Discard only this burst. A new serial also invalidates old camera replies.
+        if (h.mode.local) {
+            if (_focus.value.stage == FocusStage.CAPTURE && supportsFocus)
+                startFocusCapture(item = h.mode == DetailMode.ITEM)
+        } else if (h.mode == DetailMode.ROOM && !_focus.value.active && canUseDepth) {
+            depthCapture.finish()
+            toggleDepth()
+        }
+    }
+
     internal fun toggleStereo() {
         val h=depthHint.value
-        if (!h.enabled || !hasStereoOption || simulatedHardware || _assembly.value!=0) return
+        if (!h.enabled || !hasStereoOption || simulatedHardware || _assembly.value!=0 ||
+            (h.atCapacity && !h.stereo)) return
         if(h.stereo) depthCapture.stereo(h.serial,false)
         else com.blankcanvas.spatial.platform.LaunchActivity.enableStereo(h.serial)
     }
@@ -1356,7 +1369,8 @@ object BlankCanvasCoordinator {
 
     internal fun startFocusCapture(extend:Boolean=false,item:Boolean=_focus.value.item,ai:Boolean=false) {
         if(_focus.value.stage !in setOf(FocusStage.AIM,FocusStage.EMPTY,FocusStage.PREVIEW) &&
-            !(_focus.value.stage==FocusStage.CAPTURE && depthHint.value.unavailable)) return
+            !(_focus.value.stage==FocusStage.CAPTURE &&
+                (depthHint.value.unavailable || depthHint.value.needsRetake))) return
         val seed=if(extend) {
             val prior=focusSeed
             if(!studioActive || prior==null || prior.lifetime(android.os.SystemClock.elapsedRealtime())<=0L) {
@@ -1549,7 +1563,7 @@ object BlankCanvasCoordinator {
     }
 
     private fun resetDepth() {
-        roomAccess.cancelGuide()
+        roomAccess.resetSource()
         clearStereoRun()
         walkPreviewRecord = null
         pendingBatch = null
@@ -1636,7 +1650,7 @@ object BlankCanvasCoordinator {
             // one-shot receiver can be armed before the next WALK. No scan data
             // is created until the user explicitly chooses computer rebuild.
             if (android.os.Build.VERSION.SDK_INT >= 27 && !simulatedHardware) mainScope.launch(Dispatchers.IO) {
-                try { appContext?.getExternalFilesDir(null) } catch (_:SecurityException) { }
+                PcStandby.folder { appContext?.getExternalFilesDir(null) }
             }
             val system = context.getSystemService(android.app.ActivityManager::class.java)
             if (system != null) {
@@ -1746,9 +1760,16 @@ object BlankCanvasCoordinator {
         }
     }
 
+    private fun canReplaceRoom(mode: MeshSourceMode): Boolean {
+        if (roomAccess.permitsChange(mode, tracksRealRoom)) return true
+        showWelcomeToast("请先在空间页允许真机扫描，当前画布已保留")
+        return false
+    }
+
     fun selectMeshSourceMode(mode: MeshSourceMode) {
         if (mode == _meshSourceMode.value) return
         afterCanvasSaved {
+            if (!canReplaceRoom(mode)) return@afterCanvasSaved
             _meshSourceMode.value = mode
             rebuildRoom(mode)
         }
@@ -1760,6 +1781,7 @@ object BlankCanvasCoordinator {
     }
 
     private fun rebuildRoom(mode: MeshSourceMode) {
+        if (_isSpaceLocked.value && !canReplaceRoom(mode)) return
         exitDiorama()
         cancelStyleJobs()
         motion.reset()
@@ -1988,7 +2010,27 @@ object BlankCanvasCoordinator {
         }
 
         scanWaveFx.triggerPulse(latestEyeOrigin)
-        source.start()
+        if (source is RealMeshSource) startTracking(source, RoomAccess.Start.NEW)
+        else source.start()
+    }
+
+    private fun startTracking(source: RealMeshSource, kind: RoomAccess.Start) =
+        roomAccess.tryStart(kind, _isSpaceLocked.value) {
+            if (kind == RoomAccess.Start.RESUME) source.resumeScan() else source.start()
+            source.isScanning.value
+        }
+
+    internal fun retryRoomScan() {
+        val source = activeMeshSource as? RealMeshSource ?: return
+        val kind = roomAccess.retryKind(_isSpaceLocked.value, _assembly.value != 0 ||
+            _focus.value.active || permissionPanelOpen.value || _isScanning.value) ?: return
+        // Never run the new-room path to recover a supplementary scan.
+        if (kind == RoomAccess.Start.RESUME) resumeIncrementalScan()
+        else {
+            scanGuideTracker.reset()
+            _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = true)
+            startTracking(source, kind)
+        }
     }
 
     /** Toggles realistic gaze-cone progressive scanning simulation on the emulator. */
@@ -1996,6 +2038,7 @@ object BlankCanvasCoordinator {
         if (_gazeScanSimEnabled.value == enabled) return
         if (enabled) {
             afterCanvasSaved {
+                if (!canReplaceRoom(_meshSourceMode.value)) return@afterCanvasSaved
                 _gazeScanSimEnabled.value = true
                 rebuildRoom(_meshSourceMode.value)
             }
@@ -2028,8 +2071,13 @@ object BlankCanvasCoordinator {
         // Virtual rooms lock only at the end of their ordered event stream.
         if (activeMeshSource is MockRoomMeshSource) return
         val depth=depthHint.value
+        if (roomAccess.failedStart.value == RoomAccess.Start.NEW) return
+        if (depth.needsRetake) {
+            showWelcomeToast("取景已满 · 点「重新取景」，再向一侧移动")
+            return
+        }
         if(depth.enabled && !depth.ready) {
-            showWelcomeToast(if(depth.unavailable) "深度暂不可用 · 请退回系统扫描" else "房间还需更多视角 · 缓慢侧移")
+            showWelcomeToast(if(depth.unavailable) "深度暂不可用 · 请点「切换快速扫描」" else "房间还需更多视角 · 缓慢侧移")
             return
         }
         lockPreparedRoom()
@@ -2074,6 +2122,7 @@ object BlankCanvasCoordinator {
         var pcApplied = false
         var proposal: WalkObjects.Batch? = null
         val depthFrames=depthCapture.finish(forSolve=true)
+        roomAccess.resetSource()
         source.lockSpace()
         val refine = (source as? RealMeshSource)?.finalizer(requestedDepth)?.takeUnless { _gazeScanSimEnabled.value }
         var record=""
@@ -2096,19 +2145,18 @@ object BlankCanvasCoordinator {
                 if (refine != null) {
                     val preview = paintEngine.snapshotChunks().associateBy { it.id }
                     val (geometry, outcome, prepared) = withContext(Dispatchers.Default) {
-                        val pcFolder = if (usePc) appContext?.getExternalFilesDir(null)?.let {
-                            java.io.File(it,"PcRebuild")
-                        } else null
+                        val pcFolder = if (usePc) PcStandby.folder { appContext?.getExternalFilesDir(null) } else null
+                        if (usePc && pcFolder == null && activeMeshSource === source) pcStatus.value = null
                         if(pcFolder!=null && !preferLocal && !skipFusion)
                             standby=PcStandby.claim(pcFolder,clickedAt)
                         val frozen = refine()
                         val native = frozen.room
                         var fusionFrames = depthFrames
                         fusing.value=requestedDepth
-                        val pcOutcome = if (usePc && !preferLocal && !skipFusion) run pc@{
+                        val pcOutcome = if (pcFolder != null && !preferLocal && !skipFusion) run pc@{
                             val begin = android.os.SystemClock.elapsedRealtime()
                             try {
-                                val folder = checkNotNull(pcFolder)
+                                val folder = pcFolder
                                 val plan = com.blankcanvas.spatial.core.scan.PcRebuild.plan(
                                     native, frozen.veto, depthFrames, frozen.excluded)
                                 val ai = hint.stereo && frozen.allowPair && hint.mode == DetailMode.WALK
@@ -2140,18 +2188,19 @@ object BlankCanvasCoordinator {
                                             " pcStereoViews=${task.stereoViews}"
                                         if (preferLocal || skipFusion) null else {
                                             ScanReport.record(appContext, summary)
-                                            pcApplied = true
                                             result.copy(durationMs = ms, summary = summary)
                                         }
                                     }
                                 } finally { standby?.end(); task.clear() }
                             } catch (cancel: kotlinx.coroutines.CancellationException) {
                                 throw cancel
-                            } catch (ex: Exception) {
-                                Log.w("StudioHealth", "PC reconstruction declined, using local solver", ex)
+                            } catch (_: Exception) {
+                                // File errors can contain a private path or a transfer code.
+                                Log.w("StudioHealth", "PC reconstruction unavailable, using local solver")
                                 null
                             }
                         } else null
+                        pcApplied = pcOutcome != null
                         standby?.end()
                         standby=null
                         if (activeMeshSource === source) pcStatus.value = null
@@ -2299,15 +2348,20 @@ object BlankCanvasCoordinator {
     }
 
     private fun resumeSavedRoom() {
+        val source = activeMeshSource ?: return
+        // Do not dismantle a usable canvas unless a tracker actually started.
+        if (source is RealMeshSource && !startTracking(source, RoomAccess.Start.RESUME)) {
+            if (_isSpaceLocked.value) {
+                closeToolboxWindow()
+                showWelcomeToast(if (hasSpatialDataPermission) "补扫未启动 · 已保留原画，可在空间页重试"
+                    else "请先在空间页允许真机扫描，当前画布已保留")
+            }
+            return
+        }
         pendingBatch = null
         motion.reset()
         cancelStyleJobs()
         closeExhibition()
-        val source = activeMeshSource
-        if (source == null) {
-            startMeshSource(_meshSourceMode.value)
-            return
-        }
         checkpoint()
         _isSpaceLocked.value = false
         boards.show(false)
@@ -2321,7 +2375,7 @@ object BlankCanvasCoordinator {
         paintGun.setVisible(false)
         _windowCommands.tryEmit(SpatialWindowCommand.CloseToolboxWindow)
         scanWaveFx.triggerPulse(latestEyeOrigin)
-        source.resumeScan()
+        if (source !is RealMeshSource) source.resumeScan()
         _scanGuideState.value = scanGuideTracker.buildState(paintEngine.areaStats.value, isScanning = true)
     }
 
@@ -2647,8 +2701,16 @@ object BlankCanvasCoordinator {
             closeToolboxWindow()
             spatialPalette3D.setActiveColor(_selectedColor.value)
             soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.6f, 0.55f)
-            _statusBanner.value = if (handSession.ready) "指枪或捏合选色 · 移出色盘继续画" else "拖动标题可移动 · 摇杆调角度和距离"
+            _statusBanner.value = paletteInstructions()
         }
+    }
+
+    private fun paletteInstructions() = when {
+        simulatedHardware -> "点按选色 · 色盘外继续画"
+        _gunHoldSource.value == GunHoldSource.CONTROLLER_LEFT || _gunHoldSource.value == GunHoldSource.CONTROLLER_RIGHT ->
+            "扳机选色 · 摇杆调角度和距离"
+        handsAllowed.value && handSession.ready -> "指枪或捏合选色 · 移出色盘继续画"
+        else -> "捏合点按色键 · 徒手绘画需开启手势"
     }
 
     // System pointer events on a key can select pigment only. Never route
@@ -2776,18 +2838,33 @@ object BlankCanvasCoordinator {
     )
 
     /** Tracks whether the controller/hand/mouse pointer is currently hovering over any Compose UI surface. */
-    fun setUiSurfaceHovered(surfaceId: String, hovered: Boolean) {
-        uiHover.update(surfaceId, hovered, java.lang.System.currentTimeMillis())
+    fun setUiSurfaceHovered(surfaceId: String, hovered: Boolean, pointer: Long? = null) {
+        uiHover.update(surfaceId, hovered, java.lang.System.currentTimeMillis(), pointer)
     }
 
-    internal fun pressUiSurface(surfaceId: String) {
-        uiHover.press(surfaceId, java.lang.System.currentTimeMillis())
+    internal fun pressUiSurface(surfaceId: String, pointer: Long? = null, initial: Boolean = false) {
+        uiHover.press(surfaceId, java.lang.System.currentTimeMillis(), pointer, initial)
     }
 
-    internal fun releaseUiSurface(surfaceId: String, stillPressed: Boolean = false) {
+    internal fun releaseUiSurface(
+        surfaceId: String, stillPressed: Boolean = false, pointer: Long? = null, uptime: Long = 0L,
+    ) {
         // Publish the guard before another frame can see the press end.
         notifyUiInteraction(260L)
-        uiHover.release(surfaceId, isSpatialEmulator, stillPressed)
+        uiHover.release(surfaceId, isSpatialEmulator, stillPressed, pointer, uptime)
+    }
+
+    internal val releasedDockPointer get() = uiHover.releasedDockPointer
+
+    internal fun observeDockDeparture(pointer: Long?, uptime: Long, above: Boolean) {
+        val eligible = studioActive && !simulatedHardware && _isSpaceLocked.value &&
+            _appMode.value == AppMode.CREATIVE && !_controls.value.hideDock && !_diorama.value &&
+            !isToolboxMounted && !isResultMounted && !_isPalette3DVisible.value && !motion.blocked &&
+            !_focus.value.active && _assembly.value == 0 && !permissionPanelOpen.value &&
+            !contextArmed.value && contextHit.value == null && !_semanticFillEnabled.value &&
+            tools.value.tool == CanvasTool.BRUSH && boards.task.value == null &&
+            !viewer.open && !tour.overlay && !console.value && !wheelOpen.value
+        uiHover.observeDeparture(pointer.takeIf { eligible }, uptime, above) { notifyUiInteraction(260L) }
     }
 
     /**
@@ -4478,7 +4555,7 @@ object BlankCanvasCoordinator {
         soundManager.listener = latestEyeOrigin
         soundManager.forward = latestEyeForward
         motion.update(dt)
-        if (viewer.open) viewer.update(dt)
+        if (viewer.open) viewer.update(dt,_controls.value.motion,economy,simulatedHardware)
         val scenery=!_diorama.value && _isSpaceLocked.value && _appMode.value == AppMode.CREATIVE && !viewer.open && motion.interrupted.value == null &&
             _canvasOpacityMode.value == CanvasOpacityMode.IMMERSIVE
         val theme=_worldVisualStyle.value
@@ -4650,10 +4727,13 @@ object BlankCanvasCoordinator {
             (cursor - muzzle).normalized() else paintGun.aimDirection
         val paletteHoverPos = if (!scanningActive && _isPalette3DVisible.value) {
             val prevHover = spatialPalette3D.hoveredLabelZh
-            val pos = spatialPalette3D.update(dt, muzzle, dir)
+            val pointer = SpatialPalette3D.hoverDirection(dir, paintGun.tracked, cursor, panelOpen)
+            val pos = spatialPalette3D.update(dt, muzzle, pointer)
             val nextHover = spatialPalette3D.hoveredLabelZh
             if (nextHover != null && nextHover != prevHover) {
                 _statusBanner.value = "$nextHover"
+            } else if (nextHover == null && prevHover != null && _statusBanner.value == prevHover) {
+                _statusBanner.value = paletteInstructions()
             }
             pos
         } else {

@@ -48,6 +48,16 @@ internal class PcStandby private constructor(private val dir: File, private val 
         } catch (_: IOException) { fallback }
           catch (_: SecurityException) { fallback }
 
+        // External storage can be unavailable before a standby request can
+        // even be read. A missing folder selects the ordinary on-device solve.
+        fun folder(externalRoot: () -> File?): File? = try {
+            externalRoot()?.let { File(it, "PcRebuild") }
+        } catch (cancel: java.util.concurrent.CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
+
         fun claim(folder: File, clickedAt: Long = System.currentTimeMillis()): PcStandby? = safe<PcStandby?>(null) {
             val dir=File(folder.canonicalFile, "standby-v1")
             if (!dir.isDirectory || dir.canonicalFile != dir.absoluteFile) return@safe null

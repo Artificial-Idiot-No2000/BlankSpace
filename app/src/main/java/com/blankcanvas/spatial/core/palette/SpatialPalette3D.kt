@@ -56,7 +56,6 @@ class SpatialPalette3D {
     internal val available: kotlinx.coroutines.flow.StateFlow<List<PaletteColor>> get() = options
     private var active = BlankCanvasPalette.swatches.first()
     private var selected = -1
-    private var hovered: Int? = null
 
     private var dragOffset: Vec3f? = null
     val dragging get() = dragOffset != null
@@ -152,7 +151,6 @@ class SpatialPalette3D {
         } else if (isVisible) {
             endDrag()
             anchor?.let { rootEntity.removeChild(it) }
-            hovered = null
             hoveredLabelZh = null
             for (i in lifts.indices) if (lifts[i] != 0f) move(i, 0f)
         }
@@ -283,21 +281,12 @@ class SpatialPalette3D {
         return project(origin + direction * t)
     }
 
-    fun update(dt: Float, rayOrigin: Vec3f, rayDirection: Vec3f): Vec3f? {
+    fun update(dt: Float, rayOrigin: Vec3f, rayDirection: Vec3f?): Vec3f? {
         if (!isVisible) return null
         if (pendingFaces) refreshFaces()
-        val i = ray(rayOrigin, rayDirection)
-        if (hovered != i) {
-            hovered = i
-            hoveredLabelZh = when (i) {
-                null, Layout.BACKING -> null
-                Layout.THEME -> "切换色系"
-                Layout.ERASER -> if (active.isEraser) "切回画笔" else "橡皮擦"
-                Layout.CLOSE -> "收起色盘"
-                Layout.DEEP, Layout.VIVID, Layout.SOFT -> TONES[i - Layout.DEEP]
-                else -> swatches[i].nameZh
-            }
-        }
+        // A lost pointer still needs one or more animation frames to lower the old key.
+        val i = rayDirection?.let { ray(rayOrigin, it) }
+        hoveredLabelZh = hoverLabel(i, active, swatches)
         for (n in lifts.indices) {
             val target = if (n == i) 1f else 0f
             if (target == lifts[n]) continue
@@ -374,6 +363,19 @@ class SpatialPalette3D {
     companion object {
         const val ORBIT_COLOR_COUNT = Layout.COLORS
         private val TONES = listOf("深色", "原色", "柔色")
+
+        internal fun hoverDirection(direction: Vec3f, tracked: Boolean, cursor: Vec3f?, panelOpen: Boolean) =
+            direction.takeIf { !panelOpen && (tracked || cursor != null) }
+
+        // The action of a stationary key can change when a finger or the dock picks a colour.
+        internal fun hoverLabel(i: Int?, active: PaletteColor, swatches: List<PaletteColor>): String? = when (i) {
+            null, Layout.BACKING -> null
+            Layout.THEME -> "切换色系"
+            Layout.ERASER -> if (active.isEraser) "切回画笔" else "橡皮擦"
+            Layout.CLOSE -> "收起色盘"
+            Layout.DEEP, Layout.VIVID, Layout.SOFT -> TONES[i - Layout.DEEP]
+            else -> swatches[i].nameZh
+        }
 
         fun buildOrbitalPaletteSwatches(themeIndex: Int, toneMode: Int): List<PaletteColor> {
             val themes = BlankCanvasPalette.moodThemes

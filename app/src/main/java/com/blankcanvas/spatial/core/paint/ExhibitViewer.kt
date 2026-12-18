@@ -24,12 +24,14 @@ internal class ExhibitViewer {
     val state = MutableStateFlow<Viewing?>(null)
     val open get() = state.value != null
     private var data: Exhibit? = null
+    private var lights: InkLightRenderer? = null
     private var following = false
     private var hidden = false
 
     /** The GPU keeps the same local mesh. Only the object pose changes on live updates. */
     fun follow(pose: FurniturePose, visible: Boolean) {
         val art = data ?: return
+        if (!following) lights?.hide()
         following = true
         val center = pose.place(art.center)
         root.components[TransformComponent::class.java]?.apply {
@@ -96,6 +98,7 @@ internal class ExhibitViewer {
     fun play() {
         val s = state.value ?: return
         if (progress>=1f) {
+            lights?.hide()
             progress=0f
             for (page in pages) if (page.drawn>0) {
                 root.removeChild(page.model)
@@ -153,10 +156,11 @@ internal class ExhibitViewer {
         }
     }
 
-    fun update(dt: Float) {
+    fun update(dt: Float, animate: Boolean, economy: Boolean, backgroundUploads: Boolean) {
         if (hidden) return
         val s = state.value ?: return
         val art = data ?: return
+        if (!animate) lights?.hide()
         if (s.spinning) {
             yaw += dt*.45f
             pose()
@@ -197,18 +201,26 @@ internal class ExhibitViewer {
                 val next = Page(mesh,ModelEntity(mesh.mesh,checkNotNull(material)),take)
                 pages.add(next)
                 root.addChild(next.model)
-                break
+                return
             } else if (page.drawn!=take) {
                 if (page.mesh.upload(page.drawn*3,length*3)) {
                     if (page.drawn==0) root.addChild(page.model)
                     page.drawn = take
                 }
-                break
+                return
             }
+        }
+        // Submit at most one mesh per frame. Page creation and reveal take
+        // priority, including on a retry after a failed page upload.
+        if (animate && !following && art.cues.isNotEmpty() && art.cues[0].triangle < revealed) {
+            val overlay = lights ?: InkLightRenderer(root,art.cues,backgroundUploads).also { lights = it }
+            overlay.preview(economy,revealed)
         }
     }
 
     fun close() {
+        lights?.destroy()
+        lights = null
         for (page in pages) {
             if (!hidden && page.drawn>0) root.removeChild(page.model)
             page.model.destroy()

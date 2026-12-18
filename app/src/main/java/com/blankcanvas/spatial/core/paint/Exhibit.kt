@@ -16,6 +16,9 @@ internal class Exhibit(
     // Only gallery copies with boards need these references. The GLB stays in 3D.
     internal val sheetCenters: Array<Vec3f?>? = null,
 ) {
+    private var ink: ExhibitInk? = null
+    var cues: List<ExhibitCue> = emptyList()
+        private set
     val size = rgba.size
     val minPoint: Vec3f
     val maxPoint: Vec3f
@@ -104,19 +107,28 @@ internal class Exhibit(
         val colors = IntArray(take)
         val ids = IntArray(take)
         val centers = sheetCenters?.let { arrayOfNulls<Vec3f>(take) }
+        val marks = ink
+        val active = if (marks == null) null else InkAnchors()
+        fun source(i: Int) = if(i<keep) i else indices[keep+((i-keep).toLong()*(size-keep)/(take-keep)).toInt()]
         for (i in 0 until take) {
-            val src = if(i<keep) i else indices[keep+((i-keep).toLong()*(size-keep)/(take-keep)).toInt()]
+            val src = source(i)
+            if (marks?.marked(src) == true) active?.mark(i,true)
             coords.copyInto(points, i*9,src*9,src*9+9)
             colors[i] = rgba[src]
             ids[i] = steps[src]
             if (centers != null) centers[i] = sheetCenters?.get(src)
         }
-        return Exhibit(points,colors,ids,keep,face,centers)
+        val preview = Exhibit(points,colors,ids,keep,face,centers)
+        if (marks != null && active != null) preview.cues = marks.bind(preview,active,::source)
+        return preview
     }
 
     companion object {
         fun build(snap: PaintSnapshot, room: Map<String,SpatialMeshChunkData> = emptyMap(),
-                  boards: List<BoardBackdrop> = emptyList()): Exhibit? {
+                  boards: List<BoardBackdrop> = emptyList()): Exhibit? = build(snap,room,boards,false)
+
+        fun build(snap: PaintSnapshot, room: Map<String,SpatialMeshChunkData>,
+                  boards: List<BoardBackdrop>, playback: Boolean): Exhibit? {
             val sp = snap.surfacePaint
             val coat = snap.chunks.mapNotNull { c -> room[c.chunkId]?.let { it to c.vertices } }
             val total = sp.triangleCount + coat.sumOf { it.first.indices.size/3 } + boards.sumOf { it.faces }
@@ -157,18 +169,24 @@ internal class Exhibit(
                     colors[n++] = color
                 }
             }
+            val marks = if (playback && sp.attributes.any { it and InkStyle.ANCHOR != 0 })
+                ExhibitInk(n,sp.triangleCount,boards) else null
             for (i in sp.triangleArgb.indices) {
                 val attr = sp.attributes.getOrElse(i) { 0 }
                 if (sp.visibleLayers and (1 shl (attr and 3)) == 0) continue
                 sp.triangleCoords.copyInto(coords,n*9,i*9,i*9+9)
                 order[n] = (attr ushr 9) and 0x1FFFFF
+                if (attr and InkStyle.ANCHOR != 0 && InkStyle.finish(attr).animated && sp.triangleArgb[i] ushr 24 != 0)
+                    marks?.remember(n,attr)
                 if (centers != null) centers[n] = sheets?.get(attr ushr 30)
                 colors[n++] = sp.triangleArgb[i]
             }
             if (n==0) return null
             val front=boards.firstOrNull()?.board?.normal?.takeIf { abs(it.y)<.999f }
-            return if (total==n) Exhibit(coords,colors,order,fixed,front,centers)
+            val art = if (total==n) Exhibit(coords,colors,order,fixed,front,centers)
                 else Exhibit(coords.copyOf(n*9),colors.copyOf(n),order.copyOf(n),fixed,front,centers?.copyOf(n))
+            art.ink = marks
+            return art
         }
     }
 }

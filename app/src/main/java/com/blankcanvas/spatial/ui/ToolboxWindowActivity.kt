@@ -591,7 +591,8 @@ private fun ColumnScope.ScanDetails(data:com.blankcanvas.spatial.core.scan.ScanR
                     }
                 }
             }
-            Label("${data.aiReport}   ·   ${data.durationMs/1000} 秒",14,color=Pearl)
+            val method = if (Studio.hasStereoOption) data.aiReport else "系统深度"
+            Label("$method   ·   ${data.durationMs/1000} 秒",14,color=Pearl)
         } else {
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) { Mark(Glyph.Room,Ice,76) }
         }
@@ -621,6 +622,11 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
     val source by Studio.meshSourceMode.collectAsState()
     val scanning by Studio.isScanning.collectAsState()
     val assembly by Studio.assembly.collectAsState()
+    val failedStart by Studio.roomAccess.failedStart.collectAsState()
+    val access by Studio.roomAccess.state.collectAsState()
+    val permitted = access == com.blankcanvas.spatial.core.RoomAccess.State.GRANTED
+    val permissionKey = if (access == com.blankcanvas.spatial.core.RoomAccess.State.SETTINGS)
+        "扫描权限设置" else "允许真机扫描"
     val virtual = !Studio.tracksRealRoom
     val opacity by Studio.canvasOpacityMode.collectAsState()
     val gaze by Studio.gazeScanSimEnabled.collectAsState()
@@ -634,26 +640,21 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
     }
     Row(Modifier.weight(1f),horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Pane(Modifier.width(236.dp).fillMaxHeight()) {
-            val access by Studio.roomAccess.state.collectAsState()
             Label("房间来源", 18, bold = true)
             listOf(MeshSourceMode.AUTO to "自动检测", MeshSourceMode.REAL_DEVICE to "真机扫描",
                 MeshSourceMode.ATELIER to "海滨画室", MeshSourceMode.MOCK_ROOM to "练习房间",
                 MeshSourceMode.CUSTOM_GALLERY to "艺术画廊").forEach { (m,name) ->
-                val needsAccess = m == MeshSourceMode.REAL_DEVICE &&
-                    access != com.blankcanvas.spatial.core.RoomAccess.State.GRANTED
-                val title = when {
-                    !needsAccess -> name
-                    access == com.blankcanvas.spatial.core.RoomAccess.State.SETTINGS -> "扫描权限设置"
-                    else -> "允许真机扫描"
-                }
-                StudioKey(title,Modifier.fillMaxWidth(),source==m, enabled = canChange || source == m) {
+                val needsAccess = m == MeshSourceMode.REAL_DEVICE && !permitted
+                val title = if (needsAccess) permissionKey else name
+                val canSelect = needsAccess || Studio.roomAccess.permitsChange(m, fromReal = !virtual)
+                StudioKey(title,Modifier.fillMaxWidth(),source==m, enabled = canSelect && (canChange || source == m)) {
                     // Getting permission does not authorize replacing an existing drawing.
                     if (needsAccess) com.blankcanvas.spatial.platform.LaunchActivity.enableRoom()
                     else if (source != m) reset("切换到$name") { Studio.selectMeshSourceMode(m) }
                 }
             }
             Spacer(Modifier.weight(1f))
-            if (!virtual) Row(verticalAlignment=Alignment.CenterVertically) {
+            if (!virtual && (permitted || gaze)) Row(verticalAlignment=Alignment.CenterVertically) {
                 Label("视线扫描模拟", 15)
                 Spacer(Modifier.weight(1f))
                 Switch(checked=gaze,onCheckedChange = {
@@ -668,6 +669,7 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
                     locked -> "房间已锁定"
                     assembly > 0 -> "准备画布 · $assembly%"
                     virtual -> "正在载入房间"
+                    failedStart != null -> if (permitted) "房间扫描未启动" else "未允许空间数据"
                     else -> "扫描中"
                 }
                 Label(title, 18, color = Ice, bold = true)
@@ -754,8 +756,10 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
             } else if (Studio.tracksRealRoom) {
                 val capture by Studio.depthHint.collectAsState()
                 Label(when {
+                    failedStart != null -> if (permitted) "请重试，或选择免扫描的海滨画室" else "请先允许空间数据，再重试扫描"
                     !Studio.canUseDepth -> "环顾四周，等想画的表面出现后再锁定"
                     !capture.enabled -> "开启行走精扫，把桌沿或椅背放在视野中央"
+                    capture.needsRetake -> "取景已满 · 重新取景后，对准同一处向旁侧移"
                     capture.ready -> "已有 ${capture.count} 个视角，可选重建方式"
                     else -> "看向同一处，往旁边挪半步再停稳"
                 },14,color=Mist)
@@ -768,11 +772,11 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
         }
         if (locked) {
             val resetLabel = if (virtual) "重置房间" else "清空重扫"
-            StudioKey(resetLabel, Modifier.weight(1f), enabled = canChange) {
+            StudioKey(resetLabel, Modifier.weight(1f), enabled = canChange && (virtual || permitted)) {
                 reset(resetLabel) { Studio.fullRescanSpace() }
             }
             if (Studio.tracksRealRoom) {
-                StudioKey("更新摆放", Modifier.weight(1f), enabled = canChange) {
+                StudioKey("更新摆放", Modifier.weight(1f), enabled = canChange && permitted) {
                     confirm("保存并重扫", "会保存当前画面。新房间从空白开始，原笔迹不会跟随家具移动。") {
                         Studio.refreshMovedFurniture()
                     }
@@ -782,7 +786,11 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
             if (virtual) {
                 StudioKey("返回创作", Modifier.weight(1f), true) { Studio.closeToolboxWindow() }
             } else {
-                StudioKey("继续补扫",Modifier.weight(1f),!Studio.supportsFocus, enabled = canChange) { Studio.resumeIncrementalScan() }
+                StudioKey(if (permitted) "继续补扫" else permissionKey, Modifier.weight(1f),
+                    !Studio.supportsFocus, enabled = canChange) {
+                    if (permitted) Studio.resumeIncrementalScan()
+                    else com.blankcanvas.spatial.platform.LaunchActivity.enableRoom()
+                }
             }
         } else if (virtual) {
             val preparing = scanning || assembly > 0
@@ -791,7 +799,17 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
             }
         } else {
             val depth by Studio.depthHint.collectAsState()
-            StudioKey("继续扫描",Modifier.weight(1f),true,enabled=assembly==0) { Studio.closeToolboxWindow() }
+            StudioKey(when {
+                failedStart == null -> "继续扫描"
+                permitted -> "重试扫描"
+                else -> permissionKey
+            },Modifier.weight(1f),true,enabled=assembly==0) {
+                if (failedStart != null && !permitted) com.blankcanvas.spatial.platform.LaunchActivity.enableRoom()
+                else {
+                    if (failedStart != null) Studio.retryRoomScan()
+                    Studio.closeToolboxWindow()
+                }
+            }
             if (Studio.canUseDepth && !depth.enabled) {
                 StudioKey("行走精扫",Modifier.weight(1f),enabled=assembly==0) {
                     if (!Studio.depthHint.value.enabled) Studio.toggleDepth(walk=true)
@@ -810,10 +828,18 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
                     }
                 }
             }
-            StudioKey(if(depth.enabled) "本机重建" else "锁定房间",Modifier.weight(1f),
-                enabled=stats.chunkCount>0 && assembly==0 && (!depth.enabled || depth.ready)) {
-                Studio.lockCurrentSpace()
-                Studio.setToolboxPageIndex(0)
+            if (depth.needsRetake) {
+                val serial = depth.serial
+                StudioKey("重新取景",Modifier.weight(1f),enabled=assembly==0 && Studio.canUseDepth) {
+                    Studio.retakeDepth(serial)
+                    Studio.closeToolboxWindow()
+                }
+            } else if (failedStart != com.blankcanvas.spatial.core.RoomAccess.Start.NEW) {
+                StudioKey(if(depth.enabled) "本机重建" else "锁定房间",Modifier.weight(1f),
+                    enabled=stats.chunkCount>0 && assembly==0 && (!depth.enabled || depth.ready)) {
+                    Studio.lockCurrentSpace()
+                    Studio.setToolboxPageIndex(0)
+                }
             }
         }
     }

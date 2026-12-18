@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** Each step is completed by a successful operation, never just by opening a tool. */
 enum class Lesson(val title: String, val hint: String) {
-    LOCK("认识你的空间","缓慢环顾墙面和地面，轮廓就绪后点右侧按钮进入画室"),
+    LOCK("认识你的空间","看上方提示。系统扫描见到网格后，点「快速进入」或「只画平面」"),
     DRAW("画出第一笔","食指瞄准，压下拇指画弧线再抬起。手柄可按扳机"),
     UNDO("撤销一步","点底栏的左弯箭头，或轻按 A / X"),
     REDO("把画找回来","点底栏的右弯箭头，找回刚刚的笔迹"),

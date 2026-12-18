@@ -1,12 +1,64 @@
 package com.blankcanvas.spatial.ui.stage
 
+import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.core.scan.CaptureStats
+import com.blankcanvas.spatial.core.scan.DepthBursts
+import com.blankcanvas.spatial.core.scan.DepthFrame
+import com.blankcanvas.spatial.core.scan.DepthPose
+import kotlin.math.cos
+import kotlin.math.sin
 import com.blankcanvas.spatial.core.scan.DepthHint
 import com.blankcanvas.spatial.core.scan.DetailMode
 import org.junit.Assert.*
 import org.junit.Test
 
 class ScanGuidanceTest {
+    @Test fun aFullItemBurstOfHeadTurnsNeedsARetakeRatherThanMoreMotion() {
+        val burst = DepthBursts(mode = DetailMode.ITEM)
+        val eye = Vec3f(0f, 1f, 0f)
+        // Distinct headings, one optical centre. All 60 images pass the
+        // basic depth checks but cannot create a translated pair.
+        repeat(60) { i ->
+            val yaw = (i % 10) * .08f - .36f
+            val pitch = (i / 10) * .08f + .32f
+            val ray = Vec3f(sin(yaw) * cos(pitch), -sin(pitch), -cos(yaw) * cos(pitch))
+            val up = ray.cross(Vec3f.UP).cross(ray).normalized()
+            val pose = DepthPose(1000L + 200L * i, eye, ray, up)
+            val depth = FloatArray(DepthFrame.COUNT) { .6f }
+            depth[0] += i * .001f
+            assertTrue(burst.push(DepthFrame(pose, depth), pose.copy(ms = pose.ms + 10), 10))
+        }
+        assertTrue(burst.ready)
+        assertEquals(0, burst.translated)
+        val hint = DepthHint(true, burst.count, mode = DetailMode.ITEM, translated = burst.translated,
+            stats = CaptureStats(checkedTables = 4, seenTables = 0))
+        assertFalse(hint.ready)
+        assertTrue(hint.needsRetake)
+        assertTrue(hint.capturePrompt().contains("重新取景"))
+        assertFalse(hint.capturePrompt().contains("试算"))
+        assertFalse(hint.cameraNote().contains("开启"))
+        assertFalse(hint.copy(count = 59).needsRetake)
+        val enough = hint.copy(translated = 2)
+        assertTrue(enough.ready)
+        assertFalse(enough.needsRetake)
+        assertTrue(enough.capturePrompt().contains("桌面"))
+    }
+
+    @Test fun fullRoomAndWallCapturesStopButAWalkCanKeepCollecting() {
+        for (mode in listOf(DetailMode.ROOM, DetailMode.TARGET)) {
+            val hint = DepthHint(true, DepthBursts.MAX_VIEWS, mode = mode)
+            assertTrue(hint.needsRetake)
+            assertTrue(hint.capturePrompt().contains("重新取景"))
+            assertFalse(hint.copy(translated = 2).needsRetake)
+            assertFalse(hint.copy(enabled = false).needsRetake)
+        }
+        val walk = DepthHint(true, DepthBursts.WALK_LIMIT, mode = DetailMode.WALK)
+        assertTrue(walk.rollingWalk)
+        assertFalse(walk.ready)
+        assertFalse(walk.needsRetake)
+        assertTrue(walk.copy(translated = 2).ready)
+    }
+
     @Test fun systemDepthAndPcDoNotRequireTheOptionalCameraOrTrialBuild() {
         val feature = com.blankcanvas.spatial.core.scan.ScanCapabilities
         assertTrue(feature.depth(27, true, false, false))

@@ -28,14 +28,17 @@ internal fun DepthHint.captureTitle(): String {
 }
 
 internal fun DepthHint.capturePrompt(hasRoom: Boolean = true): String = when {
-    unavailable && !ready -> if (mode.local) "深度暂不可用，请重试或返回原画" else "深度暂不可用，请退回系统扫描"
+    needsRetake -> if (mode == DetailMode.ITEM) "取景已满 · 点「重新取景」，对准物件侧移约 10 厘米"
+        else "取景已满 · 点「重新取景」，对准同一处侧移约 20 厘米"
+    unavailable && !ready -> if (mode.local) "深度暂不可用，请重试或返回原画" else "深度暂不可用，请点「切换快速扫描」"
     !hasRoom && ready -> "请环顾墙面和地面，等房间网格出现"
     unavailable -> "采集已停止，可以用已有的视角继续"
     pending -> "对准同一处停一秒，等深度稳定"
     mode==DetailMode.ITEM && stats.checkedTables>=3 && stats.seenTables<2 ->
-        if(count>=60) "桌面参照较少 · 可先试算，下次让周围桌面入镜"
+        if(atCapacity) "桌面参照较少 · 可先试算，下次让周围桌面入镜"
         else "还没看清桌面 · 稍往上移，斜看物件和四周桌面"
     ready && mode.local -> "先生成预览，从侧面看是否贴合，确认后再加入画布"
+    ready && atCapacity -> "取景已满 · 点「本机重建」生成画布"
     ready -> "可以继续补扫，或点「本机重建」生成画布"
     count >= minimumViews && translated < 2 ->
         if (mode == DetailMode.ITEM) "看着同一件物品，向一侧移约 10 厘米再停稳"
@@ -47,7 +50,9 @@ internal fun DepthHint.capturePrompt(hasRoom: Boolean = true): String = when {
 
 /** Capture counts describe input only. Only the solver's report can say AI contributed. */
 internal fun DepthHint.cameraNote(notice: String? = null, stereoOption: Boolean = true): String = when {
+    needsRetake -> if (mode.local) "只重置本轮取景，原画保留" else "重新取景会保留系统网格"
     unavailable && !ready -> ""
+    atCapacity && !stereo -> "本次使用系统深度"
     !stereoOption -> "正在使用系统深度  ·  无需相机权限"
     !stereo && notice?.startsWith("相机未授权") == true -> "相机未授权  ·  仍可只用深度继续扫描"
     !stereo && help.startsWith("双目") && help.contains("不可用") -> help

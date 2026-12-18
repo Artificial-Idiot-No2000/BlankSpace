@@ -17,6 +17,21 @@ class PcStandbyTest {
         assertTrue(dir.mkdir() || dir.isDirectory)
         return File(dir,"request").apply { writeText("BWAIT001 $value") }
     }
+    @Test fun missingOrUnavailableStorageNeverFallsBackToAnotherPath() {
+        assertNull(PcStandby.folder { null })
+        assertNull(PcStandby.folder { throw SecurityException() })
+        assertNull(PcStandby.folder { throw java.io.IOException() })
+        assertNull(PcStandby.folder { throw IllegalStateException() })
+        val expected = File(folder, "PcRebuild")
+        assertEquals(expected, PcStandby.folder { folder })
+        assertFalse(expected.exists())
+    }
+
+    @Test(expected = java.util.concurrent.CancellationException::class)
+    fun cancelledFolderLookupDoesNotStartAnotherSolve() {
+        PcStandby.folder { throw java.util.concurrent.CancellationException() }
+    }
+
     @Test fun neverArmsItselfOrAcceptsAnExpiredOrMalformedRequest() {
         assertNull(PcStandby.claim(folder))
         assertFalse(dir.exists())

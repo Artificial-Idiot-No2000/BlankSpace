@@ -18,7 +18,7 @@ import com.blankcanvas.spatial.core.paint.MotionSamples
  * underlying Compose event on the initial pass to keep intermediate bends in a real drag.
  */
 @OptIn(ExperimentalComposeUiApi::class)
-internal class StrokeMotion {
+internal class StrokeMotion(val aboveDock: (Vec3f) -> Boolean = { false }) {
     val guard = StrokeGuard()
     var down: PointerInputChange? = null
         private set
@@ -96,6 +96,13 @@ internal fun Modifier.observeMotion(motion: StrokeMotion, world: (Vec3f) -> Vec3
             }
             val change = event.changes.singleOrNull()
             motion.observe(change)
+            val released = Studio.releasedDockPointer
+            if (released != null) {
+                val passive = change?.takeIf { it.id.value == released && !it.pressed && !it.previousPressed &&
+                    (event.type == PointerEventType.Move || event.type == PointerEventType.Enter) }
+                val above = passive?.viewPoint()?.let(world)?.let(motion.aboveDock) == true
+                Studio.observeDockDeparture(passive?.id?.value, passive?.uptimeMillis ?: 0L, above)
+            }
             // detectSpatialPointerEvent waits for DOWN. The initial pass can also see
             // an unpressed mouse moving over a room. It must never start a stroke.
             if (change == null || change.pressed || change.previousPressed ||

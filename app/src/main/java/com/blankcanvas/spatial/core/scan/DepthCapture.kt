@@ -19,6 +19,9 @@ internal data class DepthHint(
     val walkGuide:WalkGuide?=null
 ) {
     val rollingWalk get()=mode==DetailMode.WALK && count>=DepthBursts.WALK_LIMIT
+    // A full stationary or local capture stops reading. WALK keeps replacing views.
+    val atCapacity get()=enabled && mode!=DetailMode.WALK && count>=DepthBursts.limit(mode)
+    val needsRetake get()=atCapacity && !ready
     val ready get()=translated>=2 && when(mode) {
         DetailMode.WALK -> count>=5
         DetailMode.ITEM -> count>=4
@@ -50,7 +53,7 @@ internal class DepthCapture(
     fun stereo(id:Long,on:Boolean) {
         synchronized(gate) {
             val h=hint.value
-            if(h.enabled && h.serial==id) {
+            if(h.enabled && h.serial==id && (!on || !h.atCapacity)) {
                 if(!on && h.mode.continuous) StereoSolve.erase(completed)
                 hint.value=h.copy(stereo=on,unavailable=false,
                     stereoEnabledAt=when {
@@ -274,6 +277,10 @@ internal class DepthCapture(
                         // Publish only complete, immutable bursts. Locking never waits
                         // for a service result or pixel filtering.
                         if (current===scan) completed=scan.snapshot()
+                    }
+                    if (scan.ready && scan.translated < 2) {
+                        show("取景已满 · 请重新取景")
+                        break
                     }
                     val advice=when {
                         scan.ready -> "采样已满 · 可以重建"

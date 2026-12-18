@@ -351,11 +351,11 @@ internal class WorkLibrary(
         }
     }
 
-    private fun artwork(snap: PaintSnapshot, room: RoomSource, local:Boolean=true): Exhibit? {
+    private fun artwork(snap: PaintSnapshot, room: RoomSource, local:Boolean=true, playback:Boolean=false): Exhibit? {
         val resolved = room.resolve(snap)
         val boards=ArtBoard.decode(snap.setup.boards).filter { local || !it.reference }
         val fields=boards.map { b -> images?.let { BoardImages.backdrop(it,b,boards.size) } ?: BoardBackdrop(b) }
-        return Exhibit.build(resolved ?: snap, if (resolved != null) room.chunks else emptyMap(),fields)
+        return Exhibit.build(resolved ?: snap, if (resolved != null) room.chunks else emptyMap(),fields,playback)
     }
 
     suspend fun thumbnail(card: WorkCard, room: RoomSource): android.graphics.Bitmap? {
@@ -400,7 +400,7 @@ internal class WorkLibrary(
                     message = "作品含有房间底色，请在原房间导出"
                     return@runCatching
                 }
-                val art = artwork(snap,room,local=exportModel==null)
+                val art = artwork(snap,room,local=exportModel==null,playback=exportModel==null)
                 if (art == null) {
                     message = if (missing) "请回到原房间查看底色" else "没有可见笔迹"
                 } else if (exportModel!=null) {

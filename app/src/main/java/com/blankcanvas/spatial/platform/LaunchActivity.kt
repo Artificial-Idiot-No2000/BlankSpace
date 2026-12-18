@@ -7,7 +7,6 @@ import androidx.core.content.ContextCompat
 import com.blankcanvas.spatial.core.BlankCanvasCoordinator
 import com.blankcanvas.spatial.core.HandSession
 import com.blankcanvas.spatial.core.RoomAccess
-import com.blankcanvas.spatial.core.mesh.MeshSourceMode
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
 
 /**
@@ -66,15 +65,9 @@ class LaunchActivity : SpatialLaunchActivity() {
     }
 
     private fun refreshSpatialPermission() {
-        val granted = roomAllowed()
-        val newlyGranted = granted && !BlankCanvasCoordinator.hasSpatialDataPermission
-        BlankCanvasCoordinator.roomAccess.refresh(granted)
-        val source = BlankCanvasCoordinator.meshSourceMode.value
-        if (newlyGranted && !requestingSpatial && !BlankCanvasCoordinator.tour.overlay &&
-            !BlankCanvasCoordinator.isSpaceLocked.value &&
-            (source == MeshSourceMode.AUTO || source == MeshSourceMode.REAL_DEVICE)) {
-            BlankCanvasCoordinator.startMeshSource()
-        }
+        // Settings may return over a supplementary scan or an in-flight solve.
+        // A permission change alone must not replace the room or its timeline.
+        BlankCanvasCoordinator.roomAccess.refresh(roomAllowed())
     }
 
     private fun openSettings(system: Boolean) {

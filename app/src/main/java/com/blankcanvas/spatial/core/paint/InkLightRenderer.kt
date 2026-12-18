@@ -13,11 +13,17 @@ import com.pico.spatial.core.math.Color4
 
 /** Secondary, unpickable and depth-tested. A skipped or rejected update must
  * never delay a stroke, change a history page or bring a previous artwork back. */
-internal class InkLightRenderer(
+internal class InkLightRenderer private constructor(
     private val root: Entity,
-    private val buffer: SurfacePaintBuffer,
+    private val buffer: SurfacePaintBuffer?,
+    private val cues: List<ExhibitCue>,
     backgroundUploads: Boolean,
 ) {
+    constructor(root: Entity, buffer: SurfacePaintBuffer, backgroundUploads: Boolean) :
+        this(root,buffer,emptyList(),backgroundUploads)
+    constructor(root: Entity, cues: List<ExhibitCue>, backgroundUploads: Boolean) :
+        this(root,null,cues,backgroundUploads)
+
     private val frames = InkAnimation()
     private val transfer = if (backgroundUploads) InkTransfer() else null
     private var material: UnlitMaterial? = null
@@ -67,22 +73,28 @@ internal class InkLightRenderer(
         group?.let { node?.contourOrder(it,6) }
     }
 
-    fun tick(alpha: Float, economy: Boolean, painting: Boolean) {
+    fun tick(alpha: Float, economy: Boolean, painting: Boolean) = update(alpha,economy,painting,Int.MAX_VALUE)
+    fun preview(economy: Boolean, revealed: Int) = update(1f,economy,false,revealed)
+
+    private fun update(alpha: Float, economy: Boolean, painting: Boolean, revealed: Int) {
         if (failed) return
         try {
-            val index = buffer.inkAnchors
-            if (invalidation != index.invalidation) {
+            val index = buffer?.inkAnchors
+            val generation = index?.invalidation ?: 0L
+            if (invalidation != generation) {
                 hide()
-                invalidation = index.invalidation
+                invalidation = generation
             }
             // The SDK takes a complete stream even for one changed vertex. Give
             // actual drawing, erase, undo and loading exclusive use of those frames.
-            if (index.count == 0 || painting || transfer?.busy == true) return
+            if ((index?.count ?: cues.size) == 0 || painting || transfer?.busy == true) return
             val now = System.nanoTime()
             if (next != 0L && now < next) return
             if (start == 0L) start = now
             next = now + if (economy || transfer != null) 112_000_000L else 55_000_000L
-            val count = frames.frame(buffer,(now-start)*1e-9f,alpha,economy)
+            val time = (now-start)*1e-9f
+            val count = if (buffer != null) frames.frame(buffer,time,alpha,economy)
+                else frames.preview(cues,revealed,time,economy)
             if (count == 0) {
                 if (visible) hide()
                 return
@@ -102,7 +114,7 @@ internal class InkLightRenderer(
                 transfer.submit(mesh,mesh::submitPacked) { result,_ ->
                     if (data !== mesh) runCatching { mesh.mesh.close() }
                     else if (result.getOrNull() != true) disable(result.exceptionOrNull())
-                    else if (expectedView == view && expectedInk == buffer.inkAnchors.invalidation) {
+                    else if (expectedView == view && expectedInk == (buffer?.inkAnchors?.invalidation ?: 0L)) {
                         runCatching { show() }.onFailure { disable(it) }
                     }
                 }

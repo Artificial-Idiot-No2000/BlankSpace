@@ -686,6 +686,40 @@ def compensated_poses(fx, fy, transforms, pixels):
     return result, depths
 
 
+def _near_weight_pass(fx, fy, transforms, pixels):
+    """One extra TSDF weight for measured interiors supported from two other positions.
+
+    This is a weight, never an additional observation in the scan, pose fit,
+    support check or headset report. Ignore any conflicting valid projection.
+    """
+    world, eye, forward, depth, rays, lens = _depth_geometry(fx, fy, transforms, pixels)
+    ray_scale2 = np.sum(rays * rays, axis=0)
+    for k, z in enumerate(depth):
+        valid = _depth_interior(z)
+        valid &= ray_scale2 * z.ravel()**2 <= 1.6**2
+        idx = np.flatnonzero(valid)
+        peers = _depth_peers(k, eye, forward, 6) if len(idx) >= 64 else ()
+        if len(peers) < 2:
+            yield None
+            continue
+        agrees = np.zeros(len(idx), np.int8)
+        conflict = np.zeros(len(idx), bool)
+        directions, values = rays[:, idx], z.ravel()[idx]
+        for j in peers:
+            relative = (transforms[j] @ world[k]).astype(np.float32)
+            ids, delta, _, measured = _project_depth(directions, values, depth[j], relative, lens)
+            good = np.abs(delta) <= .009 + .010 * measured
+            agrees[ids[good]] += 1
+            conflict[ids[~good]] = True
+        keep = idx[(agrees >= 2) & ~conflict]
+        if len(keep) < 64:
+            yield None
+            continue
+        extra = np.zeros(z.shape, np.uint16)
+        extra.ravel()[keep] = pixels[k].ravel()[keep]
+        yield extra
+
+
 def reconstruct(budget, fx, fy, transforms, pixels, *, multi_view_refine=False):
     check_extent(transforms, pixels, fx, fy)
     if multi_view_refine:
@@ -693,7 +727,7 @@ def reconstruct(budget, fx, fy, transforms, pixels, *, multi_view_refine=False):
         if adjusted is pixels:
             revised, adjusted = compensated_poses(fx, fy, transforms, pixels)
             if revised is transforms:
-                print("未找到足够可靠的校正依据，沿用原始深度。", flush=True)
+                print("深度与位姿保持原样，继续检查可复核的近景测点。", flush=True)
             transforms = revised
         pixels = adjusted
     api = o3d.pipelines.integration
@@ -702,13 +736,26 @@ def reconstruct(budget, fx, fy, transforms, pixels, *, multi_view_refine=False):
     lens = o3d.camera.PinholeCameraIntrinsic(WIDTH, HEIGHT, fx, fy, (WIDTH-1)*.5, (HEIGHT-1)*.5)
     # Open3D's RGBD API takes a color plane even in NoColor mode.
     blank = o3d.geometry.Image(np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8))
+    # Keep the same weak-scan fallback as corrected_depth, including byte-identical output.
+    weights = (_near_weight_pass(fx, fy, transforms, pixels)
+               if multi_view_refine and len(pixels) >= 32 else None)
+    preferred = 0
     for i, (z, transform) in enumerate(zip(pixels, transforms), 1):
         depth = o3d.geometry.Image(z.astype(np.uint16))
         frame = o3d.geometry.RGBDImage.create_from_color_and_depth(
             blank, depth, depth_scale=10_000., depth_trunc=5.5001, convert_rgb_to_intensity=False)
         volume.integrate(frame, lens, transform)
+        extra = next(weights) if weights is not None else None
+        if extra is not None:
+            preferred += int(np.count_nonzero(extra))
+            weighted = o3d.geometry.RGBDImage.create_from_color_and_depth(
+                blank, o3d.geometry.Image(extra), depth_scale=10_000., depth_trunc=5.5001,
+                convert_rgb_to_intensity=False)
+            volume.integrate(weighted, lens, transform)
         if i % 40 == 0 or i == len(pixels):
             print(f"融合深度  {i} / {len(pixels)}", flush=True)
+    if preferred:
+        print(f"近景加权  {preferred:,} 个已有测点通过其他视角复核，采集数量不变。", flush=True)
     original = volume.extract_triangle_mesh()
     del volume
     print(f"整理表面  {len(original.triangles):,} 个原始三角形", flush=True)
@@ -1089,8 +1136,8 @@ def guide():
         print("\n请保持头显的编号页面打开，连接 USB 并允许这台可信电脑调试。")
     print("仅在你确认后传输一次深度和位姿。房间形状可从中还原。照片不传到电脑。")
     print("\n  1   标准重建   推荐，直接融合观测")
-    print("  2   尝试多视角校正   较慢，适合走动时重影明显的房间")
-    print("      校正会检查多角度重合情况，依据不足时使用原数据，个别轮廓可能变差。")
+    print("  2   尝试多视角校正   较慢，适合近处细节或走动时有重影的房间")
+    print("      会校验重合程度并提高可靠近景的权重，个别轮廓可能变差。")
     kind = choose("重建方式（回车选标准，0 退出）  ", ("1", "2"), default="1")
     if not kind:
         return
@@ -1111,7 +1158,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="只检查本机计算环境，不访问头显")
     parser.add_argument("--standby-once", action="store_true", help="等待下一笔新任务，需明确指定本地参赛版、Vibe Lab 版或体验版")
     parser.add_argument("--multi-view-refine", action="store_true",
-                        help="尝试多视角校正，默认关闭。优先校正深度，只有明显行走错位时才尝试位姿补偿。")
+                        help="尝试多视角校正，默认关闭。优先校正深度，只有明显行走错位时才尝试位姿补偿，并对多角度吻合的近景加权。")
     parser.add_argument("--guide", action="store_true", help="按头显当前进度选择，只在交互式终端中使用。")
     args = parser.parse_args()
     if args.guide:

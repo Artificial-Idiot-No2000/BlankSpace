@@ -415,9 +415,10 @@ fun Modifier.registerSpatialUiSurface(surfaceId: String): Modifier = composed {
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
+                val single = event.changes.singleOrNull()
                 if ((event.type == PointerEventType.Press || event.type == PointerEventType.Release) &&
                     BlankCanvasCoordinator.isSpatialEmulator) {
-                    BlankCanvasCoordinator.recordPanelContact(event.changes.singleOrNull()?.viewPoint())
+                    BlankCanvasCoordinator.recordPanelContact(single?.viewPoint())
                 }
                 when (event.type) {
                     PointerEventType.Enter,
@@ -425,18 +426,22 @@ fun Modifier.registerSpatialUiSurface(surfaceId: String): Modifier = composed {
                         // A pressed drag does not establish a passive hover.
                         // Preserve a separate hovering pointer on the same panel.
                         val down = event.changes.any { it.pressed }
-                        if (down) BlankCanvasCoordinator.pressUiSurface(surfaceId)
+                        if (down) BlankCanvasCoordinator.pressUiSurface(surfaceId,
+                            single?.takeIf { it.previousPressed }?.id?.value)
                         if (event.changes.isEmpty() || event.changes.any { !it.pressed && !it.previousPressed })
-                            BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, true)
+                            BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, true, single?.id?.value)
                         if (event.changes.any { !it.pressed && it.previousPressed })
                             BlankCanvasCoordinator.releaseUiSurface(surfaceId, down)
                     }
                     PointerEventType.Press -> {
-                        BlankCanvasCoordinator.pressUiSurface(surfaceId)
+                        val down = single?.takeIf { it.pressed && !it.previousPressed }
+                        BlankCanvasCoordinator.pressUiSurface(surfaceId, down?.id?.value, initial = true)
                         BlankCanvasCoordinator.notifyUiInteraction(320L)
                     }
                     PointerEventType.Release -> {
-                        BlankCanvasCoordinator.releaseUiSurface(surfaceId, event.changes.any { it.pressed })
+                        val up = single?.takeIf { !it.pressed && it.previousPressed }
+                        BlankCanvasCoordinator.releaseUiSurface(surfaceId, event.changes.any { it.pressed },
+                            up?.id?.value, up?.uptimeMillis ?: 0L)
                     }
                     PointerEventType.Exit -> {
                         BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, false)

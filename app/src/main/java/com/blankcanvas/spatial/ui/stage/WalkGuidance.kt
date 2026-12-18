@@ -23,7 +23,7 @@ internal enum class WalkCue(val line: String, val mark: WalkMark, val dwellMs: L
     ROOM("请看向墙脚和地面，等系统显示房间网格", WalkMark.AIM),
     ROLLING("继续观察会更新已有取景，视角数不再增加", WalkMark.DONE),
     ENDED("采集已停，选下方的重建方式继续", WalkMark.DONE),
-    EXIT("点「退回系统扫描」，可以重新开始", WalkMark.STILL),
+    EXIT("点「切换快速扫描」，可以重新开始", WalkMark.STILL),
     LOCATE("先站稳，看向光线充足的墙角，等待定位", WalkMark.STILL, 450),
     STEADY("放慢转头，对准想画的地方停一秒", WalkMark.STILL, 450),
     LEFT("想多画一处，可慢慢看向左侧，停一秒", WalkMark.LEFT, 1100),

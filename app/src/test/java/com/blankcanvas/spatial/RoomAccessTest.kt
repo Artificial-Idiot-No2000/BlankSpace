@@ -7,6 +7,58 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RoomAccessTest {
+    @Test fun failedFirstScanNeedsAnExplicitRetryAndKeepsTheWalkRequest() {
+        val r = RoomAccess()
+        r.result(true, false)
+        r.requestGuide()
+        assertFalse(r.tryStart(RoomAccess.Start.NEW, locked = false) { false })
+        assertEquals(RoomAccess.Start.NEW, r.failedStart.value)
+        assertTrue(r.pendingGuide.value)
+        assertNull(r.retryKind(locked = false, busy = true))
+        assertNull(r.retryKind(locked = true, busy = false))
+        val kind = checkNotNull(r.retryKind(locked = false, busy = false))
+        assertTrue(r.tryStart(kind, locked = false) { true })
+        assertNull(r.failedStart.value)
+        assertTrue(r.takeGuide(true))
+        assertFalse(r.takeGuide(true))
+    }
+
+    @Test fun settingsGrantDoesNotRunTheTrackerOrTurnAResumeIntoANewRoom() {
+        val r = RoomAccess()
+        var starts = 0
+        assertFalse(r.tryStart(RoomAccess.Start.RESUME, locked = false) { starts++; true })
+        assertEquals(0, starts)
+        assertNull(r.retryKind(locked = false, busy = false))
+        r.result(false, false)
+        r.refresh(true)
+        assertEquals(0, starts)
+        assertEquals(RoomAccess.Start.RESUME, r.retryKind(locked = false, busy = false))
+        assertFalse(r.pendingGuide.value)
+        r.resetSource()
+        assertNull(r.retryKind(locked = false, busy = false))
+    }
+
+    @Test fun failedSupplementKeepsTheCurrentCanvasOutOfNewRoomRecovery() {
+        val r = RoomAccess()
+        r.refresh(true)
+        assertFalse(r.tryStart(RoomAccess.Start.RESUME, locked = true) { false })
+        assertNull(r.failedStart.value)
+        assertNull(r.retryKind(locked = false, busy = false))
+        assertTrue(r.tryStart(RoomAccess.Start.RESUME, locked = true) { true })
+    }
+
+    @Test fun losingAccessCannotTurnARealRescanIntoAPracticeRoom() {
+        val r = RoomAccess()
+        r.refresh(true)
+        assertTrue(r.permitsChange(MeshSourceMode.AUTO, fromReal = true))
+        r.refresh(false)
+        assertFalse(r.permitsChange(MeshSourceMode.AUTO, fromReal = true))
+        assertFalse(r.permitsChange(MeshSourceMode.REAL_DEVICE, fromReal = false))
+        assertTrue(r.permitsChange(MeshSourceMode.AUTO, fromReal = false))
+        assertTrue(r.permitsChange(MeshSourceMode.ATELIER, fromReal = true))
+        assertTrue(r.permitsChange(MeshSourceMode.MOCK_ROOM, fromReal = true))
+    }
+
     @Test fun guideWaitsForAnExplicitScanThenConsumesOnce() {
         val r = RoomAccess()
         r.requestGuide()

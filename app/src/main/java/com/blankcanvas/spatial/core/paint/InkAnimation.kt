@@ -57,6 +57,8 @@ internal class InkLight private constructor(
     val p: Vec3f, val u: Vec3f, val v: Vec3f, val n: Vec3f,
     val finish: InkFinish, val color: PaintColor, val air: Boolean, val phase: Float,
 ) {
+    fun relativeTo(center: Vec3f) = InkLight(p-center,u,v,n,finish,color,air,phase)
+
     companion object {
         fun read(a: Vec3f, b: Vec3f, c: Vec3f, argb: Int, flags: Int, order: Int, board: ArtBoard?): InkLight? {
             val finish = InkStyle.finish(flags)
@@ -119,10 +121,25 @@ internal class InkAnimation {
             revision = index.revision
             budget = limit
         }
+        return paint(alpha) { for (light in lights) draw(light,time) }
+    }
+
+    /** Preview cues were already selected by the library worker. Reveal only
+     * anchors in the submitted prefix, never scan pages or rebuild their bases. */
+    fun preview(cues: List<ExhibitCue>, revealed: Int, time: Float, economy: Boolean): Int = paint(1f) {
+        val n = min(cues.size, if (economy) LIMIT/2 else LIMIT)
+        for (i in 0 until n) {
+            val cue = cues[i*cues.size/n]
+            if (cue.triangle >= revealed) break
+            draw(cue.light,time)
+        }
+    }
+
+    private inline fun paint(alpha: Float, drawAll: () -> Unit): Int {
         val old = triangles
         triangles = 0
         opacity = alpha
-        for (light in lights) draw(light,time)
+        drawAll()
         if (triangles < old) positions.fill(0f,triangles*9,old*9)
         return triangles
     }

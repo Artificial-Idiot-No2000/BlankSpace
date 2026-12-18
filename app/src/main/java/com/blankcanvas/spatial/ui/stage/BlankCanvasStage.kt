@@ -68,6 +68,7 @@ import com.pico.spatial.ui.platform.HandController
 import com.pico.spatial.ui.platform.HandControllerHapticType
 import com.pico.spatial.ui.platform.LocalHandControllerHaptic
 import com.blankcanvas.spatial.core.BlankCanvasCoordinator
+import com.blankcanvas.spatial.core.RoomAccess
 import com.blankcanvas.spatial.core.scan.FocusStage
 import com.blankcanvas.spatial.core.scan.FocusState
 import com.blankcanvas.spatial.core.scan.DetailMode
@@ -154,6 +155,7 @@ fun BlankCanvasStage() {
     val tour by BlankCanvasCoordinator.tour.state.collectAsState()
     val systemPanel by BlankCanvasCoordinator.permissionPanelOpen.collectAsState()
     val roomAccess by BlankCanvasCoordinator.roomAccess.state.collectAsState()
+    val failedStart = BlankCanvasCoordinator.roomAccess.failedStart.collectAsState().value
     val appMode by BlankCanvasCoordinator.appMode.collectAsState()
     val selectedColor by BlankCanvasCoordinator.selectedColor.collectAsState()
     val battleState by BlankCanvasCoordinator.battleState.collectAsState()
@@ -231,28 +233,15 @@ fun BlankCanvasStage() {
     LaunchedEffect(canChooseHandTool) {
         if (!canChooseHandTool) choosingHandTool = false
     }
-    // Wait until the case or menu is out of the way before explaining the stroke.
+    // Refresh only when the actual guidance changes, including an input-device switch.
     val eraserReady = isSpaceLocked && appMode == AppMode.CREATIVE && selectedColor.isEraser &&
         !openTools && !openResult && !inDiorama && !tour.opening && !focus.active && boardTask == null
-    LaunchedEffect(eraserReady, isPalette3DVisible, semanticFill, handTool) {
-        if (!eraserReady) return@LaunchedEffect
-        val controller = heldBy == GunHoldSource.CONTROLLER_LEFT || heldBy == GunHoldSource.CONTROLLER_RIGHT
-        val action = when {
-            BlankCanvasCoordinator.simulatedHardware -> "按住拖过笔迹"
-            controller || (!handsAllowed && heldBy == GunHoldSource.HMD_ASSIST) -> "按住扳机拖过笔迹"
-            handTool == HandTool.GUN || toolOptions.space == PaintSpace.AIR -> "指枪压下拇指拖过笔迹"
-            handTool == HandTool.MIXED -> "近处轻触擦，远处压拇指擦"
-            else -> "${handTool.title}贴住笔迹拖动"
-        }
-        val hint = when {
-            isPalette3DVisible -> "已选橡皮 · 收起色盘后擦笔迹"
-            semanticFill -> "点高亮物件擦底色 · 保留手绘笔迹"
-            !toolOptions.writable -> "第${toolOptions.layer+1}层已锁定或隐藏 · 到「画层」选择可编辑层"
-            toolOptions.mirror -> "对称擦除会同时擦两侧 · $action"
-            controls.hideDock -> "$action · 展开底栏可调大小或回到画笔"
-            else -> "$action · 点左下色球调大小 · 点「回到画笔」退出"
-        }
-        BlankCanvasCoordinator.showWelcomeToast(hint, 5200L)
+    val erasing = if (eraserReady && resumed) eraserHint(
+        heldBy, handTool, toolOptions, inStage, handsAllowed && handStatus == HandSession.Status.READY,
+        isPalette3DVisible, semanticFill, controls.hideDock,
+    ) else null
+    LaunchedEffect(erasing) {
+        if (erasing != null) BlankCanvasCoordinator.showWelcomeToast(erasing, 5200L)
     }
     val haptic = LocalHandControllerHaptic.current
     DisposableEffect(haptic) {
@@ -697,7 +686,7 @@ fun BlankCanvasStage() {
                 val primaryPosition=(if(usingLeft) leftCtrl else availableRight)?.position?.let { Vec3f(it.x,it.y,it.z) }
                 val twoHand= !hasGun && BlankCanvasCoordinator.secondHand(grip,primaryPosition,offhand)
                 BlankCanvasCoordinator.handleSticks(primary?.thumbstickPressed == true,primary?.thumbstickValue?.x ?: 0f,
-                    primary?.thumbstickValue?.y ?: 0f,grip && !twoHand,offhand)
+                    primary?.thumbstickValue?.y ?: 0f,grip && !twoHand,offhand,usingLeft.takeIf { primary != null })
                 BlankCanvasCoordinator.setTemporaryEraserHeld(primary?.let { it.gripPressed || it.gripValue>.45f } == true &&
                     BlankCanvasCoordinator.appMode.value == AppMode.CREATIVE && !BlankCanvasCoordinator.isPalette3DVisible.value)
 
@@ -773,6 +762,7 @@ fun BlankCanvasStage() {
             }.onFailure { error ->
                 fingers.clear()
                 controllerGate.sample(null, null)
+                BlankCanvasCoordinator.cancelShortcutWheel()
                 if (BlankCanvasCoordinator.diorama.value) {
                     BlankCanvasCoordinator.exitDiorama()
                     runCatching { diorama.restore() }
@@ -814,7 +804,18 @@ fun BlankCanvasStage() {
             Vec3f(world.x, world.y, world.z)
         }.getOrNull()
     }
-    val motion = remember(context) { StrokeMotion() }
+    val motion = remember(context) {
+        StrokeMotion { hit ->
+            val dock = dockEntity.get() ?: return@StrokeMotion false
+            runCatching {
+                fun local(p: Vec3f): Vec3f {
+                    val v = dock.convertPositionFrom(Vector3(p.x,p.y,p.z), worldRootEntity)
+                    return Vec3f(v.x,v.y,v.z)
+                }
+                DockPlane.above(local(BlankCanvasCoordinator.latestEyeOrigin), local(hit))
+            }.getOrDefault(false)
+        }
+    }
     SpatialView(
         modifier = Modifier
             .fillMaxSize()
@@ -1147,6 +1148,8 @@ fun BlankCanvasStage() {
                     RebuildBanner(assembly, fusing, focus)
                 } else if (focus.active) {
                     FocusBanner(focus, choosingItem, welcomeToastText)
+                } else if (!isSpaceLocked && failedStart != null) {
+                    if (!openTools && !openResult && !systemPanel) ScanStartFailed(failedStart, roomAccess)
                 } else if (isScanning && !isSpaceLocked && !BlankCanvasCoordinator.tracksRealRoom) {
                     Label("正在载入房间…", 17, Modifier.background(StudioGlass, RoundedCornerShape(18.dp)).padding(16.dp))
                 } else if (isScanning && !isSpaceLocked) {
@@ -1271,7 +1274,8 @@ fun BlankCanvasStage() {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         HandAccessKeys(explain=true)
-                        StudioKey("海滨画室") {
+                        if (failedStart == null && !canUndo && !canRedo &&
+                            BlankCanvasCoordinator.timelineState.value.totalCommitCount <= 1) StudioKey("海滨画室") {
                             BlankCanvasCoordinator.selectMeshSourceMode(MeshSourceMode.ATELIER)
                         }
                         StudioKey("菜单") { BlankCanvasCoordinator.openDockMenu(battlePhase) }
@@ -1510,6 +1514,39 @@ private fun isValidPose(v: Vector3): Boolean =
         (kotlin.math.abs(v.x) > 1e-4f || kotlin.math.abs(v.y) > 1e-4f || kotlin.math.abs(v.z) > 1e-4f)
 
 @Composable
+private fun ScanStartFailed(kind: RoomAccess.Start, access: RoomAccess.State) {
+    val allowed = access == RoomAccess.State.GRANTED
+    val stats by BlankCanvasCoordinator.areaStats.collectAsState()
+    val retry = when (access) {
+        RoomAccess.State.GRANTED -> "重试扫描"
+        RoomAccess.State.SETTINGS -> "权限设置"
+        else -> "允许扫描"
+    }
+    Row(Modifier.registerSpatialUiSurface("scan_retry").width(548.dp)
+        .background(StudioGlass, RoundedCornerShape(22.dp)).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Label(if (allowed) "房间扫描未启动" else "未允许空间数据", 17, color = Ice, bold = true)
+            Label(when {
+                !allowed -> "允许后，点「重试扫描」继续"
+                kind == RoomAccess.Start.RESUME && stats.chunkCount > 0 -> "可重试，或用已扫表面生成画布"
+                kind == RoomAccess.Start.RESUME -> "请点「重试扫描」继续补扫"
+                else -> "可重试，或免扫描进入画室"
+            }, 14, color = Mist)
+        }
+        if (kind == RoomAccess.Start.NEW) {
+            StudioKey("海滨画室") { BlankCanvasCoordinator.selectMeshSourceMode(MeshSourceMode.ATELIER) }
+        } else if (stats.chunkCount > 0) {
+            StudioKey("使用已扫表面") { BlankCanvasCoordinator.lockCurrentSpace() }
+        }
+        StudioKey(retry, active = true) {
+            if (allowed) BlankCanvasCoordinator.retryRoomScan()
+            else com.blankcanvas.spatial.platform.LaunchActivity.enableRoom()
+        }
+    }
+}
+
+@Composable
 private fun RebuildBanner(assembly: Int, fusing: Boolean, focus: FocusState) {
     val pc = BlankCanvasCoordinator.pcPending.collectAsState().value
     val stereo = BlankCanvasCoordinator.stereoProgress.collectAsState().value
@@ -1606,7 +1643,11 @@ private fun FocusBanner(state: FocusState, choosingItem: Boolean, notice: String
     val hint by BlankCanvasCoordinator.depthHint.collectAsState()
     val subject = if (state.item) "桌上物件" else "墙面和家具"
     val title = when (state.stage) {
-        FocusStage.AIM -> if (choosingItem) "桌上物件  ·  选择扫描方式" else "局部精扫  ·  想补哪里？"
+        FocusStage.AIM -> when {
+            !choosingItem -> "局部精扫  ·  想补哪里？"
+            BlankCanvasCoordinator.hasStereoOption -> "桌上物件  ·  选择扫描方式"
+            else -> "桌上物件  ·  先对准物件"
+        }
         FocusStage.CAPTURE -> hint.captureTitle()
         FocusStage.PREVIEW -> "$subject  ·  青色是预览，确认后加入画布"
         FocusStage.EMPTY -> if (state.item) "未识别出物件轮廓  ·  原画未变" else "未找到可修补的表面  ·  原画未变"
@@ -1624,7 +1665,8 @@ private fun FocusBanner(state: FocusState, choosingItem: Boolean, notice: String
             else if (choosingItem) "AI 双目需开启相机，图像只在头显内存中处理"
             else "想画桌上的小物件，选「桌上物件」单独扫轮廓"
         FocusStage.CAPTURE -> hint.cameraNote(notice, BlankCanvasCoordinator.hasStereoOption)
-        else -> state.captureReport
+        else -> if (BlankCanvasCoordinator.hasStereoOption || state.captureReport.isBlank())
+            state.captureReport else "本次使用系统深度"
     }
     Column(Modifier.width(516.dp).background(StudioGlass, RoundedCornerShape(22.dp))
         .padding(horizontal = 16.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -1650,19 +1692,24 @@ private fun FocusActions(state: FocusState, choosingItem: Boolean, chooseItem: (
                 if (BlankCanvasCoordinator.hasStereoOption) StudioKey("开启 AI 双目") {
                     BlankCanvasCoordinator.startFocusCapture(item = true, ai = true)
                 }
-                StudioKey("仅用深度", active = true) { BlankCanvasCoordinator.startFocusCapture(item = true) }
+                StudioKey(if (BlankCanvasCoordinator.hasStereoOption) "仅用深度" else "开始取景", active = true) {
+                    BlankCanvasCoordinator.startFocusCapture(item = true)
+                }
             } else {
                 StudioKey("修补墙面和家具") { BlankCanvasCoordinator.startFocusCapture(item = false) }
                 StudioKey("桌上物件", active = true) { chooseItem(true) }
             }
             FocusStage.CAPTURE -> {
-                if (hint.unavailable) {
+                if (hint.needsRetake) {
+                    val serial = hint.serial
+                    StudioKey("重新取景", active = true) { BlankCanvasCoordinator.retakeDepth(serial) }
+                } else if (hint.unavailable) {
                     StudioKey("重试深度", active = !hint.ready) { BlankCanvasCoordinator.startFocusCapture() }
-                } else {
+                } else if (!hint.atCapacity || hint.stereo) {
                     StereoControl(hint.stereo, state.item)
                 }
                 val noPair = state.item && hint.stereo && hint.stats.stereoFrames == 0
-                if (!hint.unavailable || hint.ready) {
+                if (!hint.needsRetake && (!hint.unavailable || hint.ready)) {
                     StudioKey(if (noPair) "仅用深度预览" else "生成预览", active = true, enabled = hint.ready) {
                         BlankCanvasCoordinator.previewFocus()
                     }
@@ -1672,7 +1719,9 @@ private fun FocusActions(state: FocusState, choosingItem: Boolean, chooseItem: (
                 val empty = state.stage == FocusStage.EMPTY
                 if (state.item) {
                     if (BlankCanvasCoordinator.hasStereoOption) StudioKey("AI 双目重扫") { BlankCanvasCoordinator.startFocusCapture(item = true, ai = true) }
-                    StudioKey("仅用深度重扫", active = empty) { BlankCanvasCoordinator.startFocusCapture(item = true) }
+                    StudioKey(if (BlankCanvasCoordinator.hasStereoOption) "仅用深度重扫" else "重新取景", active = empty) {
+                        BlankCanvasCoordinator.startFocusCapture(item = true)
+                    }
                 } else {
                     StudioKey("重新取景", active = empty && !state.canExtend) {
                         BlankCanvasCoordinator.startFocusCapture(item = false)
@@ -1811,11 +1860,18 @@ private fun GuidedScanCompassBanner(
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (depth.enabled) {
+            if (depth.needsRetake) {
+                StudioKey("切换快速扫描", Modifier.weight(1f)) { BlankCanvasCoordinator.toggleDepth() }
+                val serial = depth.serial
+                StudioKey("重新取景", Modifier.weight(1f), active = true) {
+                    BlankCanvasCoordinator.retakeDepth(serial)
+                }
+            } else if (depth.enabled) {
                 StudioKey("切换快速扫描", Modifier.weight(1.1f), active = depth.unavailable && !depth.ready) {
                     BlankCanvasCoordinator.toggleDepth()
                 }
-                if (!depth.unavailable) StereoControl(depth.stereo, walking, Modifier.weight(1.1f))
+                if (!depth.unavailable && (!depth.atCapacity || depth.stereo))
+                    StereoControl(depth.stereo, walking, Modifier.weight(1.1f))
                 if (walking && precision) StudioKey("电脑重建…", Modifier.weight(1f), enabled = canUsePc) {
                     explainPc = true
                 }

@@ -656,6 +656,69 @@ class PoseCompensation(unittest.TestCase):
             solve.assert_not_called()
 
 
+class NearWeightTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pc.runtime()
+
+    @staticmethod
+    def cameras(n=4):
+        t = np.tile(np.eye(4), (n, 1, 1))
+        t[:, 0, 3] = np.arange(n) * .08
+        z = np.full((n, 128, 160), 10_000, np.uint16)
+        return t, z
+
+    def test_same_center_or_only_one_other_position_is_not_support(self):
+        t, z = self.cameras()
+        for keep in (1, 2):
+            t[keep:] = t[0]
+            self.assertTrue(all(v is None for v in pc._near_weight_pass(60., 60., t, z)))
+            t, z = self.cameras()
+
+    def test_only_measured_interiors_in_range_gain_weight(self):
+        t, z = self.cameras()
+        z[0, 40, 66] = 0
+        z[0, 60, 66] = 7000
+        old, pose = z.copy(), t.copy()
+        extra = list(pc._near_weight_pass(60., 60., t, z))
+        self.assertEqual(len(extra), len(t))
+        for i, layer in enumerate(extra):
+            self.assertIsNotNone(layer)
+            self.assertEqual(layer.dtype, np.uint16)
+            self.assertEqual(layer[55, 72], 10_000)
+            self.assertEqual(layer[20, 150], 0)  # Beyond 1.6 m along the ray.
+            self.assertFalse(layer[0].any())
+            self.assertTrue(np.array_equal(layer[layer != 0], z[i][layer != 0]))
+        for y in (40, 60):
+            self.assertFalse(extra[0][y, 65:68].any())
+            self.assertFalse(extra[0][y-1:y+2, 66].any())
+        self.assertTrue(np.array_equal(z, old))
+        self.assertTrue(np.array_equal(t, pose))
+
+    def test_any_valid_disagreement_blocks_boost_even_with_two_matching_peers(self):
+        t, z = self.cameras()
+        self.assertEqual(next(pc._near_weight_pass(60., 60., t, z))[64, 80], 10_000)
+        z[-1, :, :] = 11_000
+        a = next(pc._near_weight_pass(60., 60., t, z))
+        self.assertTrue(a is None or a[64, 80] == 0)
+
+    def test_no_far_or_tiny_patch_and_no_invented_pixels(self):
+        t, z = self.cameras()
+        z[:] = 16_501
+        self.assertTrue(all(a is None for a in pc._near_weight_pass(60., 60., t, z)))
+        z[:] = 0
+        z[:, 62:67, 35:62] = 10_000
+        z[:, :, 50:] = 0
+        self.assertTrue(all(a is None for a in pc._near_weight_pass(60., 60., t, z)))
+
+    def test_standard_mode_never_calls_extra_weighting(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pc, "_near_weight_pass") as weight:
+            source = Path(tmp) / "0123ABCD.bscan"
+            source.write_bytes(packet())
+            pc.process(source)
+            weight.assert_not_called()
+
+
 class GuidedRouteTests(unittest.TestCase):
     def run_route(self, entries, interactive=True):
         with patch.object(pc.sys.stdin, "isatty", return_value=interactive), \

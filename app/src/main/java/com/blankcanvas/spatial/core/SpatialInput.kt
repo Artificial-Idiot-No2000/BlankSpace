@@ -15,12 +15,31 @@ internal class UiHoverState {
     private val surfaces = ConcurrentHashMap.newKeySet<String>()
     private val presses = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var lastContact = 0L
+    private var dockHover: Long? = null
+    private var dockPress: Long? = null
+    private var releasedAt = 0L
+    private var firstOutside = 0L
+    @Volatile var releasedDockPointer: Long? = null
+        private set
 
-    fun update(id: String, inside: Boolean, now: Long) {
+    private fun cancelDeparture() {
+        dockPress = null
+        releasedDockPointer = null
+        firstOutside = 0L
+    }
+
+    @Synchronized fun update(id: String, inside: Boolean, now: Long, pointer: Long? = null) {
         if (inside) {
+            cancelDeparture()
+            // A second pointer on this surface makes ownership ambiguous until Exit.
+            if (id == DOCK) dockHover = pointer.takeIf { id !in surfaces || it == dockHover }
             lastContact = now
             surfaces.add(id)
         } else {
+            if (id == DOCK) {
+                cancelDeparture()
+                dockHover = null
+            }
             // Exit, disposal and an explicit panel relocation all invalidate
             // the old hit area. Other panels keep their own claims.
             surfaces.remove(id)
@@ -28,27 +47,76 @@ internal class UiHoverState {
         }
     }
 
-    fun press(id: String, now: Long) {
+    @Synchronized fun press(id: String, now: Long, pointer: Long? = null, initial: Boolean = false) {
+        val continuation = !initial && dockPress == pointer
+        cancelDeparture()
+        if (id == DOCK && pointer != null && pointer == dockHover && surfaces.size == 1 &&
+            (initial && presses.isEmpty() || continuation)) dockPress = pointer
         lastContact = now
         presses.add(id)
     }
 
-    fun release(id: String, emulator: Boolean, stillPressed: Boolean) {
+    @Synchronized fun release(
+        id: String, emulator: Boolean, stillPressed: Boolean, pointer: Long? = null, uptime: Long = 0L,
+    ) {
+        val matches = id == DOCK && pointer != null && dockPress == pointer && pointer == dockHover
+        cancelDeparture()
         if (stillPressed) presses.add(id) else presses.remove(id)
         if (emulator) surfaces.remove(id)
+        if (matches && !emulator && uptime > 0L && surfaces.size == 1 && DOCK in surfaces && presses.isEmpty()) {
+            releasedAt = uptime
+            releasedDockPointer = pointer
+        }
+    }
+
+    /**
+     * A missing Exit is not a timeout. Require two separate passive world hits by the
+     * same pointer after its actual button UP. Fresh UI input always wins.
+     */
+    @Synchronized fun observeDeparture(pointer: Long?, uptime: Long, above: Boolean, beforeExit: () -> Unit) {
+        val released = releasedDockPointer ?: return
+        if (pointer != released || surfaces.size != 1 || DOCK !in surfaces || presses.isNotEmpty()) {
+            cancelDeparture()
+            return
+        }
+        if (!above || uptime <= releasedAt) {
+            firstOutside = 0L
+            return
+        }
+        val gap = uptime - firstOutside
+        if (firstOutside == 0L || gap !in 0L..120L) {
+            firstOutside = uptime
+            return
+        }
+        if (gap < 8L) return
+        beforeExit()
+        update(DOCK, false, 0L)
     }
 
     fun blocks(emulator: Boolean, now: Long): Boolean =
         (surfaces.isNotEmpty() || presses.isNotEmpty()) && (!emulator || now - lastContact in 0L..320L)
 
-    fun clear() {
+    @Synchronized fun clear() {
+        cancelDeparture()
+        dockHover = null
         surfaces.clear()
         presses.clear()
     }
+
+    private companion object { const val DOCK = "hud_bottom_dock" }
 }
 
 /** Coordinates are local to the actual dock attachment, after any pose/pitch changes. */
 internal object DockPlane {
+    /** Only a point behind the live dock and far above its 56 dp row proves departure. */
+    fun above(eye: Vec3f, end: Vec3f): Boolean {
+        if (!eye.x.isFinite() || !end.x.isFinite() || abs(eye.z) < .1f) return false
+        val t = eye.z / (eye.z - end.z)
+        if (!(t > 0f && t < .95f)) return false
+        val y = eye.y + (end.y - eye.y) * t
+        return y.isFinite() && y > .10f
+    }
+
     fun covers(eye: Vec3f, end: Vec3f, halfWidth: Float, halfHeight: Float): Boolean =
         fraction(eye, end, halfWidth, halfHeight) > 0f
 
