@@ -58,6 +58,10 @@ class PaintGunController {
     private var nibEntity: ModelEntity? = null
     private var reticleRingEntity: ModelEntity? = null
     private var reticleDotEntity: ModelEntity? = null
+    private var penRing: ModelEntity? = null
+    private var dotMaterial: UnlitMaterial? = null
+    private val penFeedback = PenFeedback()
+    private var lastCue = PenCue.NONE
 
     private val ownedMeshes = ArrayList<MeshResource>()
     private var initialized = false
@@ -90,6 +94,7 @@ class PaintGunController {
     private var lastTool = HandTool.GUN
     private var lastHand = false
     private var handTool = HandTool.GUN
+    internal val usingPen get() = tracked && handTool == HandTool.PEN
     internal val contactReach get() = handTool.reach
     internal val castLimit get() = if (tracked && contactReach > 0f) contactReach + NibContact.LIFT else 12f
     private var lastRadius = Float.NaN
@@ -129,7 +134,7 @@ class PaintGunController {
             setCullingMode(com.pico.spatial.core.ecs.resource.MaterialCullingMode.BACK)
         }
         val pigment = finish(toColor4(activeColor)).also { paintGlowMat = it }
-        val holoMat = finish(Color4(0f, .95f, 1f, 1f))
+        val holoMat = finish(Color4(0f, .95f, 1f, 1f)).also { dotMaterial = it }
         val beamMat = finish(Color4(activeColor.r, activeColor.g, activeColor.b, .65f),
             BlendingMode.TRANSPARENT).also { laserMat = it }
         val retMat = finish(toColor4(activeColor)).also { reticleRingMat = it }
@@ -166,6 +171,16 @@ class PaintGunController {
             setName("SurfaceReticleRing")
             components.set(TransformComponent())
         }.also { reticleRoot.addChild(it) }
+
+        // Reuse the reticle mesh and centre material. The torus starts in XZ, and
+        // reticleRoot points local +Z out of the surface. Keep the cue above the brush preview.
+        penRing = ModelEntity(reticleRingMesh, holoMat).apply {
+            setName("PenContactRing")
+            components.set(TransformComponent().apply {
+                setQuaternion(rotX90)
+                position = Vector3(0f, 0f, .003f)
+            })
+        }
 
         val reticleDotMesh = MeshResource.createSphere(0.010f).also { ownedMeshes += it }
         reticleDotEntity = ModelEntity(reticleDotMesh, holoMat).apply {
@@ -249,7 +264,9 @@ class PaintGunController {
 
     /** Use the tracked joint axis before the decorative barrel, including near boards. */
     internal fun updateHandPose(pose: HandBarrel, rotation: Quat, left: Boolean) {
-        holdSource = if (left) GunHoldSource.HAND_LEFT else GunHoldSource.HAND_RIGHT
+        val source = if (left) GunHoldSource.HAND_LEFT else GunHoldSource.HAND_RIGHT
+        if (source != holdSource || handTool != pose.tool) penFeedback.reset()
+        holdSource = source
         handTool = pose.tool
         gunPosition = pose.position
         gunRotation = rotation
@@ -267,7 +284,36 @@ class PaintGunController {
             gunRoot.addChild(this)
             nibEntity = this
         }
-        nib.components[TransformComponent::class.java]?.position = Vector3(0f, BARREL_HEIGHT, -contactReach)
+        nib.components[TransformComponent::class.java]?.apply {
+            position = Vector3(0f, BARREL_HEIGHT, -contactReach)
+            val size = if (handTool == HandTool.PEN) PenFeedback.TIP_RADIUS / .004f else 1f
+            setScaleVector(Vector3(size, size, size))
+        }
+    }
+
+    private fun showPenCue(cue: PenCue) {
+        if (cue == lastCue) return
+        val ring = penRing ?: return
+        // A perpendicular brush ring would pass through the contact symbol.
+        if (cue == PenCue.NONE || lastCue == PenCue.NONE) {
+            reticleRingEntity?.components?.get(TransformComponent::class.java)?.setQuaternion(
+                if (cue == PenCue.NONE) Quat.identity() else Quat(Vector3(1f, 0f, 0f), (PI / 2).toFloat())
+            )
+        }
+        if (cue == PenCue.NONE) reticleRoot.removeChild(ring)
+        else {
+            val r = cue.radius
+            ring.components[TransformComponent::class.java]?.setScaleVector(Vector3(r, r, r))
+            if (lastCue == PenCue.NONE) reticleRoot.addChild(ring)
+        }
+        dotMaterial?.setBaseColor(when (cue) {
+            PenCue.NONE -> Color4(0f, .95f, 1f, 1f)
+            PenCue.APPROACH -> Color4(1f, .52f, .035f, 1f)
+            PenCue.CONTACT -> Color4(.02f, .96f, .40f, 1f)
+            PenCue.LIFT -> Color4(1f, .10f, .055f, 1f)
+        })
+        lastCue = cue
+        lastRadius = Float.NaN // The centre changes even when the brush radius stays constant.
     }
 
     /**
@@ -279,6 +325,8 @@ class PaintGunController {
         hitNormal: Vec3f?,
         brushRadiusMeters: Float,
         panelOpen: Boolean = false,
+        penSurface: Boolean = false,
+        penHeld: Boolean = false,
     ) {
         if (!initialized) return
         val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
@@ -311,12 +359,15 @@ class PaintGunController {
             }
         }
 
-        val distance = hitPoint?.let { (it - muzzleOrigin).length() }
+        val distance = if (hitPoint == null) Float.NaN else sqrt(hitPoint.distanceSquaredTo(muzzleOrigin))
+        val cue = penFeedback.update(usingPen && !hideGun && penSurface,
+            penHeld, distance, castLimit, dt)
+        showPenCue(cue)
         val direct = contactReach > 0f
         // Shorten a hand-held model as it approaches a wall. The picking axis stays fixed.
         val barrel = when {
             direct -> FINGER_DEPTH
-            hand && distance != null -> (distance - .014f).coerceIn(.035f, .215f)
+            hand && hitPoint != null -> (distance - .014f).coerceIn(.035f, .215f)
             else -> .215f
         }
         val changed = lastTool != handTool || lastHand != hand || lastBarrelLength != barrel
@@ -340,7 +391,7 @@ class PaintGunController {
 
         val beamDist = when {
             direct -> (contactReach - FINGER_DEPTH).coerceAtLeast(.001f)
-            distance == null -> 4.5f
+            hitPoint == null -> 4.5f
             hand -> (distance - barrel).coerceIn(.001f, 7f)
             else -> distance.coerceIn(.15f, 7f)
         }
@@ -374,7 +425,8 @@ class PaintGunController {
             }
             val dotScale = (ringRadius * 0.16f / 0.010f).coerceIn(0.18f, 1.0f)
             reticleDotEntity?.components?.get(TransformComponent::class.java)?.apply {
-                setScaleVector(Vector3(dotScale, dotScale, dotScale))
+                setScaleVector(if (cue == PenCue.NONE) Vector3(dotScale, dotScale, dotScale)
+                    else Vector3(cue.dotX, cue.dotY, cue.dotY))
             }
         } else if (reticleT != null && (lastCursor != null || lastCursorNormal == null)) {
             reticleT.position = Vector3(0f, -10f, 0f)
@@ -384,6 +436,9 @@ class PaintGunController {
     }
 
     fun destroy() {
+        if (lastCue == PenCue.NONE) runCatching { penRing?.destroy() }
+        penRing = null
+        dotMaterial = null
         runCatching { rootEntity.destroy() }
         ownedMeshes.forEach { runCatching { it.close() } }
         ownedMeshes.clear()

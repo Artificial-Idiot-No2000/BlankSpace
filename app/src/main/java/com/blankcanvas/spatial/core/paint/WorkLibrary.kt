@@ -474,8 +474,8 @@ internal class WorkLibrary(
                 busy.value = false
                 result.onSuccess { id ->
                     onAdded(id)
-                    notify("已新建「星河帆船」，原画未更改")
-                }.onFailure { notify("示例未能保存，请检查存储空间") }
+                    notify("已新建「星河帆船」")
+                }.onFailure { notify("请检查存储空间") }
             }
         }
     }

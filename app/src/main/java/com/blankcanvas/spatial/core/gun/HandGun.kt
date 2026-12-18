@@ -47,6 +47,7 @@ internal class HandGun {
     val triggerClosing get() = pressedSince >= 0L
     private var last = -1L
     private var held = false
+    val preparing get() = readySince >= 0L && !held
     private var firing = false
     private var raised = 0f
     private var previous: HandBarrel? = null

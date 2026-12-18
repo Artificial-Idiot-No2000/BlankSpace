@@ -4,6 +4,7 @@ import com.blankcanvas.spatial.core.gun.Digit
 import com.blankcanvas.spatial.core.gun.GunHand
 import com.blankcanvas.spatial.core.gun.HandBarrel
 import com.blankcanvas.spatial.core.gun.HandPainter
+import com.blankcanvas.spatial.core.gun.PaletteGunPress
 import com.blankcanvas.spatial.core.gun.WristShortcuts
 import com.blankcanvas.spatial.core.gun.HandTool
 import com.blankcanvas.spatial.core.gun.AssistPinch
@@ -51,6 +52,8 @@ internal fun HandPose?.wristPosition(): Vec3f? = this?.point(Index.WRIST)
 internal class TrackedFingers {
     private val left = HandPainter()
     private val right = HandPainter()
+    private val trayPress = PaletteGunPress()
+    private var preparingUntil = 0L
     private val leftAssist = AssistPinch()
     private val rightAssist = AssistPinch()
     private val shortcuts = WristShortcuts()
@@ -75,6 +78,8 @@ internal class TrackedFingers {
     }
 
     private fun clearStrokes() {
+        preparingUntil = 0L
+        trayPress.clear()
         touchL.clear()
         touchR.clear()
         left.clear()
@@ -96,12 +101,15 @@ internal class TrackedFingers {
         sample: HandFrames.Sample<HandTrackingData>?, tool: HandTool,
         dockBlocks: (HandBarrel) -> Boolean,
     ) {
+        val guard = Studio.handReleaseGuard()
         if (sample == null || menuOpen || !Studio.isSpaceLocked.value || Studio.motion.blocked || Studio.viewer.open ||
             Studio.blocksStudioTools() || Studio.isResultMounted || Studio.console.value || Studio.tour.overlay ||
-            Studio.focus.value.active || Studio.assembly.value != 0 || Studio.handControlCapturesInput()) {
+            Studio.focus.value.active || Studio.assembly.value != 0 || guard < 0L) {
             if (last != null) clearStrokes()
             return
         }
+        if (guard > 0 && guard != preparingUntil) clearStrokes()
+        preparingUntil = guard
         if (last !== sample.value) {
             last = sample.value
             leftHand = sample.value.left.gunHand()
@@ -110,6 +118,24 @@ internal class TrackedFingers {
             rightWrist = sample.value.right.wristPosition()
         }
         val now = sample.time
+        val options = Studio.tools.value
+        val board = Studio.boards.task.value
+        val drawing = Studio.appMode.value == AppMode.CREATIVE && options.tool == CanvasTool.BRUSH &&
+            !Studio.semanticFillEnabled.value &&
+            !Studio.contextArmed.value && Studio.contextHit.value == null && board == null
+        val mode = if (drawing) tool else HandTool.GUN
+        val air = options.space == PaintSpace.AIR
+        val hybrid = options.space == PaintSpace.HYBRID
+        if (guard > 0L) {
+            if (drawing) {
+                left.prepareReleased(leftHand, now, mode, air, hybrid, leftWrist, measure)
+                right.prepareReleased(rightHand, now, mode, air, hybrid, rightWrist, measure)
+            } else {
+                left.clear()
+                right.clear()
+            }
+            return
+        }
         if (Studio.isPalette3DVisible.value) {
             fun tip(hand: GunHand?) = hand?.let {
                 it.index.tip.takeIf { _ -> it.index.valid(it.width) && it.index.straightness() > .65f &&
@@ -128,26 +154,28 @@ internal class TrackedFingers {
             touchL.clear()
             touchR.clear()
         }
-        val options = Studio.tools.value
-        val board = Studio.boards.task.value
-        val drawing = Studio.appMode.value == AppMode.CREATIVE && options.tool == CanvasTool.BRUSH &&
-            !Studio.semanticFillEnabled.value &&
-            !Studio.contextArmed.value && Studio.contextHit.value == null && board == null
-        val mode = if (drawing) tool else HandTool.GUN
-        val air = options.space == PaintSpace.AIR
-        val hybrid = options.space == PaintSpace.HYBRID
         l = left.track(leftHand, now, mode, air, hybrid, leftWrist, measure)?.takeUnless {
             if (it.firing && dockBlocks(it)) { left.clear(); true } else false
         }
         r = right.track(rightHand, now, mode, air, hybrid, rightWrist, measure)?.takeUnless {
             if (it.firing && dockBlocks(it)) { right.clear(); true } else false
         }
-        val leftPrimary = when {
+        val preferredLeft = when {
             l == null -> false
             r == null -> true
             Studio.gunHoldSource.value == GunHoldSource.HAND_LEFT -> true
             Studio.gunHoldSource.value == GunHoldSource.HAND_RIGHT -> false
             else -> Studio.controls.value.left
+        }
+        // The open tray accepts one gun. Keep observing both skeletons above.
+        val leftPrimary = if (drawing && mode == HandTool.GUN && Studio.isPalette3DVisible.value) {
+            val useLeft = trayPress.selectLeft(l, r, preferredLeft)
+            l = if (useLeft) trayPress.pose else null
+            r = if (useLeft) null else trayPress.pose
+            useLeft
+        } else {
+            trayPress.clear()
+            preferredLeft
         }
         val main = if (leftPrimary) l else r
         val canAdjust = main?.firing == true &&

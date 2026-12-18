@@ -24,6 +24,7 @@ import com.blankcanvas.spatial.core.Lesson
 import com.blankcanvas.spatial.core.RoomAccess
 import com.blankcanvas.spatial.platform.LaunchActivity
 import com.blankcanvas.spatial.core.TourState
+import com.blankcanvas.spatial.core.gun.HandTool
 import com.blankcanvas.spatial.core.paint.CanvasTool
 import com.blankcanvas.spatial.ui.theme.*
 import com.pico.spatial.ui.foundation.layout.offset as depthOffset
@@ -122,7 +123,7 @@ internal fun FirstLight(tour: TourState) {
                     offerScan && access == RoomAccess.State.RETRY -> "未开启扫描 · 可重试或直接进入画室"
                     offerScan && !allowScan -> "扫描需空间权限 · 画室可直接进入"
                     !Studio.simulatedHardware && (offerScan || (real && !locked && fresh)) ->
-                        "扫描后跟随金环取景 · 可切换快速扫描"
+                        "先用准星对准桌沿，停稳一秒"
                     offerScan -> "已允许空间数据 · 点按开始扫描"
                     tour.quick && real && !locked -> "即将进入扫描 · 请留意周围环境"
                     tour.quick -> "即将进入 · 请留意周围环境"
@@ -226,7 +227,10 @@ private fun DrawScope.river(phase: Float) {
 }
 
 @Composable
-internal fun TourControls(tour: TourState, locked: Boolean, inTools:Boolean=false) {
+internal fun TourControls(
+    tour: TourState, locked: Boolean, inTools: Boolean = false,
+    handTool: HandTool = HandTool.GUN, erasing: Boolean = false,
+) {
     val step = tour.lesson ?: return
     val saving by Studio.libraryBusy.collectAsState()
     val prev = step.ordinal > if (locked) 1 else 0
@@ -244,8 +248,7 @@ internal fun TourControls(tour: TourState, locked: Boolean, inTools:Boolean=fals
         step==Lesson.LAYER && inTools -> "点左边另一层的名称，确保它可见、可画"
         step==Lesson.SAVE && saving -> "正在写入作品，请稍候"
         step==Lesson.SAVE && !message.isNullOrBlank() && message!!.contains("失败") -> message!!
-        step==Lesson.DRAW && !labels.writable -> "先到画层页挑选一个显示且未锁定的图层"
-        step==Lesson.DRAW && Studio.simulatedHardware -> "用鼠标在墙面按住拖出弧线，再松开"
+        step==Lesson.DRAW -> firstStrokeHint(handTool, labels, inTools, Studio.simulatedHardware, fill || erasing)
         step==Lesson.WIDTH && inPalette -> "先收起色盘，再到画笔页选择另一种粗细"
         step==Lesson.WIDTH && Studio.simulatedHardware -> "打开画笔页，选择与当前不同的笔宽"
         step==Lesson.COLOR && openingPalette -> "正在准备色盘，打开后选一块不同的颜料"

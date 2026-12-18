@@ -132,6 +132,36 @@ private const val WHEEL = "blankcanvas_wheel"
 private const val ATTACHMENT_RETICLE = "blankcanvas_aim_reticle"
 private const val ATTACHMENT_BATTLE_HUD = "blankcanvas_battle_hud"
 
+private fun ScanMenuRecall.onControllerMenu(inStage: Boolean, recallOnly: Boolean = false) {
+    // Read live state on the main thread. The controller listener outlives recompositions.
+    val studio = BlankCanvasCoordinator
+    val action = press(
+        nowMs = android.os.SystemClock.elapsedRealtime(),
+        headsetRoom = !inStage && studio.tracksRealRoom,
+        locked = studio.isSpaceLocked.value,
+        toolboxMounted = studio.isToolboxMounted,
+        permissionPanel = studio.permissionPanelOpen.value,
+        assembling = studio.assembly.value != 0,
+        focusing = studio.focus.value.active,
+        creativeIdle = studio.appMode.value == AppMode.CREATIVE &&
+            studio.battleState.value.phase == BattlePhase.IDLE,
+        otherInteraction = studio.viewer.open || studio.motion.blocked || studio.motion.selecting.value,
+    )
+    when (action) {
+        ScanMenuRecall.Action.TOGGLE -> if (!recallOnly) studio.toggleToolboxWindow()
+        ScanMenuRecall.Action.IGNORE -> Unit
+        ScanMenuRecall.Action.OPEN_ROOM -> {
+            val welcome = studio.tour.overlay
+            val result = studio.isResultMounted
+            Log.i("StudioHealth", "scanMenu welcome=$welcome result=$result")
+            if (result) studio.closeResultWindow()
+            if (welcome) studio.enterStudio(false)
+            studio.setToolboxPageIndex(3) // Page.ROOM
+            studio.openToolboxWindow()
+        }
+    }
+}
+
 /**
  * Full Space 3D Stage hosting:
  * - Dual-layer white-outline room world ([BlankCanvasCoordinator.renderer])
@@ -229,7 +259,7 @@ fun BlankCanvasStage() {
     val openResult by BlankCanvasCoordinator.resultShown.collectAsState()
     val canChooseHandTool = !inDiorama && !inStage && handStatus == HandSession.Status.READY && handsAllowed &&
         isSpaceLocked && appMode == AppMode.CREATIVE && !openTools && !openResult && !controls.hideDock &&
-        !isPalette3DVisible && !console && !armed && atObject == null && !semanticFill &&
+        !console && !armed && atObject == null && !semanticFill &&
         !tour.opening && !focus.active && boardTask == null && toolOptions.tool == CanvasTool.BRUSH
     LaunchedEffect(canChooseHandTool) {
         if (!canChooseHandTool) choosingHandTool = false
@@ -288,6 +318,22 @@ fun BlankCanvasStage() {
     val lastAlignedWorldScale = remember { java.util.concurrent.atomic.AtomicReference<Vector3?>(null) }
 
     val buttonScope = androidx.compose.runtime.rememberCoroutineScope()
+    val scanMenu = remember { ScanMenuRecall() }
+    var mounts by remember { mutableStateOf<ScanPanelMounts?>(null) }
+    var rescueTried by remember { mutableStateOf(false) }
+    // A separately hosted window still accepts a system pinch without raw hand access.
+    // Only offer it automatically on confirmed missing entities, never elapsed time alone.
+    val missing = !inStage && !rescueTried && resumed && !systemPanel && !openTools && !openResult &&
+        !isSpaceLocked && isScanning && assembly == 0 && mounts?.missing(tour.opening) == true
+    LaunchedEffect(missing, tour.opening) {
+        if (missing) {
+            delay(1600L)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                rescueTried = true
+                scanMenu.onControllerMenu(inStage, recallOnly = true)
+            }
+        }
+    }
     // Open Toolbox + HUD multi-window workspace & manage lifecycle
     DisposableEffect(lifecycleOwner) {
         BlankCanvasCoordinator.attachContext(context)
@@ -315,7 +361,7 @@ fun BlankCanvasStage() {
                             else if (stepBack) diorama.adjust(DioramaPreview.Step.RESET)
                             return@launch
                         }
-                        if (toggleMenu) BlankCanvasCoordinator.toggleToolboxWindow()
+                        if (toggleMenu) scanMenu.onControllerMenu(inStage)
                         if (stepBack) BlankCanvasCoordinator.undoLastStroke()
                     }
                 }
@@ -371,6 +417,7 @@ fun BlankCanvasStage() {
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     resumed = false
+                    scanMenu.reset()
                     BlankCanvasCoordinator.onStudioActive(false)
                     BlankCanvasCoordinator.checkpoint()
                     fingers.clear()
@@ -388,6 +435,8 @@ fun BlankCanvasStage() {
                     latestControllerAction.set(null)
                     runCatching {
                         spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
+                    }
+                    runCatching {
                         spatialNavigator.closeWindowContainer(WINDOW_RESULT_ID, WINDOW_RESULT_TAG)
                     }
                 }
@@ -469,6 +518,7 @@ fun BlankCanvasStage() {
                             }
                             delay(90L)
                         }
+                        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@runCatching
                         BlankCanvasCoordinator.recordToolboxSpawnPose()
                         spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
 
@@ -479,10 +529,13 @@ fun BlankCanvasStage() {
                             delay(40L)
                             openWaitMs += 40L
                         }
-                        if (!BlankCanvasCoordinator.isToolboxMounted) {
+                        if (!BlankCanvasCoordinator.isToolboxMounted &&
+                            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                             Log.w(TAG, "Toolbox did not mount on first open; force-cycling WindowContainer")
                             spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                             delay(220L)
+                            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                                BlankCanvasCoordinator.isToolboxMounted) return@runCatching
                             BlankCanvasCoordinator.recordToolboxSpawnPose()
                             spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                         }
@@ -1055,12 +1108,12 @@ fun BlankCanvasStage() {
                 worldRootEntity.addChild(this)
                 wristEntity.set(this)
             }
-            attachments.entity(WHEEL)?.apply {
+            val wheelPanel = attachments.entity(WHEEL)?.apply {
                 setName(WHEEL)
                 components[TransformComponent::class.java]?.position = Vector3(0f,0f,-.05f)
                 headAnchor.addChild(this)
             }
-            attachments.entity(ATTACHMENT_RETICLE)?.apply {
+            val dockPanel = attachments.entity(ATTACHMENT_RETICLE)?.apply {
                 setName(ATTACHMENT_RETICLE)
                 components[TransformComponent::class.java]?.apply {
                     position = Vector3(0f, DRAW_DOCK_Y, 0f)
@@ -1069,7 +1122,7 @@ fun BlankCanvasStage() {
                 dockEntity.set(this)
             }
 
-            attachments.entity(ATTACHMENT_BATTLE_HUD)?.apply {
+            val scanPanel = attachments.entity(ATTACHMENT_BATTLE_HUD)?.apply {
                 setName(ATTACHMENT_BATTLE_HUD)
                 components[TransformComponent::class.java]?.apply {
                     position = Vector3(0f, 0.22f, -0.06f)
@@ -1077,6 +1130,11 @@ fun BlankCanvasStage() {
                 headAnchor.addChild(this)
             }
 
+            if (!inStage) {
+                mounts = ScanPanelMounts(wheelPanel != null, scanPanel != null, dockPanel != null)
+                Log.i("StudioHealth", "stagePanels wheel=${wheelPanel != null} " +
+                    "scan=${scanPanel != null} dock=${dockPanel != null}")
+            }
             BlankCanvasCoordinator.initializeStageScene()
         },
         attachments = {
@@ -1166,7 +1224,7 @@ fun BlankCanvasStage() {
                 } else if (tour.lesson != null && openTools) {
                     // A mounted toolbox occupies the top of the view. The lesson moves to the dock.
                 } else if (tour.lesson != null && isSpaceLocked && appMode==AppMode.CREATIVE) {
-                    TourControls(tour,true)
+                    TourControls(tour, true, handTool = handTool, erasing = selectedColor.isEraser)
                 } else if (welcomeToastText != null) {
                     // Gentle 4.5s post-lock welcome pill confirming pure white world is ready for painting
                     Row(
@@ -1269,8 +1327,9 @@ fun BlankCanvasStage() {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         HandAccessKeys(explain=true)
+                        val scanHistory by BlankCanvasCoordinator.timelineState.collectAsState()
                         if (failedStart == null && !canUndo && !canRedo &&
-                            BlankCanvasCoordinator.timelineState.value.totalCommitCount <= 1) StudioKey("海滨画室") {
+                            scanHistory.totalCommitCount <= 1) StudioKey("海滨画室") {
                             BlankCanvasCoordinator.selectMeshSourceMode(MeshSourceMode.ATELIER)
                         }
                         StudioKey("菜单") { BlankCanvasCoordinator.openDockMenu(battlePhase) }
@@ -1322,10 +1381,6 @@ fun BlankCanvasStage() {
                     return@AttachmentPanel
                 }
                 val creative = appMode == AppMode.CREATIVE
-                if (creative && !inStage && handsAllowed && isSpaceLocked && isPalette3DVisible && !openTools) {
-                    HandPaletteControls()
-                    return@AttachmentPanel
-                }
                 if (controls.hideDock && creative && isSpaceLocked && tour.lesson==null) {
                     StudioKey("展开",Modifier.registerSpatialUiSurface("dock_reopen").width(78.dp)) {
                         BlankCanvasCoordinator.setControls(controls.copy(hideDock=false))
@@ -1334,6 +1389,13 @@ fun BlankCanvasStage() {
                 }
                 val group = RoundedCornerShape(21.dp)
                 if (choosingHandTool && canChooseHandTool) {
+                    // A lifted palm opens the 3D tray only. Enter swatch and placement
+                    // controls explicitly, so opening a tray never displaces the dock.
+                    var trayTools by remember(isPalette3DVisible) { mutableStateOf(false) }
+                    if (trayTools && isPalette3DVisible) {
+                        HandPaletteControls { choosingHandTool = false }
+                        return@AttachmentPanel
+                    }
                     Row(Modifier.registerSpatialUiSurface("hand_tools").background(StudioGlass, group).padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1343,14 +1405,10 @@ fun BlankCanvasStage() {
                                 handTool = tool
                                 choosingHandTool = false
                                 BlankCanvasCoordinator.notifyUiInteraction()
-                                BlankCanvasCoordinator.showWelcomeToast(when {
-                                    tool == HandTool.GUN -> "比八瞄准 · 压拇指画，抬起停笔"
-                                    tool == HandTool.MIXED -> "近处用指尖轻触 · 远处比八压拇指"
-                                    toolOptions.space == PaintSpace.AIR -> "比八压下拇指，在" + tool.title + "处画空中线"
-                                    else -> "伸食指，收拢后三指 · 让" + tool.title + "靠近画面，轻触落笔"
-                                })
+                                BlankCanvasCoordinator.showWelcomeToast(handToolHint(tool, toolOptions.space))
                             }
                         }
+                        if (isPalette3DVisible) StudioKey("选色与摆放") { trayTools = true }
                         StudioKey("返回") { choosingHandTool = false }
                     }
                     return@AttachmentPanel
@@ -1388,19 +1446,16 @@ fun BlankCanvasStage() {
                             armed -> targetName?.let { "点选 · $it" } ?: "点物件 · 再点这里取消"
                             atObject!=null -> "物件操作 · 点此取消"
                             console -> "调节笔尖 · 点此收起"
-                            creative && selectedColor.isEraser && !semanticFill && !isPalette3DVisible -> when {
+                            creative && selectedColor.isEraser && !semanticFill -> when {
                                 !toolOptions.writable -> "当前层锁定或隐藏"
                                 toolOptions.mirror -> "对称擦 · 两侧生效"
                                 else -> "橡皮 ${EraserTool.label(radius)}"
                             }
                             showStatus -> statusBanner
                             canChooseHandTool && handTool != HandTool.GUN &&
-                                heldBy == GunHoldSource.HMD_ASSIST -> when {
-                                    handTool == HandTool.MIXED -> "近触 · 远处压拇指"
-                                    toolOptions.space == PaintSpace.AIR -> "比八压拇指 · 空中画"
-                                    else -> "伸食指 · 轻触落笔"
-                                }
-                            isPalette3DVisible -> if (selectedColor.isEraser) "橡皮擦" else selectedColor.nameZh
+                                heldBy == GunHoldSource.HMD_ASSIST ->
+                                    handToolHint(handTool, toolOptions.space, compact = true)
+                            isPalette3DVisible && !canChooseHandTool -> selectedColor.nameZh
                             !creative -> when (battlePhase) {
                                 BattlePhase.ACTIVE -> "连击精灵 3 次可眩晕"
                                 BattlePhase.FINISHED -> "对局已结束"
@@ -1549,6 +1604,8 @@ private fun ScanStartFailed(kind: RoomAccess.Start, access: RoomAccess.State) {
 @Composable
 private fun RebuildBanner(assembly: Int, fusing: Boolean, focus: FocusState) {
     val pc = BlankCanvasCoordinator.pcPending.collectAsState().value
+    val checking by BlankCanvasCoordinator.inspectingObjects.collectAsState()
+    val reviewing = fusing && checking && !focus.active && pc == null
     val stereo = BlankCanvasCoordinator.stereoProgress.collectAsState().value
     var switching by remember { mutableStateOf(false) }
     var skipping by remember { mutableStateOf(false) }
@@ -1592,12 +1649,13 @@ private fun RebuildBanner(assembly: Int, fusing: Boolean, focus: FocusState) {
     }
 
     val solving = focus.stage == FocusStage.SOLVE
-    val allowSkipAi = if (solving) focus.canSkipStereo else fusing && stereo != null && pc == null
+    val allowSkipAi = if (solving) focus.canSkipStereo else fusing && !reviewing && stereo != null && pc == null
     val title = when {
         switching && pc != null -> "正在切换到本机"
         solving -> if (focus.item) "正在提取桌上物件" else "正在修补墙面和家具"
         focus.stage == FocusStage.COMMIT -> "正在加入画布"
         skipping -> "正在准备画布"
+        reviewing -> "正在检查桌上物件"
         fusing -> "本机正在整理房间表面"
         else -> "准备画布"
     }
@@ -1617,7 +1675,8 @@ private fun RebuildBanner(assembly: Int, fusing: Boolean, focus: FocusState) {
             if (solving || fusing) {
                 val status = when {
                     solving -> focus.message.ifBlank { "完成后先预览，原画暂不变" }
-                    skipping -> "已请求跳过精扫"
+                    skipping -> "正在准备已完成的表面"
+                    reviewing -> "房间已重建，跳过不影响房间"
                     stereo != null -> stereo
                     else -> "完成后自动进入画布"
                 }
@@ -1629,7 +1688,8 @@ private fun RebuildBanner(assembly: Int, fusing: Boolean, focus: FocusState) {
                 if (allowSkipAi) StudioKey("跳过 AI，保留深度", Modifier.width(156.dp)) {
                     BlankCanvasCoordinator.skipFocusStereo()
                 }
-                if (fusing && !focus.active && pc == null) StudioKey("跳过精扫", Modifier.width(156.dp)) {
+                if (fusing && !focus.active && pc == null) StudioKey(
+                    if (reviewing) "跳过物件检查" else "跳过精扫", Modifier.width(156.dp)) {
                     skipping = true
                     BlankCanvasCoordinator.useNativeNow()
                 }

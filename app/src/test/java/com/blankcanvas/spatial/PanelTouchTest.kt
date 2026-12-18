@@ -102,6 +102,59 @@ class PanelTouchTest {
         return VertexPaintEngine().also { it.upsertChunk(triangle) }
     }
 
+
+    @Test fun releasedHandCanPrepareWhileUiIsStillSuppressingShots() {
+        val aim = HandPainter()
+        val finger = HandPainter()
+        val raised = hand(-.38f, false)
+        val pressed = hand(-.38f, true)
+        // UP at 1000, palette grace expires at 1280. No drawable pose before 1280.
+        for (ms in 1100L..1260L step 20) {
+            aim.prepareReleased(raised, ms, HandTool.GUN, false, false) { _,_,_ -> null }
+            finger.prepareReleased(pressed, ms, HandTool.FINGER, false, false) { _,_,_ ->
+                HandTool.FINGER.reach + .04f
+            }
+        }
+        fun ray(ms: Long) = aim.track(pressed, ms, HandTool.GUN, false, false) { _,_,_ -> null }
+        fun contact(ms: Long) = finger.track(pressed, ms, HandTool.FINGER, false, false) { _,_,_ ->
+            HandTool.FINGER.reach + .004f
+        }
+        assertFalse(ray(1300)?.firing == true)
+        assertTrue(ray(1340)?.firing == true)
+        assertFalse(contact(1300)?.firing == true)
+        assertTrue(contact(1320)?.firing == true)
+    }
+
+    @Test fun evenOneClosingSampleDuringUiGraceCannotFireAfterIt() {
+        for (mode in listOf(HandTool.GUN, HandTool.MIXED, HandTool.FINGER, HandTool.PEN)) {
+            for (early in listOf(1170L, 1270L)) {
+                val painter = HandPainter()
+                fun measure(near: Boolean): Float? = if (mode == HandTool.GUN) null else
+                    mode.reach + if (near) .004f else .04f
+                for (ms in 1050L..1270L step 20) {
+                    painter.prepareReleased(hand(-.38f, ms >= early), ms, mode, false, false) { _,_,_ ->
+                        measure(ms >= early)
+                    }
+                }
+                fun track(ms: Long, near: Boolean) =
+                    painter.track(hand(-.38f, near), ms, mode, false, false) { _,_,_ -> measure(near) }
+                for (ms in 1290L..1550L step 20) assertFalse(track(ms, true)?.firing == true)
+                for (ms in 1570L..1690L step 20) assertFalse(track(ms, false)?.firing == true)
+                assertFalse(track(1710, true)?.firing == true)
+                assertTrue("$mode held at $early", track(1750, true)?.firing == true)
+            }
+        }
+    }
+
+    @Test fun lostJointsBeforeEndOfGuardCannotPrepareABarrel() {
+        val painter = HandPainter()
+        for (ms in 1000L..1160L step 20)
+            painter.prepareReleased(hand(-.38f, false),ms,HandTool.GUN,false,false) { _,_,_ -> null }
+        painter.prepareReleased(null, 1180, HandTool.GUN, false, false) { _,_,_ -> null }
+        for (ms in 1200L..1400L step 20)
+            assertNull(painter.track(hand(-.38f, true),ms,HandTool.GUN,false,false) { _,_,_ -> null })
+    }
+
     @Test fun aFingerOrPenNeedsAFreshApproachAfterThePanelAndCanThenPaint() {
         val target = -.55f
         val room = wall(target)

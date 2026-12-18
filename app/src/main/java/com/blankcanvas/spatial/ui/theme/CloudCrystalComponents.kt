@@ -429,7 +429,8 @@ fun Modifier.registerSpatialUiSurface(surfaceId: String): Modifier = composed {
                         if (down) BlankCanvasCoordinator.pressUiSurface(surfaceId,
                             single?.takeIf { it.previousPressed }?.id?.value)
                         if (event.changes.isEmpty() || event.changes.any { !it.pressed && !it.previousPressed })
-                            BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, true, single?.id?.value)
+                            BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, true, single?.id?.value,
+                                passiveMoveAt = single?.uptimeMillis?.takeIf { event.type == PointerEventType.Move })
                         if (event.changes.any { !it.pressed && it.previousPressed })
                             BlankCanvasCoordinator.releaseUiSurface(surfaceId, down)
                     }

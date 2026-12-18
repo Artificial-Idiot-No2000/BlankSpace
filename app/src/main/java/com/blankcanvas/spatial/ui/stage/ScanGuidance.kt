@@ -2,6 +2,7 @@ package com.blankcanvas.spatial.ui.stage
 
 import com.blankcanvas.spatial.core.scan.DepthHint
 import com.blankcanvas.spatial.core.scan.DetailMode
+import com.blankcanvas.spatial.core.scan.WalkSignal
 
 // A code exists only after the local preparation has finished. It is the first
 // eight hexadecimal characters of a UUID, including any leading zeroes.
@@ -46,6 +47,26 @@ internal fun DepthHint.capturePrompt(hasRoom: Boolean = true): String = when {
     help.isNotBlank() -> help
     mode == DetailMode.ITEM -> "距物件约半米，斜向下看，四周留出桌面"
     else -> "对准同一处，侧移后停一秒"
+}
+
+// An interrupted read can still leave enough views to reconstruct. Never
+// replace that option with a shortcut that discards the captured views.
+internal val DepthHint.needsQuickScan: Boolean
+    get() = enabled && !mode.local && unavailable && !ready && !needsRetake
+
+/** The space menu hides the viewfinder. Keep the next action visible here too. */
+internal fun DepthHint.roomToolPrompt(hasRoom: Boolean): String = when {
+    !enabled -> "开启行走精扫，看向桌沿或椅背"
+    needsRetake -> "取景已满，点「重新取景」后再侧移"
+    needsQuickScan || ready && !hasRoom -> capturePrompt(hasRoom)
+    ready && mode == DetailMode.WALK -> "已有 $count 个视角，可选本机或电脑重建"
+    ready -> "已有 $count 个视角，可用本机重建"
+    walkSignal == WalkSignal.LOCATING -> WalkCue.LOCATE.line
+    walkSignal == WalkSignal.WAITING -> WalkCue.WAIT.line
+    walkSignal == WalkSignal.HOLD -> WalkCue.STEADY.line
+    count == 0 -> WalkCue.PICK.line
+    translated < 2 -> WalkCue.SHIFT.line
+    else -> WalkCue.ANGLE.line
 }
 
 /** Capture counts describe input only. Only the solver's report can say AI contributed. */

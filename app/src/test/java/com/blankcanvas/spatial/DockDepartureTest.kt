@@ -98,6 +98,56 @@ class DockDepartureTest {
         assertTrue(hand.sample(true, false, 3570, 38))
     }
 
+
+    @Test fun continuousPassiveMotionAfterUpRestartsOnlyTheTwoOutsideSamples() {
+        click()
+        observe(55)
+        ui.update(dock, true, 4_000, 5, passiveMoveAt = 62)
+        assertEquals(5L, ui.releasedDockPointer)
+        blocked()
+        observe(61) // Before the last button move: stale, even though later than UP.
+        observe(75)
+        blocked()
+        ui.update(dock, true, 4_001, 5, passiveMoveAt = 82)
+        observe(100)
+        blocked()
+        observe(116)
+        assertFalse(ui.blocks(false, 9000))
+        assertEquals(1, guards)
+    }
+
+    @Test fun repeatedPassiveMotionNeverClearsGenuineHoverByItself() {
+        click()
+        repeat(35) {
+            val t = 60L + it*20L
+            ui.update(dock, true, 1000+t, 5, passiveMoveAt = t)
+            observe(t+9)
+            blocked()
+        }
+        observe(768)
+        assertFalse(ui.blocks(false, 9000))
+        assertEquals(1, guards)
+    }
+
+    @Test fun anAmbiguousOrLateMoveDoesNotBorrowTheRelease() {
+        for (i in 0..5) {
+            ui.clear()
+            click()
+            when (i) {
+                0 -> ui.update(dock, true, 52, 6, passiveMoveAt = 52)
+                1 -> ui.update(dock, true, 52, null, passiveMoveAt = 52)
+                2 -> ui.update(menu, true, 52, 5, passiveMoveAt = 52)
+                3 -> ui.update(dock, true, 52, 5, passiveMoveAt = 39)
+                4 -> ui.update(dock, true, 52, 5) // Re-entry, not a continuing Move.
+                else -> ui.press(dock, 52, 5, true)
+            }
+            ui.update(dock, true, 65, 5, passiveMoveAt = 65)
+            observe(70)
+            observe(85)
+            blocked()
+        }
+    }
+
     @Test fun aNewHoverOtherPointerOrPressInvalidatesEarlierProof() {
         for (i in 0..5) {
             ui.clear()

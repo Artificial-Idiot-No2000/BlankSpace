@@ -171,6 +171,13 @@ class SpatialPalette3D {
         place(eyeOrigin, eyeOrigin + forward * .74f + side * offset + Vec3f(0f, .014f, 0f))
     }
 
+    internal fun placeAtSide(eye: Vec3f, look: Vec3f, right: Boolean) {
+        if (!isVisible) return
+        endDrag()
+        yaw = 0f
+        place(eye, Layout.beside(eye, look, right))
+    }
+
     fun followHand(eye: Vec3f, hand: Vec3f) {
         if (dragging || !isVisible || (eye-hand).lengthSquared() < .04f) return
         val target = hand + (hand-eye).normalized()*.18f + Vec3f(0f,.125f,0f)
@@ -180,8 +187,8 @@ class SpatialPalette3D {
     }
 
     /** Drag the title bar. Button hit testing uses this same pose, including manual tilt. */
-    fun dragTitle(eye: Vec3f, ray: Vec3f): Boolean {
-        if (!isVisible) return false
+    fun dragTitle(eye: Vec3f, ray: Vec3f, limit: Float = 4f): Boolean {
+        if (!isVisible || limit < .25f) return false
         val offset = dragOffset
         if (offset != null) {
             place(eye,eye+ray*range+offset)
@@ -190,7 +197,7 @@ class SpatialPalette3D {
         val d = ray.dot(normal)
         if (d > -.05f) return false
         val t = ((centre-eye).dot(normal)+.009f)/d
-        if (t !in .25f..2.5f) return false
+        if (t !in .25f..2.5f || !Layout.withinReach(t, ray.lengthSquared(), limit)) return false
         val hit = eye+ray*t
         val p = hit-centre
         val x = Layout.WIDTH/2+p.dot(right)*1000
@@ -273,19 +280,19 @@ class SpatialPalette3D {
         return Layout.hit(Layout.WIDTH/2 + delta.dot(right)*1000f, Layout.HEIGHT/2 - delta.dot(up)*1000f)
     }
 
-    private fun ray(origin: Vec3f, direction: Vec3f): Int? {
+    private fun ray(origin: Vec3f, direction: Vec3f, limit: Float): Int? {
         val d = direction.dot(normal)
         if (abs(d) < 1e-5f) return null
         val t = ((centre - origin).dot(normal) + .009f) / d
-        if (t <= 0f || t*t*direction.lengthSquared() > 16f) return null
+        if (!Layout.withinReach(t, direction.lengthSquared(), limit)) return null
         return project(origin + direction * t)
     }
 
-    fun update(dt: Float, rayOrigin: Vec3f, rayDirection: Vec3f?): Vec3f? {
+    fun update(dt: Float, rayOrigin: Vec3f, rayDirection: Vec3f?, limit: Float = 4f): Vec3f? {
         if (!isVisible) return null
         if (pendingFaces) refreshFaces()
         // A lost pointer still needs one or more animation frames to lower the old key.
-        val i = rayDirection?.let { ray(rayOrigin, it) }
+        val i = rayDirection?.let { ray(rayOrigin, it, limit) }
         hoveredLabelZh = hoverLabel(i, active, swatches)
         for (n in lifts.indices) {
             val target = if (n == i) 1f else 0f
@@ -310,8 +317,8 @@ class SpatialPalette3D {
     internal fun pressKey(i: Int): Palette3DSelection? =
         if (isVisible && i in keys.indices) select(i) else null
 
-    fun trySelectAlongRay(rayOrigin: Vec3f, rayDirection: Vec3f): Palette3DSelection? =
-        if (isVisible) ray(rayOrigin, rayDirection)?.let { select(it) } else null
+    fun trySelectAlongRay(rayOrigin: Vec3f, rayDirection: Vec3f, limit: Float = 4f): Palette3DSelection? =
+        if (isVisible) ray(rayOrigin, rayDirection, limit)?.let { select(it) } else null
 
     fun trySelectNearPoint(worldPoint: Vec3f, maxDistance: Float = .055f): Palette3DSelection? {
         if (!isVisible || abs((worldPoint - centre).dot(normal)) > maxDistance) return null

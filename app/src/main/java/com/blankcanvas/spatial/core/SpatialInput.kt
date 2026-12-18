@@ -28,9 +28,18 @@ internal class UiHoverState {
         firstOutside = 0L
     }
 
-    @Synchronized fun update(id: String, inside: Boolean, now: Long, pointer: Long? = null) {
+    @Synchronized fun update(
+        id: String, inside: Boolean, now: Long, pointer: Long? = null, passiveMoveAt: Long? = null,
+    ) {
         if (inside) {
-            cancelDeparture()
+            // A resting finger can move over the same button between UP and a missing
+            // Exit. Keep the release, but require two fresh outside hits after this Move.
+            val sameRelease = id == DOCK && pointer != null && pointer == releasedDockPointer &&
+                pointer == dockHover && surfaces.size == 1 && DOCK in surfaces && presses.isEmpty()
+            if (sameRelease && passiveMoveAt != null && passiveMoveAt >= releasedAt) {
+                releasedAt = passiveMoveAt
+                firstOutside = 0L
+            } else cancelDeparture()
             // A second pointer on this surface makes ownership ambiguous until Exit.
             if (id == DOCK) dockHover = pointer.takeIf { id !in surfaces || it == dockHover }
             lastContact = now

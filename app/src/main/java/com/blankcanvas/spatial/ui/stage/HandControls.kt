@@ -59,7 +59,12 @@ internal fun HandAccessKeys(explain: Boolean = false, settings: Boolean = true) 
 }
 
 @Composable
-internal fun HandPaletteControls() {
+internal fun HandPaletteControls(done: () -> Unit) {
+    fun position(right: Boolean) {
+        Studio.notifyUiInteraction()
+        Studio.spatialPalette3D.placeAtSide(Studio.latestEyeOrigin, Studio.latestEyeForward, right)
+        done()
+    }
     fun shift(radians: Float = 0f, metres: Float = 0f) {
         Studio.notifyUiInteraction()
         Studio.spatialPalette3D.adjustBy(Studio.latestEyeOrigin, radians, metres)
@@ -72,6 +77,8 @@ internal fun HandPaletteControls() {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         if (placing) {
+            StudioKey("放左侧") { position(false) }
+            StudioKey("放右侧") { position(true) }
             StudioKey("左转") { shift(radians = -.105f) }
             StudioKey("右转") { shift(radians = .105f) }
             StudioKey("移近") { shift(metres = -.06f) }
@@ -83,18 +90,15 @@ internal fun HandPaletteControls() {
                     chipSize = 35.dp) {
                     Studio.notifyUiInteraction()
                     Studio.selectColor(swatch)
+                    done()
                 }
             }
             StudioKey(if (selected.isEraser) "画笔" else "橡皮", active=selected.isEraser) {
                 Studio.toggleEraser()
-                Studio.setSpatialPalette3DVisible(false)
+                done()
             }
         }
         StudioKey(if (placing) "选色" else "摆放") { placing = !placing }
-        StudioKey("收起", active=true) { Studio.setSpatialPalette3DVisible(false) }
-        if (placing) StudioKey("菜单") {
-            Studio.setSpatialPalette3DVisible(false)
-            Studio.openToolboxWindow()
-        }
+        StudioKey("返回", active=true, action = done)
     }
 }

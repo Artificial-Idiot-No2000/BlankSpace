@@ -1,6 +1,7 @@
 package com.blankcanvas.spatial
 
 import com.blankcanvas.spatial.core.palette.PaletteLayout as Tray
+import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.core.HistoryHold
 import com.blankcanvas.spatial.core.palette.PaletteAtlas
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
@@ -8,6 +9,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PaletteLayoutTest {
+    @Test fun sideTrayPlacementIsRelativeToTheCurrentViewAndClearsTheBrush() {
+        val eye = Vec3f(1.1f, 1.5f, -.6f)
+        for (look in listOf(Vec3f(0f,.6f,-.8f), Vec3f(1f,.1f,0f), Vec3f.UP)) {
+            val left = Tray.beside(eye,look,false) - eye
+            val right = Tray.beside(eye,look,true) - eye
+            val axis = if (look == Vec3f.UP) Vec3f(0f,0f,-1f) else Vec3f(look.x,0f,look.z).normalized()
+            val across = axis.cross(Vec3f.UP)
+            assertEquals(-.39f, left.dot(across), .0001f)
+            assertEquals(.39f, right.dot(across), .0001f)
+            for (at in listOf(left, right)) {
+                assertEquals(.61f, at.dot(axis), .0001f)
+                assertEquals(-.045f, at.y, .0001f)
+                assertTrue(kotlin.math.abs(at.dot(across)) > Tray.WIDTH / 2000f + .12f)
+            }
+        }
+    }
+
+    @Test fun thePaletteBehindTheBoardCannotCatchANearNib() {
+        for (reach in listOf(.113f, .213f)) {
+            assertFalse(Tray.withinReach(.70f, 1f, reach))
+            assertFalse(Tray.withinReach(.35f, 4f, reach))
+            assertTrue(Tray.withinReach(.09f, 1f, reach))
+            assertTrue(Tray.withinReach(reach, 1f, reach))
+        }
+        assertTrue(Tray.withinReach(.70f, 1f, 12f))
+        assertTrue(Tray.withinReach(4f, 1f, 12f))
+        assertFalse(Tray.withinReach(4.01f, 1f, 12f))
+        assertFalse(Tray.withinReach(-.01f, 1f, 12f))
+        assertFalse(Tray.withinReach(.4f, 0f, 12f))
+        assertFalse(Tray.withinReach(Float.NaN, 1f, 12f))
+    }
+
     @Test fun historyTapHasAVisibleGracePeriodBeforeRepeating() {
         val press = HistoryHold(1_200L)
         assertEquals(800L, press.remaining(1_200L))

@@ -35,11 +35,18 @@ class StudioTour(private val save: (TourState) -> Unit = {}) {
     val overlay get() = state.value.opening
     private var initialized = false
 
-    fun launch(seen: Boolean, completed: Boolean, progress: String?, mask: Int, motion: Boolean) {
+    fun launch(
+        seen: Boolean, completed: Boolean, progress: String?, mask: Int, motion: Boolean,
+        chooseRoom: Boolean = false,
+    ) {
         if (initialized) return
         initialized = true
         val prior = Lesson.entries.firstOrNull { it.name == progress }
-        mutable.value = TourState(!seen || motion || prior!=null, seen && prior == null, resume=prior,passed=mask and 1023,completed=completed)
+        // On a headset the welcome page is also the user's choice between the
+        // physical room and the atelier. Disabling the animation must not choose for them.
+        mutable.value = TourState(opening = chooseRoom || !seen || motion || prior != null,
+            quick = !chooseRoom && seen && prior == null,
+            resume = prior, passed = mask and 1023, completed = completed)
     }
 
     fun replay() {

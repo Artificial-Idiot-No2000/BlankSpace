@@ -308,6 +308,14 @@ object BlankCanvasCoordinator {
 
     internal fun handControlCapturesInput() = isUiPointerActive()
 
+    /** A physical UI hit still owns the hand. During the release guard only,
+     * a fresh unpressed pose may prepare for the next deliberate stroke. */
+    internal fun handReleaseGuard(): Long {
+        val now = java.lang.System.currentTimeMillis()
+        if (uiHover.blocks(isSpatialEmulator, now)) return -1L
+        return uiSuppressSprayUntilMs.takeIf { it > now } ?: 0L
+    }
+
     internal fun trackHandGuns(left: HandBarrel?, right: HandBarrel?, preferLeft: Boolean) {
         if (left == null && right == null) {
             endHandGuns()
@@ -401,6 +409,17 @@ object BlankCanvasCoordinator {
         otherTrigger.reset()
     }
 
+    // Both hands use the actual room/board hit. Air cursors also sit at exactly pen reach.
+    private fun PaintGunController.penSurface(
+        board: Contact?, hit: MeshRaycastHit?, air: Boolean, brush: InkEditor?,
+    ): Boolean {
+        if (!usingPen || !soundActive || !_isSpaceLocked.value || motion.blocked || paletteRequested ||
+            !tools.value.writable || handReleaseGuard() != 0L) return false
+        if (brush?.dragging == true && brush.boardInProgress != (board?.board ?: 0)) return false
+        if (board != null) return boards.find(board.board)?.reference == false
+        return !air && hit != null && brush?.accepts(hit.chunkId, hit.position, hit.normal) != false
+    }
+
     private fun drawOtherGun(dt: Float, panelOpen: Boolean) {
         val gun = otherGun ?: return
         if (panelOpen || !gun.tracked || motion.blocked || !_isSpaceLocked.value || viewer.open) {
@@ -420,7 +439,10 @@ object BlankCanvasCoordinator {
             ?: spirit?.second ?: board?.pos ?: if (air) o+d*gun.inkReach else hit?.position
         val visible = tip?.takeUnless { motion.contours.blocks(o,d,(it-o).length()) }
         val normal = target?.normal ?: board?.normal ?: if (air) d * -1f else hit?.normal
-        gun.updateVisuals(dt,visible,normal,_brushRadiusMeters.value)
+        gun.updateVisuals(dt, visible, normal, _brushRadiusMeters.value,
+            penSurface = visible != null && target == null && spirit == null &&
+                gun.penSurface(board, hit, air, otherEditor),
+            penHeld = otherTrigger.down && otherEditor?.dragging == true)
     }
 
     private val costs = FrameCosts()
@@ -641,7 +663,8 @@ object BlankCanvasCoordinator {
         val p = preferences() ?: return
         _introMotion.value = p.getBoolean("introMotion",true)
         tour.launch(p.getBoolean("seenOpening",false),p.getBoolean("learned",false),
-            p.getString("lesson",null),p.getInt("practised",0),_introMotion.value)
+            p.getString("lesson",null),p.getInt("practised",0),_introMotion.value,
+            chooseRoom = !simulatedHardware)
     }
 
     fun showOpening() {
@@ -922,7 +945,7 @@ object BlankCanvasCoordinator {
     private fun focusWhileDrawing() {
         val active=_controls.value.focus && _appMode.value==AppMode.CREATIVE && !tour.overlay &&
             tour.state.value.lesson==null && !isToolboxMounted && !isResultMounted && !viewer.open &&
-            !console.value && contextHit.value==null && !_isPalette3DVisible.value && !wheelOpen.value
+            !console.value && contextHit.value==null && !wheelOpen.value
         val now=android.os.SystemClock.uptimeMillis()
         if(active && (editor.dragging || strokeModifiedThisChain)) lastInkAt=now
         val next=active && now-lastInkAt in 0..620L && lastInkAt>0L
@@ -1300,6 +1323,7 @@ object BlankCanvasCoordinator {
     }
     @Volatile private var skipFusion=false
     internal val fusing=MutableStateFlow(false)
+    internal val inspectingObjects = MutableStateFlow(false)
     private val stereoStatus=MutableStateFlow<String?>(null)
     internal val stereoProgress=stereoStatus.asStateFlow()
     private class StereoRun {
@@ -1577,6 +1601,7 @@ object BlankCanvasCoordinator {
         if (_focus.value.active) renderer.setCanvasOpacityMode(_canvasOpacityMode.value)
         _focus.value=FocusState()
         fusing.value=false
+        inspectingObjects.value = false
         detailPreview?.let { renderer.removeChunk(it.chunk.id) }
         detailPreview=null
     }
@@ -2130,6 +2155,7 @@ object BlankCanvasCoordinator {
         val clickedAt=java.lang.System.currentTimeMillis()
         val stereoJob=beginStereoRun()
         skipFusion=false
+        inspectingObjects.value = false
         preferLocal=false
         pcStatus.value = if (usePc) "准备深度与位姿 · 不传彩色照片" else null
         var pcApplied = false
@@ -2228,6 +2254,7 @@ object BlankCanvasCoordinator {
                             !skipFusion && !outcome.failed && !outcome.overBudget) {
                             val job = kotlinx.coroutines.currentCoroutineContext()[Job]
                             val review = WalkReview()
+                            if (activeMeshSource === source) inspectingObjects.value = true
                             proposal = try {
                                 WalkObjects.prepare(native, outcome.room, frozen.veto, fusionFrames, frozen.excluded, review) {
                                     skipFusion || job?.isActive == false
@@ -2241,7 +2268,10 @@ object BlankCanvasCoordinator {
                             objectReport = review.snapshot()
                             Log.i("StudioHealth", "walkObjectProposals=${proposal?.count ?: 0} ${objectReport?.counts}")
                         }
-                        fusing.value=false
+                        if (activeMeshSource === source) {
+                            fusing.value=false
+                            inspectingObjects.value = false
+                        }
                         Triple(frozen to source.preparePins(outcome.room), outcome, outcome.room.map { mesh ->
                             preview[mesh.id]?.takeIf { it.sourceObservation.get() === mesh }
                                 ?: com.blankcanvas.spatial.core.paint.PaintableChunk(mesh).also {
@@ -2350,6 +2380,7 @@ object BlankCanvasCoordinator {
                 if (source === activeMeshSource) {
                     pcStatus.value = null
                     fusing.value=false
+                    inspectingObjects.value = false
                     _assembly.value=0
                 }
             }
@@ -2863,8 +2894,10 @@ object BlankCanvasCoordinator {
     )
 
     /** Tracks whether the controller/hand/mouse pointer is currently hovering over any Compose UI surface. */
-    fun setUiSurfaceHovered(surfaceId: String, hovered: Boolean, pointer: Long? = null) {
-        uiHover.update(surfaceId, hovered, java.lang.System.currentTimeMillis(), pointer)
+    fun setUiSurfaceHovered(
+        surfaceId: String, hovered: Boolean, pointer: Long? = null, passiveMoveAt: Long? = null,
+    ) {
+        uiHover.update(surfaceId, hovered, java.lang.System.currentTimeMillis(), pointer, passiveMoveAt)
     }
 
     internal fun pressUiSurface(surfaceId: String, pointer: Long? = null, initial: Boolean = false) {
@@ -3813,8 +3846,9 @@ object BlankCanvasCoordinator {
         if (tour.overlay || _appMode.value == AppMode.BATTLE && !battleState.value.playing) return
         if (handLeft != null && paletteRequested) return
         if (_isPalette3DVisible.value) {
-            if (spatialPalette3D.dragTitle(origin, direction)) return
-            val paletteSel = spatialPalette3D.trySelectAlongRay(origin, direction)
+            val reach = firingGun.castLimit
+            if (spatialPalette3D.dragTitle(origin, direction, reach)) return
+            val paletteSel = spatialPalette3D.trySelectAlongRay(origin, direction, reach)
             if (paletteSel != null) {
                 applyPalette3DSelection(paletteSel)
                 return
@@ -4784,7 +4818,7 @@ object BlankCanvasCoordinator {
         val paletteHoverPos = if (!scanningActive && _isPalette3DVisible.value) {
             val prevHover = spatialPalette3D.hoveredLabelZh
             val pointer = SpatialPalette3D.hoverDirection(dir, paintGun.tracked, cursor, panelOpen)
-            val pos = spatialPalette3D.update(dt, muzzle, pointer)
+            val pos = spatialPalette3D.update(dt, muzzle, pointer, paintGun.castLimit)
             val nextHover = spatialPalette3D.hoveredLabelZh
             if (nextHover != null && nextHover != prevHover) {
                 _statusBanner.value = "$nextHover"
@@ -4867,6 +4901,9 @@ object BlankCanvasCoordinator {
             hitNormal = aimNormal,
             brushRadiusMeters = _brushRadiusMeters.value,
             panelOpen = panelOpen,
+            penSurface = aimPoint != null && paletteHoverPos == null && spiritHit == null &&
+                aimTarget == null && paintGun.penSurface(boardTip, surfaceHit, air, editor),
+            penHeld = mainTrigger.down && editor.dragging,
         )
 
         drawOtherGun(dt, panelOpen)

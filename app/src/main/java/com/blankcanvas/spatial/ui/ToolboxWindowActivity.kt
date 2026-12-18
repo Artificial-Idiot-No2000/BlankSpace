@@ -22,6 +22,8 @@ import com.blankcanvas.spatial.core.HandSession
 import com.blankcanvas.spatial.core.battle.*
 import com.blankcanvas.spatial.core.mesh.*
 import com.blankcanvas.spatial.core.paint.*
+import com.blankcanvas.spatial.ui.stage.needsQuickScan
+import com.blankcanvas.spatial.ui.stage.roomToolPrompt
 import com.blankcanvas.spatial.ui.theme.*
 import com.pico.spatial.ui.design.Switch
 import com.pico.spatial.ui.foundation.geometry.DpOffset3D
@@ -622,6 +624,8 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
     val source by Studio.meshSourceMode.collectAsState()
     val scanning by Studio.isScanning.collectAsState()
     val assembly by Studio.assembly.collectAsState()
+    val depth by Studio.depthHint.collectAsState()
+    val hasRoom = stats.chunkCount > 0
     val failedStart by Studio.roomAccess.failedStart.collectAsState()
     val access by Studio.roomAccess.state.collectAsState()
     val permitted = access == com.blankcanvas.spatial.core.RoomAccess.State.GRANTED
@@ -754,14 +758,11 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
                     }
                 }
             } else if (Studio.tracksRealRoom) {
-                val capture by Studio.depthHint.collectAsState()
                 Label(when {
                     failedStart != null -> if (permitted) "请重试，或选择免扫描的海滨画室" else "请先允许空间数据，再重试扫描"
-                    !Studio.canUseDepth -> "环顾四周，等想画的表面出现后再锁定"
-                    !capture.enabled -> "开启行走精扫，把桌沿或椅背放在视野中央"
-                    capture.needsRetake -> "取景已满 · 重新取景后，对准同一处向旁侧移"
-                    capture.ready -> "已有 ${capture.count} 个视角，可选重建方式"
-                    else -> "看向同一处，往旁边挪半步再停稳"
+                    assembly > 0 -> "正在准备画布，请稍候"
+                    !Studio.canUseDepth && !depth.needsQuickScan -> "环顾四周，等想画的表面出现后再锁定"
+                    else -> depth.roomToolPrompt(hasRoom)
                 },14,color=Mist)
             }
         }
@@ -798,13 +799,20 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
                 Studio.fullRescanSpace()
             }
         } else {
-            val depth by Studio.depthHint.collectAsState()
+            val quickScanSerial = depth.takeIf { failedStart == null && it.needsQuickScan }?.serial
             StudioKey(when {
+                quickScanSerial != null -> "切换快速扫描"
                 failedStart == null -> "继续扫描"
                 permitted -> "重试扫描"
                 else -> permissionKey
             },Modifier.weight(1f),true,enabled=assembly==0) {
-                if (failedStart != null && !permitted) com.blankcanvas.spatial.platform.LaunchActivity.enableRoom()
+                if (quickScanSerial != null) {
+                    val current = Studio.depthHint.value
+                    if (current.serial == quickScanSerial && current.needsQuickScan) {
+                        Studio.toggleDepth()
+                        Studio.closeToolboxWindow()
+                    }
+                } else if (failedStart != null && !permitted) com.blankcanvas.spatial.platform.LaunchActivity.enableRoom()
                 else {
                     if (failedStart != null) Studio.retryRoomScan()
                     Studio.closeToolboxWindow()
@@ -817,7 +825,7 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
                 }
             } else if (Studio.canUseDepth && depth.enabled &&
                 depth.mode == com.blankcanvas.spatial.core.scan.DetailMode.WALK) {
-                StudioKey("电脑重建…",Modifier.weight(1f),enabled=assembly==0 && stats.chunkCount>0 && depth.ready) {
+                StudioKey("电脑重建…",Modifier.weight(1f),enabled=assembly==0 && hasRoom && depth.ready) {
                     val captureSerial = Studio.depthHint.value.serial
                     confirm("准备电脑重建", "仅将这次的深度和位姿交给你的电脑。接好 USB，电脑已选择「等待一次」可自动接收，否则请按头显编号启动。") {
                         if (Studio.depthHint.value.serial == captureSerial && Studio.depthHint.value.ready &&
@@ -836,9 +844,16 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
                 }
             } else if (failedStart != com.blankcanvas.spatial.core.RoomAccess.Start.NEW) {
                 StudioKey(if(depth.enabled) "本机重建" else "锁定房间",Modifier.weight(1f),
-                    enabled=stats.chunkCount>0 && assembly==0 && (!depth.enabled || depth.ready)) {
-                    Studio.lockCurrentSpace()
-                    Studio.setToolboxPageIndex(0)
+                    enabled=hasRoom && assembly==0 && (!depth.enabled || depth.ready)) {
+                    // A mounted toolbox blocks the physical trigger. If the last
+                    // surface vanished before the click, keep recovery in view.
+                    if (Studio.assembly.value == 0 && !Studio.isSpaceLocked.value) {
+                        Studio.lockCurrentSpace()
+                        if (Studio.assembly.value > 0 || Studio.isSpaceLocked.value) {
+                            Studio.closeToolboxWindow()
+                            Studio.setToolboxPageIndex(0)
+                        }
+                    }
                 }
             }
         }

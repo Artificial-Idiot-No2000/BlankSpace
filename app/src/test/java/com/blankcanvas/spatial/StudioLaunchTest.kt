@@ -140,6 +140,22 @@ class StudioLaunchTest {
         assertEquals(1,repeat.state.value.passed)
     }
 
+    @Test fun returningHeadsetUsersChooseTheirRoomEvenWithoutTheAnimation() {
+        for (motion in listOf(false, true)) for (resume in listOf(null, "COLOR")) {
+            val t = StudioTour()
+            t.launch(true, true, resume, 1023, motion, chooseRoom = true)
+            assertTrue(t.overlay)
+            assertFalse(t.state.value.quick)
+            assertEquals(resume, t.state.value.resume?.name)
+            t.enter(false, false)
+            assertFalse(t.overlay)
+            assertEquals(resume, t.state.value.resume?.name)
+        }
+        val desktop = StudioTour()
+        desktop.launch(true, false, null, 0, true)
+        assertTrue(desktop.state.value.quick)
+    }
+
     @Test fun skippingDoesNotClaimAPracticeResult() {
         val t=StudioTour()
         t.launch(true,false,null,0,false)
