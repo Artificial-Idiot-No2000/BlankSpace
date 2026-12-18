@@ -1,0 +1,36 @@
+app:
+  id: "7720761528743575587"
+  name: 零色空间
+  slogan: 【PICO Space Program 参赛作品】把房间变成一张立体画布。徒手涂色，画出会动的星河，或走进海滨画室。
+  description: '【PICO Space Program 参赛作品】让身边的世界变成画布。扫描自己的房间，给椅子、桌沿和墙面重新上色，或直接走进海滨画室，不需要绘画基础就能开始。用手势指向、指尖贴面或手柄作画，可以为一件物品填色，也能在空中画出花瓣与星河。打开空间色盘，边看作品边换颜色。在沙盘里缩放和旋转画室，保存后还可以继续编辑、立体回放或导出作品。
+
+
+    在支持系统深度的头显上可以行走精扫或局部补扫，直接在头显重建。另可用电脑工具经 USB 完成一次本地重建。电脑工具和使用说明随项目提供，传输前需要单独确认。进入海滨画室无需扫描真实房间。'
+  tags:
+    - vibelab_server_vibe_app_tag_casual_puzzle
+  category: game
+  icon: uri:tos-cn-i-1f2op84boi/1d0a6d52-2d58-4a27-963b-c763d0e365b6.jpg
+  landscape: uri:tos-cn-i-1f2op84boi/679a5240-ee47-4549-9ffa-e462010fea53.jpg
+  detail_images:
+    - uri:tos-cn-i-1f2op84boi/a5e0b637-a8f4-49ed-9b66-defafa7a13ec.jpg
+    - uri:tos-cn-i-1f2op84boi/8ef6c17c-ef47-44c8-9e57-6239c09486a3.jpg
+    - uri:tos-cn-i-1f2op84boi/0839687c-f477-48d7-a116-4fd73ad32aa8.jpg
+    - uri:tos-cn-i-1f2op84boi/b77881de-d9c1-436d-b6f2-e529c6ad7044.jpg
+    - uri:tos-cn-i-1f2op84boi/954b15cd-5837-4c8c-a937-901e18df9724.jpg
+  videos: []
+version:
+  name: V1.0.2
+  notes: 行走精扫新增准星提示和方向盘，保留关键角度，可先预览桌上物件再加入画布。魔法笔效默认连续绘画，笔尖增加接触反馈。打开色盘后仍可画线、撤销和重做。新增帆船示例、作品版本导出与 USB 电脑重建。
+  contact_email: ''
+  review_notes: ''
+build:
+  repo_url: https://github.com/Artificial-Idiot-No2000/BlankSpace
+  repo_visibility: public
+  tech_stack: android_spatial
+  ai_tool: OpenAI Codex
+  ai_model: GPT-6.3-Astra
+  features:
+    - hand_tracking
+    - mixed_reality
+    - controller_support
+  teammates: []
