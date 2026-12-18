@@ -11,6 +11,9 @@ internal enum class WalkStep { NONE, LEAN, LEFT, RIGHT, SETTLE, SECTOR }
 internal data class WalkGuide(
     val at: Long, val heading: Int, val seen: Int,
     val step: WalkStep = WalkStep.NONE, val point: Vec3f? = null,
+    // Accepted headings only, split by pitch. Never persist location or infer
+    // that a wall, a piece of furniture or a floor has been reconstructed.
+    val levelSeen: Int = 0, val downSeen: Int = 0,
 ) {
     override fun toString() = "WalkGuide(step=$step)"
 
@@ -62,14 +65,14 @@ internal class WalkCoach {
     fun update(frames: List<DepthFrame>, p: DepthPose?, signal: WalkSignal, translated: Int): WalkGuide {
         // The 181st accepted view may replace an earlier one. Iterate the actual
         // retained list, including a same-count stereo refresh, never a running OR.
-        var seen = 0
-        for (view in frames) if (!view.referenceOnly) {
-            val sector = heading(view.pose)
-            if (sector >= 0) seen = seen or (1 shl sector)
-        }
+        var bits = 0
+        for (frame in frames) bits = bits or evidence(frame)
+        val seen = bits and 255
+        val level = (bits ushr 8) and 255
+        val down = (bits ushr 16) and 255
         val h = heading(p)
         val at = p?.ms ?: -1L
-        val base = WalkGuide(at, h, seen)
+        val base = WalkGuide(at, h, seen, levelSeen = level, downSeen = down)
         val gap = at - previous
         previous = at
         if (gap !in 0..420) clear()
@@ -199,6 +202,20 @@ internal class WalkCoach {
     }
 
     companion object {
+        // Eight bits each for any usable heading, level views and downward views.
+        fun evidence(f:DepthFrame):Int {
+            if(f.referenceOnly) return 0
+            val h=WalkCoach.heading(f.pose)
+            if(h !in 0..7) return 0
+            val bit=1 shl h
+            val y=f.pose.forward.y
+            return when {
+                y in -.20f..0.26f -> bit or (bit shl 8)
+                y<=-.32f -> bit or (bit shl 16)
+                else -> bit
+            }
+        }
+
         fun heading(p: DepthPose?): Int {
             if (p == null || !p.valid() || p.up.y < .48f || abs(p.right.y) > .35f) return -1
             val f = p.forward

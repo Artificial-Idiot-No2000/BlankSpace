@@ -44,6 +44,7 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
     // The 96-entry sensor history also contains rejected reads. A retained WALK
     // observation can outlive it. Keep one compact hash alongside each view.
     private val keptHashes=if(mode==DetailMode.WALK) IntArray(capacity) else null
+    private val walkDirections=if(mode==DetailMode.WALK) IntArray(capacity) else null
     var translated=0
         private set
     var missedTarget=0
@@ -193,7 +194,23 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         fun separation(a:DepthPose,b:DepthPose):Float =
             a.eye.distanceSquaredTo(b.eye)+.8f*(1f-a.forward.dot(b.forward)).coerceAtLeast(0f)+
                 .16f*(1f-a.up.dot(b.up)).coerceAtLeast(0f)
-        fun removable(index:Int):Boolean = views[index].rgb?.released!=false && views[index].layer==null &&
+        // Include the candidate so the last witness can be replaced in kind.
+        // Recompute from live poses after refreshes and earlier evictions.
+        val directions=checkNotNull(walkDirections)
+        var seen=WalkCoach.evidence(frame)
+        var shared=0
+        var nearest=Float.MAX_VALUE
+        for(i in views.indices) {
+            val f=views[i]
+            nearest=min(nearest,separation(f.pose,frame.pose))
+            val bits=WalkCoach.evidence(f)
+            directions[i]=bits
+            shared=shared or (seen and bits)
+            seen=seen or bits
+        }
+        val uniqueDirections=seen and shared.inv()
+        fun removable(index:Int):Boolean = (directions[index] and uniqueDirections)==0 &&
+            views[index].rgb?.released!=false && views[index].layer==null &&
             !(translated==2 && partners[index])
         // Be conservative only for an isolated two-view near detail.
         // Both already have a real partner. If no third pose can be in
@@ -210,8 +227,6 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
                 nearby(views[k].pose)) return false
             return nearForStereo(views[i]) && nearForStereo(views[j])
         }
-        var nearest=Float.MAX_VALUE
-        for(f in views) nearest=min(nearest,separation(f.pose,frame.pose))
         var lowest=nearest*.95f
         var drop=-1
         for(i in 1 until views.size) for(j in 0 until i) {

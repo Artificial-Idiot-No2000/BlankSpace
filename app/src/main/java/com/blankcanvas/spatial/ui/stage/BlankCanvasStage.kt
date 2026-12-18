@@ -215,6 +215,8 @@ fun BlankCanvasStage() {
     val toolOptions by BlankCanvasCoordinator.tools.collectAsState()
     val recovery by BlankCanvasCoordinator.recovery.collectAsState()
     val welcomeToastText by BlankCanvasCoordinator.welcomeToastText.collectAsState()
+    val offerReview by BlankCanvasCoordinator.offerReview.collectAsState()
+    val objectCount by BlankCanvasCoordinator.pendingObjects.collectAsState()
     val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
     val canUndo by BlankCanvasCoordinator.canUndo.collectAsState()
     val isPalette3DVisible by BlankCanvasCoordinator.isPalette3DVisible.collectAsState()
@@ -1160,7 +1162,13 @@ fun BlankCanvasStage() {
                     }
                 }
             }
-            AttachmentPanel(id = WHEEL, style = roundedPanel(if (tour.opening) 40 else 28)) {
+            // Leave the area around the reticle clear. Only the small caption
+            // below it has a backing. Other panels keep their usual material.
+            val aimingWalk = !tour.opening && !systemPanel && !inlineTools && !inlineResult &&
+                !console && !wheel && focus.stage != FocusStage.AIM && focus.stage != FocusStage.CAPTURE &&
+                isScanning && !isSpaceLocked && assembly == 0 && !openTools && !openResult
+            AttachmentPanel(id = WHEEL, style = roundedPanel(
+                if (tour.opening) 40 else if (aimingWalk) 12 else 28, clear = aimingWalk)) {
                 when {
                     systemPanel -> Unit
                     tour.opening -> FirstLight(tour)
@@ -1173,8 +1181,7 @@ fun BlankCanvasStage() {
                     inlineTools -> com.blankcanvas.spatial.ui.ToolboxWindowContent(Modifier.size(656.dp,532.dp),inStage=true)
                     console -> TipConsole()
                     wheel -> ShortcutWheel()
-                    isScanning && !isSpaceLocked && assembly == 0 && !openTools && !openResult ->
-                        WalkAim()
+                    aimingWalk -> WalkAim()
                 }
             }
             // 1. Pinned Top Slot: Battle HUD during active match, OR Scan Guide Banner while scanning
@@ -1225,6 +1232,20 @@ fun BlankCanvasStage() {
                     // A mounted toolbox occupies the top of the view. The lesson moves to the dock.
                 } else if (tour.lesson != null && isSpaceLocked && appMode==AppMode.CREATIVE) {
                     TourControls(tour, true, handTool = handTool, erasing = selectedColor.isEraser)
+                } else if (offerReview && objectCount > 0 && isSpaceLocked &&
+                    appMode == AppMode.CREATIVE && !openTools && !openResult && !systemPanel &&
+                    !canUndo && welcomeToastText == null && BlankCanvasCoordinator.supportsFocus) {
+                    Row(Modifier.registerSpatialUiSurface("walk_review")
+                        .background(StudioGlass, RoundedCornerShape(22.dp)).padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Label("桌上物件 · ${objectCount} 处候选", 16, color = Pearl)
+                        StudioKey("看青色预览", active = true) {
+                            BlankCanvasCoordinator.notifyUiInteraction(350)
+                            BlankCanvasCoordinator.previewWalkObjects()
+                        }
+                        StudioKey("稍后") { BlankCanvasCoordinator.deferReview() }
+                    }
                 } else if (welcomeToastText != null) {
                     // Gentle 4.5s post-lock welcome pill confirming pure white world is ready for painting
                     Row(
@@ -1560,8 +1581,8 @@ fun BlankCanvasStage() {
 
 // Compose clipping affects pixels only. The compositor must also clip the panel's
 // depth silhouette, otherwise see-through rooms acquire fully clear square corners.
-private fun roundedPanel(radius: Int) = AttachmentPanelStyle(
-    backgroundMaterial = if (BlankCanvasCoordinator.simulatedHardware)
+private fun roundedPanel(radius: Int, clear: Boolean = false) = AttachmentPanelStyle(
+    backgroundMaterial = if (clear || BlankCanvasCoordinator.simulatedHardware)
         com.pico.spatial.ui.platform.Material.None else com.pico.spatial.ui.platform.Material.Thin,
     cornerRadius = radius.dp,
     highlight = MaterialHighlight.Hidden,
@@ -1893,6 +1914,10 @@ private fun GuidedScanCompassBanner(
                     else -> "系统扫描  ·  缓慢环顾房间"
                 }
                 val prompt = when {
+                    (cue == WalkCue.ROLLING || cue == WalkCue.READY) && depth.walkSeen != 0 &&
+                        depth.walkHeading in 0..7 ->
+                        if (cue == WalkCue.ROLLING) "已满后择优换入新视角 · 亮格仅代表取景方向"
+                        else "亮格是看过的方向 · 暗格可补扫，亮满也可能缺面"
                     cue != null -> cue.prompt(depth.walkSeen)
                     depth.enabled -> depth.capturePrompt(hasRoom)
                     fallback -> "看向光线充足的墙面，或免扫描进入海滨画室"
@@ -1963,7 +1988,61 @@ private fun WalkAim() {
     val depth by BlankCanvasCoordinator.depthHint.collectAsState()
     if (!depth.enabled || depth.mode != DetailMode.WALK || depth.unavailable) return
     val live by BlankCanvasCoordinator.walkStep.collectAsState()
-    val step = live.takeIf { it == depth.walkGuide?.step }
+    val room by BlankCanvasCoordinator.scanGuideState.collectAsState()
+    val sample = depth.walkGuide?.at ?: -1L
+    var fresh by remember(depth.serial) { mutableStateOf(false) }
+    LaunchedEffect(depth.serial, sample) {
+        val age = android.os.SystemClock.elapsedRealtime() - sample
+        fresh = sample >= 0L && age in 0L..620L
+        if (fresh) {
+            delay(621L - age)
+            fresh = false
+        }
+    }
+    val hint = depth.viewfinderHint(room.chunkCount > 0, live, fresh) ?: return
+    val step = live.takeIf { fresh && it == depth.walkGuide?.step }
+    val tint = if (hint.mayFinish) CloudCrystalTokens.AccentEmerald else Ice
+    // The target is exactly at the physical centre, including when digit
+    // counts grow or when a two-line instruction changes.
+    Box(Modifier.size(226.dp, 156.dp), contentAlignment = Alignment.Center) {
+        WalkReticle(depth,step)
+        Row(Modifier.align(Alignment.BottomCenter)
+            .background(StudioGlass, RoundedCornerShape(15.dp))
+            .border(1.dp,tint.copy(.5f), RoundedCornerShape(15.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            if (hint.directions != 0) WalkDirections(hint.directions)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(hint.action, color = Pearl, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(hint.detail, color = tint, fontSize = 12.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WalkDirections(directions: Int) {
+    Canvas(Modifier.size(39.dp)) {
+        val s = size.minDimension / 40f
+        for (i in 0..7) {
+            val captured = (directions and (1 shl i)) != 0
+            drawArc(
+                color = if (captured) Ice else Color(0xff52647b),
+                startAngle = -108f + i*45f, sweepAngle = 36f, useCenter = false,
+                topLeft = Offset(4f*s,4f*s), size = Size(32f*s,32f*s),
+                style = Stroke(width = 5f*s)
+            )
+        }
+        val ahead = center - Offset(0f,8f*s)
+        drawLine(Pearl,center + Offset(0f,6f*s),ahead,2.4f*s,StrokeCap.Round)
+        for (side in listOf(-1f,1f))
+            drawLine(Pearl,ahead,ahead+Offset(4f*side*s,5f*s),2.4f*s,StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun WalkReticle(depth: com.blankcanvas.spatial.core.scan.DepthHint, step: WalkStep?) {
     val side = when (step) {
         WalkStep.LEFT -> -1f
         WalkStep.RIGHT -> 1f

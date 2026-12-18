@@ -245,11 +245,11 @@ class WalkCoachTest {
         assertTrue(hook.point!!.distanceSquaredTo(refreshed.point!!) > .8f)
     }
 
-    @Test fun rollingWindowEvictsAnOldHeadingAndNeverDemandsMoreViews() {
+    @Test fun rollingWindowPreservesTheOnlyHeadingAndStillRecountsTheLiveWindow() {
         val scan = DepthBursts(mode = DetailMode.WALK)
         val coach = WalkCoach()
         // The first, closest pair straddles the sector boundary. The only
-        // sample looking into sector 1 should be replaced by frame 181.
+        // sample looking into sector 1 must survive the arrival of frame 181.
         for (i in 0 until DepthBursts.WALK_LIMIT) {
             val p = when (i) {
                 0 -> pose(1000, yaw = 26)
@@ -267,8 +267,13 @@ class WalkCoachTest {
         assertTrue(scan.push(frame(replacement), replacement, 20))
         assertEquals(180, scan.count)
         val fresh = coach.dwell(scan.snapshot(), replacement, scan.translated, 15)
-        assertEquals(17, fresh.seen)
+        assertEquals(19, fresh.seen)
         assertEquals(WalkStep.NONE, fresh.step)
         assertNull(fresh.point)
+        // A different same-sized snapshot can lose a heading. Don't cache a running OR.
+        val revised = scan.snapshot().map {
+            if (it.pose.ms == 1000L) frame(pose(1000, -.3f)) else it
+        }
+        assertEquals(17, coach.dwell(revised, replacement.copy(ms = 34000), scan.translated).seen)
     }
 }

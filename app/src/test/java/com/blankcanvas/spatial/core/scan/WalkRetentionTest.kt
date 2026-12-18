@@ -180,4 +180,79 @@ class WalkRetentionTest {
             assertFalse(pair.released)
         } finally { pair.erase() }
     }
+
+    // Make the first two poses the closest pair. Both are genuine, independently
+    // accepted observations just beyond the 54 mm proximity filter.
+    private fun replace(first: DepthPose, second: DepthPose, rest: DepthPose = second,
+                        incoming: DepthPose = pose(181, 32f, yaw = 180)): List<DepthFrame> {
+        val scan = DepthBursts(mode = DetailMode.WALK)
+        assertTrue(scan.add(view(0, first)))
+        assertTrue(scan.add(view(1, second)))
+        for (i in 2 until 180) {
+            val p = pose(i, 3f + i * .13f)
+            assertTrue(scan.add(view(i, rest.copy(ms = p.ms, eye = p.eye))))
+        }
+        val next = view(181, incoming)
+        assertTrue("new coverage must still be accepted", scan.add(next))
+        assertEquals(180, scan.count)
+        return scan.snapshot().also { assertSame(next, it.last()) }
+    }
+
+    @Test fun theLastLevelViewSurvivesBothPitchBoundaries() {
+        for ((inside, outside) in listOf(15 to 16, -11 to -12)) {
+            val level = pose(0, pitch = inside)
+            val other = pose(1, .056f, pitch = outside)
+            val kept = replace(level, other)
+            assertSame(level, kept.first().pose)
+            assertFalse(kept.any { it.pose === other })
+        }
+    }
+
+    @Test fun theLastDownwardViewSurvivesACloserShallowViewInItsOwnSector() {
+        val down = pose(0, yaw = 315, pitch = -19)
+        val kept = replace(down, pose(1, .056f, yaw = 315, pitch = -18))
+        assertSame(down, kept.first().pose)
+    }
+
+    @Test fun theOnlyHeadingStillCountsOutsideTheTwoPitchBands() {
+        val first = pose(0, yaw = 22, pitch = 25)
+        val other = pose(1, .056f, yaw = 23, pitch = 25)
+        assertNotEquals(WalkCoach.heading(first), WalkCoach.heading(other))
+        assertSame(first, replace(first, other).first().pose)
+    }
+
+    @Test fun twoUniqueNeighboursForceTheSearchToFindADifferentRedundantPair() {
+        val a = pose(0, yaw = 22)
+        val b = pose(1, .056f, yaw = 23)
+        val kept = replace(a, b, pose(2, yaw = 22, pitch = 16))
+        assertSame(a, kept[0].pose)
+        assertSame(b, kept[1].pose)
+    }
+
+    @Test fun anEquivalentIncomingViewCanReplaceTheOriginalWithoutFreezingTheFirstSlot() {
+        val original = pose(0, pitch = 15)
+        val kept = replace(original, pose(1, .056f, pitch = 16), incoming = pose(181, 32f))
+        assertFalse(kept.any { it.pose === original })
+        assertEquals(1, kept.count { it.pose.forward.y in -.20f.. .26f })
+    }
+
+    @Test fun allEightLevelAndDownwardDirectionsSurviveRepeatedExchanges() {
+        val scan = DepthBursts(mode = DetailMode.WALK)
+        val pitch = intArrayOf(15, 16, -19, -18)
+        for (i in 0 until 32) {
+            val p = pose(i, (i % 2) * .056f, (i / 4) * 45, pitch[i % 4])
+            assertTrue(scan.add(view(i, p)))
+        }
+        // Only the 16 even slots witness a required pitch. Their very close
+        // odd neighbours do not, and must remain available for replacement.
+        val first = scan.snapshot()
+        for (i in 32 until 220) {
+            // After filling the window, offer a larger baseline than the existing spacing.
+            val x = if (i < 180) 3f + i * .13f else 26.4f + (i - 179) * .24f
+            assertTrue("frame $i", scan.add(view(i, pose(i, x, pitch = 25))))
+        }
+        val kept = scan.snapshot()
+        assertEquals(180, kept.size)
+        for ((i, f) in first.withIndex()) assertEquals("slot $i", i % 2 == 0, kept.any { it === f })
+    }
 }

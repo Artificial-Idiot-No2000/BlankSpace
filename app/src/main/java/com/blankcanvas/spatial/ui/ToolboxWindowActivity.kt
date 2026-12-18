@@ -742,7 +742,7 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
                     if (Studio.tracksRealRoom) {
                         val proposals by Studio.pendingObjects.collectAsState()
                         if (proposals > 0 && Studio.supportsFocus)
-                            StudioKey("预览 ${proposals} 处", Modifier.weight(1f), true, enabled = canChange) { Studio.previewWalkObjects() }
+                            StudioKey("青色预览 ${proposals} 处", Modifier.weight(1f), true, enabled = canChange) { Studio.previewWalkObjects() }
                         StudioKey("补窗面", Modifier.weight(1f)) { Studio.boards.beginPane() }
                         if (Studio.supportsFocus && details != null)
                             StudioKey("扫描结果", Modifier.weight(1f)) { report = true }

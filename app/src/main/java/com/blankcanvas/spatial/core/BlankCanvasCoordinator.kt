@@ -1291,10 +1291,17 @@ object BlankCanvasCoordinator {
     private var walkPreviewRecord: Job? = null
     private val _pendingObjects = MutableStateFlow(0)
     internal val pendingObjects = _pendingObjects.asStateFlow()
+    private val _offerReview = MutableStateFlow(false)
+    internal val offerReview = _offerReview.asStateFlow()
+    internal fun deferReview() {
+        notifyUiInteraction(350)
+        _offerReview.value = false
+    }
     private var pendingBatch: WalkObjects.Batch? = null
         set(value) {
             field = value
             _pendingObjects.value = value?.count ?: 0
+            _offerReview.value = _pendingObjects.value > 0
         }
 
     /** A walk only proposes independent surfaces. Reuse the same confirm/cancel
@@ -1309,6 +1316,7 @@ object BlankCanvasCoordinator {
             showWelcomeToast("预览未完成 · 已保留原画，可重试")
             return
         }
+        _offerReview.value = false
         detailPreview = proposal.patch
         walkPreviewRecord = bgScope.launch(Dispatchers.IO) {
             ScanReport.record(appContext, proposal.patch.summary)
@@ -2371,7 +2379,7 @@ object BlankCanvasCoordinator {
                 if ((source as? RealMeshSource)?.layoutChangeSeen == true)
                     showWelcomeToast("摆放可能变化 · 已保留原画，可在空间页更新摆放", 5200)
                 else showWelcomeToast(when {
-                    _pendingObjects.value > 0 -> "发现 ${_pendingObjects.value} 处桌面候选 · 到「空间」预览后加入"
+                    _pendingObjects.value > 0 -> "发现 ${_pendingObjects.value} 处桌面物件 · 可先看青色预览"
                     requestedDepth && lastDepthResult.isNotBlank() -> lastDepthResult
                     simulatedHardware -> "房间已就绪 · 扣动扳机开始绘画"
                     handSession.ready -> "比八持枪 · 压下拇指开火，抬起停火"
