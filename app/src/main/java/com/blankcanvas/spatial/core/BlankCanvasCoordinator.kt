@@ -1076,7 +1076,7 @@ object BlankCanvasCoordinator {
     internal val pointedPart = MutableStateFlow<String?>(null)
     internal fun changeFillScope(whole: Boolean) {
         wholeObjectFill.value = whole
-        _statusBanner.value = if (whole) "整件 · 只合并能确认归属的部件" else "部件 · 只填相连的区域"
+        _statusBanner.value = if (whole) "整件 · 合并匹配部件" else "部件 · 只填相连区域"
     }
 
     private val _meshSourceMode = MutableStateFlow(MeshSourceMode.AUTO)
@@ -2784,11 +2784,11 @@ object BlankCanvasCoordinator {
     }
 
     private fun paletteInstructions() = when {
-        simulatedHardware -> "点按选色 · 色盘外继续画"
+        simulatedHardware -> "点按选色，盘外作画"
         _gunHoldSource.value == GunHoldSource.CONTROLLER_LEFT || _gunHoldSource.value == GunHoldSource.CONTROLLER_RIGHT ->
-            "扳机选色 · 摇杆调角度和距离"
-        handsAllowed.value && handSession.ready -> "指枪或捏合选色 · 移出色盘继续画"
-        else -> "捏合点按色键 · 徒手绘画需开启手势"
+            "扳机选色 · 摇杆调盘"
+        handsAllowed.value && handSession.ready -> "指枪或捏合选色"
+        else -> "捏合选色 · 手势未开"
     }
 
     // System pointer events on a key can select pigment only. Never route
@@ -2828,7 +2828,7 @@ object BlankCanvasCoordinator {
             is Palette3DSelection.DismissPalette -> {
                 _isPalette3DVisible.value = false
                 soundManager.playAt(SpatialSoundManager.SoundEffect.POP, selection.worldPos, 0.45f)
-                _statusBanner.value = "已收起 空间色盘"
+                _statusBanner.value = "已收起色盘"
             }
         }
     }
@@ -3102,7 +3102,7 @@ object BlankCanvasCoordinator {
             applyTimelineCommit(targetCommit, nextTimeline)
             soundManager.accent(SpatialSoundManager.SoundEffect.UNDO)
             tour.event(Lesson.UNDO)
-            _statusBanner.value = "已回退至 #${targetCommit.id} ${targetCommit.labelZh}"
+            _statusBanner.value = if (targetCommit.id == 0) "已撤销至空白画布" else "撤销至 #${targetCommit.id}"
             return true
         }
         return false
@@ -3119,7 +3119,7 @@ object BlankCanvasCoordinator {
             applyTimelineCommit(targetCommit, nextTimeline)
             soundManager.accent(SpatialSoundManager.SoundEffect.REDO)
             tour.event(Lesson.REDO)
-            _statusBanner.value = "已前进至 #${targetCommit.id} ${targetCommit.labelZh}"
+            _statusBanner.value = "重做至 #${targetCommit.id}"
             return true
         }
         return false
@@ -3133,7 +3133,7 @@ object BlankCanvasCoordinator {
         if (commit != null) {
             applyTimelineCommit(commit, nextTimeline)
             soundManager.playAt(SpatialSoundManager.SoundEffect.POP, latestEyeOrigin + latestEyeForward * 0.8f, 0.45f)
-            _statusBanner.value = "时间线定位：#${commit.id} ${commit.labelZh}"
+            _statusBanner.value = "已定位到 #${commit.id}"
         }
     }
 
@@ -3255,7 +3255,7 @@ object BlankCanvasCoordinator {
         if (enabled) {
             val scope = if (wholeObjectFill.value) "整件" else "部件"
             val action = if (_selectedColor.value.isEraser) "擦底色" else "填色"
-            _statusBanner.value = "$scope$action · 确认高亮后点选"
+            _statusBanner.value = "$scope$action，点高亮处"
         }
     }
 
@@ -3271,7 +3271,7 @@ object BlankCanvasCoordinator {
         renderer.setCanvasOpacityMode(mode)
         surfaceCanvas.setCanvasOpacityMode(mode)
         boards.opacity(mode.alpha)
-        _statusBanner.value = "视觉模式已切换：${mode.labelZh}"
+        _statusBanner.value = "已切换 · ${mode.shortLabelZh}"
     }
 
     fun cycleCanvasOpacityMode() {

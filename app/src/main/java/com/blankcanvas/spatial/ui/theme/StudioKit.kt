@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import com.blankcanvas.spatial.core.mesh.RoomTextiles
 import kotlinx.coroutines.Dispatchers
@@ -170,12 +171,12 @@ internal fun IconKey(icon: Glyph, enabled: Boolean = true, action: () -> Unit) {
 @Composable
 internal fun StudioKey(
     name: String, modifier: Modifier = Modifier, active: Boolean = false, tint: Color = Ice,
-    enabled: Boolean = true, icon: Glyph? = null, action: () -> Unit,
+    enabled: Boolean = true, icon: Glyph? = null, horizontalPadding: Dp = 9.dp, action: () -> Unit,
 ) {
     val fg = when { !enabled -> Mist.copy(.46f); active -> Ink; else -> Pearl }
     val shape = RoundedCornerShape(15.dp)
     Row(modifier.height(44.dp).studioTarget(shape, enabled).background(if (active && enabled) tint else Color.White.copy(.085f))
-        .clickable(enabled = enabled, onClick = { action(); Studio.buttonCue() }).padding(horizontal = 9.dp),
+        .clickable(enabled = enabled, onClick = { action(); Studio.buttonCue() }).padding(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Mark(icon, fg, 21)

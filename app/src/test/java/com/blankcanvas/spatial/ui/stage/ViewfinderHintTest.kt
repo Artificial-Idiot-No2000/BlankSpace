@@ -68,6 +68,23 @@ class ViewfinderHintTest {
         assertEquals(0,base.copy(walkGuide=WalkGuide(512,-1,255)).label().directions)
     }
 
+    @Test fun bannerAndReticleOnlyExplainVisibleSectors() {
+        for (count in listOf(8, DepthBursts.WALK_LIMIT)) {
+            val h = base.copy(count=count, walkHeading=0, walkSeen=3, walkGuide=WalkGuide(512,0,3))
+            assertEquals(3, h.walkDirections(true))
+            assertEquals(h.label().directions, h.walkDirections(true))
+            assertEquals(0, h.walkDirections(false))
+            assertFalse(h.label(fresh=false).action.contains("暗格"))
+            for (signal in listOf(WalkSignal.WAITING, WalkSignal.LOCATING)) {
+                val paused = h.copy(walkSignal=signal)
+                assertEquals(0, paused.walkDirections(true))
+                assertEquals(0, paused.label().directions)
+            }
+            assertEquals(0, h.copy(walkGuide=null).walkDirections(true))
+            assertEquals(0, h.copy(unavailable=true).walkDirections(true))
+        }
+    }
+
     @Test fun theFirstStepIsConcreteAndTheFinishRequiresBothInputs() {
         for (mode in DetailMode.entries.filter { it != DetailMode.WALK })
             assertNull(base.copy(mode=mode).viewfinderHint(true,WalkStep.NONE,true))

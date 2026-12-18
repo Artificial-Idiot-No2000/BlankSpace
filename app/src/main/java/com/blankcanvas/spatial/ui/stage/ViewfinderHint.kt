@@ -11,6 +11,17 @@ internal data class ViewfinderHint(
     val action: String, val detail: String, val mayFinish: Boolean, val directions: Int
 )
 
+// Both the caption and the scan banner must agree on whether a dial exists.
+// A stale pose still has useful historical counts, but no forward direction.
+internal fun DepthHint.walkDirections(fresh: Boolean): Int {
+    val guide = walkGuide ?: return 0
+    if (!fresh || !enabled || mode != DetailMode.WALK || unavailable ||
+        walkSignal == WalkSignal.LOCATING || walkSignal == WalkSignal.WAITING ||
+        guide.heading !in 0..7 || guide.seen !in 1..255) return 0
+    // Rotate the retained sectors so bit zero is always ahead.
+    return ((guide.seen ushr guide.heading) or (guide.seen shl (8 - guide.heading))) and 255
+}
+
 internal fun DepthHint.viewfinderHint(
     hasRoom: Boolean, live: WalkStep, fresh: Boolean,
 ): ViewfinderHint? {
@@ -36,7 +47,7 @@ internal fun DepthHint.viewfinderHint(
         guide.seen and bit == 0 -> "对准前方，停一秒"
         guide.downSeen and bit == 0 -> "斜下看桌面或墙脚"
         guide.levelSeen and bit == 0 -> "抬头平视墙角"
-        guide.seen != 255 -> "可补看暗格方向"
+        guide.seen in 1..254 -> "可补看暗格方向"
         else -> "可补看家具侧面"
     }
     val detail = when {
@@ -48,10 +59,5 @@ internal fun DepthHint.viewfinderHint(
         translated < 2 -> "双脚站稳，留出侧方空间"
         else -> "已取 $count / 5 个视角"
     }
-    // Rotate the retained horizontal sectors so bit zero is always ahead.
-    // A stale or nearly vertical heading must never rotate the map by guesswork.
-    val directions = if (sector == null || guide.seen !in 1..255 ||
-        walkSignal == WalkSignal.LOCATING || walkSignal == WalkSignal.WAITING) 0 else
-        ((guide.seen ushr sector) or (guide.seen shl (8-sector))) and 255
-    return ViewfinderHint(action,detail,finish,directions)
+    return ViewfinderHint(action,detail,finish,walkDirections(fresh))
 }

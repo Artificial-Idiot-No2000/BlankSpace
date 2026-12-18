@@ -185,6 +185,7 @@ private fun ColumnScope.Drawing(locked: Boolean, mix: () -> Unit) {
     val radius by Studio.brushRadiusMeters.collectAsState()
     val brush by Studio.brushType.collectAsState()
     val fill by Studio.semanticFillEnabled.collectAsState()
+    val whole by Studio.wholeObjectFill.collectAsState()
     val outline by Studio.showStyleOutlines.collectAsState()
     val style by Studio.worldVisualStyle.collectAsState()
     val current by Studio.tools.collectAsState()
@@ -196,7 +197,17 @@ private fun ColumnScope.Drawing(locked: Boolean, mix: () -> Unit) {
                 StudioKey(if (color.isEraser) "回到画笔" else "橡皮擦", Modifier.width(105.dp),
                     active = color.isEraser, enabled = locked) { Studio.toggleEraser() }
                 Spacer(Modifier.weight(1f))
-                Label(if (color.isEraser && fill) "擦底色" else if (fill) "整块填色中" else if (color.isEraser) "第${current.layer+1}层 · 擦笔迹" else if (current.tool!=CanvasTool.BRUSH) current.tool.title else if(current.materialBrush) current.coat.title+"笔" else if(current.finish!=InkFinish.INK) current.finish.strokeLabel(brush) else brush.labelZh, 15, color = Mist)
+                val mode = when {
+                    color.isEraser && fill -> "擦底色"
+                    fill -> if (whole) "整件填色中" else "部件填色中"
+                    color.isEraser -> "第${current.layer+1}层 · 擦笔迹"
+                    current.tool != CanvasTool.BRUSH -> current.tool.title
+                    current.materialBrush -> current.coat.title + "笔"
+                    current.gradient != null -> "双色渐变"
+                    current.finish != InkFinish.INK -> current.finish.strokeLabel(brush)
+                    else -> brush.labelZh
+                }
+                Label(mode, 15, color = Mist)
             }
             if (color.isEraser) Column(Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
@@ -256,7 +267,7 @@ private fun ColumnScope.Drawing(locked: Boolean, mix: () -> Unit) {
             Label(if (color.isEraser) "橡皮擦" else color.nameZh, 17, color = Pearl, bold = true)
             Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
                 BlankCanvasPalette.swatches.take(6).forEach { swatch ->
-                    ColorSwatchChip(Color(swatch.argb),color.argb == swatch.argb, chipSize = 28.dp,
+                    ColorSwatchChip(Color(swatch.argb), !color.isEraser && color.argb == swatch.argb, chipSize = 28.dp,
                         onClick = { Studio.selectColor(swatch) })
                 }
             }
@@ -371,9 +382,10 @@ private fun ColumnScope.Mixing(locked: Boolean, confirm: Confirm) {
                         repeat(6) { col ->
                             val i=row*6+col
                             val old=swatches[i]
+                            val chosen = !color.isEraser && old == color.argb
                             Box(Modifier.size(40.dp).studioTarget(CircleShape)
                                 .background(if(old==null) Color.White.copy(.09f) else Color(old))
-                                .border(if(old==color.argb) 3.dp else 1.dp,if(old==color.argb) Pearl else Mist,CircleShape)
+                                .border(if (chosen) 3.dp else 1.dp, if (chosen) Pearl else Mist, CircleShape)
                                 .clickable {
                                     if(old!=null && mode==0) pick(PaletteColor("swatch$i","$name · ${i+1}",old))
                                     else Studio.useSwatch(i,mode==1,mode==2)
@@ -402,7 +414,7 @@ private fun ColumnScope.Mixing(locked: Boolean, confirm: Confirm) {
             fun Swatches(items: List<PaletteColor>) {
                 Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(15.dp)) {
                     items.take(6).forEach { swatch ->
-                        ColorSwatchChip(Color(swatch.argb),color.argb==swatch.argb,chipSize=36.dp,onClick={ pick(swatch) })
+                        ColorSwatchChip(Color(swatch.argb), !color.isEraser && color.argb == swatch.argb, chipSize = 36.dp,onClick={ pick(swatch) })
                     }
                 }
             }
@@ -576,7 +588,12 @@ private fun ColumnScope.MotionPanel(back: () -> Unit) {
 }
 
 @Composable
-private fun ColumnScope.ScanDetails(data:com.blankcanvas.spatial.core.scan.ScanReceipt,back:()->Unit) {
+private fun ColumnScope.ScanDetails(
+    data: com.blankcanvas.spatial.core.scan.ScanReceipt,
+    previewCount: Int,
+    canChange: Boolean,
+    back: () -> Unit,
+) {
     Pane(Modifier.weight(1f).fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Label(data.title,21,color=Ice,bold=true)
@@ -605,7 +622,12 @@ private fun ColumnScope.ScanDetails(data:com.blankcanvas.spatial.core.scan.ScanR
     }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
         StudioKey("返回空间",Modifier.weight(1f)) { back() }
-        StudioKey("局部精扫",Modifier.weight(1f),true) { Studio.beginFocus() }
+        if (previewCount > 0) {
+            StudioKey("青色预览 $previewCount 处", Modifier.weight(1f), active = true, enabled = canChange) {
+                Studio.previewWalkObjects()
+            }
+        }
+        StudioKey("局部精扫", Modifier.weight(1f), active = previewCount == 0) { Studio.beginFocus() }
     }
 }
 
@@ -615,8 +637,13 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
     var report by remember(locked) { mutableStateOf(false) }
     val receipt by Studio.lastScan.collectAsState()
     val details=receipt
+    val proposals by Studio.pendingObjects.collectAsState()
+    val previewCount = if (locked && Studio.supportsFocus) proposals else 0
+    val busy by Studio.libraryBusy.collectAsState()
+    val saved by Studio.library.saveStatus.collectAsState()
+    val canChange = !busy && saved.phase != SavePhase.FAILED
     if (report && locked && details!=null && Studio.supportsFocus) {
-        ScanDetails(details) { report=false }
+        ScanDetails(details, previewCount, canChange) { report=false }
         return
     }
     if (movement && locked) {
@@ -637,9 +664,6 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
     val virtual = !Studio.tracksRealRoom
     val opacity by Studio.canvasOpacityMode.collectAsState()
     val gaze by Studio.gazeScanSimEnabled.collectAsState()
-    val busy by Studio.libraryBusy.collectAsState()
-    val saved by Studio.library.saveStatus.collectAsState()
-    val canChange = !busy && saved.phase != SavePhase.FAILED
     fun reset(title: String, action: () -> Unit) {
         if (Studio.timelineState.value.totalCommitCount > 1 || Studio.canUndo.value) {
             confirm(title, "新空间从空白开始。只保留当前画面的存档，撤销记录和分支会清空。", action)
@@ -711,16 +735,27 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
                         Label("整件上色，或只涂一个部件", 14, color=Ice)
                     }
                 } else {
-                    Box(Modifier.size(104.dp).depthOffset(20.dp).background(Ice.copy(.11f),CircleShape),
+                    if (previewCount > 0) {
+                        // Reuse the decorative room icon's space. A fourth equal-width
+                        // action would clip the count and the neighbouring hand controls.
+                        Column(Modifier.width(136.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Label("桌上物件", 16, bold = true)
+                            StudioKey("青色预览 $previewCount 处", Modifier.fillMaxWidth(), active = true,
+                                enabled = canChange) { Studio.previewWalkObjects() }
+                            Label("确认后才加入画布", 14, color = Mist)
+                        }
+                    } else Box(Modifier.size(104.dp).depthOffset(20.dp).background(Ice.copy(.11f),CircleShape),
                         contentAlignment=Alignment.Center) { Mark(Glyph.Room, Ice, 60) }
-                    Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         Label("${"%.1f".format(stats.totalAreaSqm)} m²", 26, bold = true)
                         Label("${stats.chunkCount} 块表面", 15, color = Mist)
                         Label("已涂 ${"%.1f".format(stats.paintedPercent)}%", 15, color = Mist)
-                        if (locked && Studio.lastDepthResult.isNotBlank())
-                            Label(Studio.lastDepthResult,13,color=Ice)
                     }
                 }
+            }
+            if (locked && source != MeshSourceMode.ATELIER && Studio.lastDepthResult.isNotBlank()) {
+                Label(Studio.lastDepthResult, 13, color = Ice)
             }
             if (locked && source == MeshSourceMode.ATELIER) {
                 val white by Studio.atelierWhite.collectAsState()
@@ -734,15 +769,12 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
             } else Label("画布不透明度", 17, bold = true)
             Row(horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                 CanvasOpacityMode.entries.forEach { m ->
-                    StudioKey(m.shortLabelZh,Modifier.weight(1f),m == opacity) { Studio.setCanvasOpacityMode(m) }
+                    StudioKey(m.shortLabelZh, Modifier.weight(1f), m == opacity, horizontalPadding = 5.dp) { Studio.setCanvasOpacityMode(m) }
                 }
             }
             if (locked && (Studio.tracksRealRoom || !Studio.simulatedHardware)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (Studio.tracksRealRoom) {
-                        val proposals by Studio.pendingObjects.collectAsState()
-                        if (proposals > 0 && Studio.supportsFocus)
-                            StudioKey("青色预览 ${proposals} 处", Modifier.weight(1f), true, enabled = canChange) { Studio.previewWalkObjects() }
                         StudioKey("补窗面", Modifier.weight(1f)) { Studio.boards.beginPane() }
                         if (Studio.supportsFocus && details != null)
                             StudioKey("扫描结果", Modifier.weight(1f)) { report = true }

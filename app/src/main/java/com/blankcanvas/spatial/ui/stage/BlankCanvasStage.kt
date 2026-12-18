@@ -71,6 +71,7 @@ import com.blankcanvas.spatial.core.BlankCanvasCoordinator
 import com.blankcanvas.spatial.core.RoomAccess
 import com.blankcanvas.spatial.core.scan.FocusStage
 import com.blankcanvas.spatial.core.scan.FocusState
+import com.blankcanvas.spatial.core.scan.DepthHint
 import com.blankcanvas.spatial.core.scan.DetailMode
 import com.blankcanvas.spatial.core.scan.WalkStep
 import com.blankcanvas.spatial.core.BlankCanvasFrameSystem
@@ -1216,6 +1217,7 @@ fun BlankCanvasStage() {
                     // The movable toolbox has its own lock action. Restore the scan panel on close.
                     if (!openTools && !openResult) GuidedScanCompassBanner(
                         guide = scanGuideState,
+                        aimVisible = aimingWalk,
                         notice = welcomeToastText,
                         onLockSpace = { BlankCanvasCoordinator.lockCurrentSpace() },
                         onSwitchAtelier = { BlankCanvasCoordinator.selectMeshSourceMode(MeshSourceMode.ATELIER) },
@@ -1244,7 +1246,10 @@ fun BlankCanvasStage() {
                             BlankCanvasCoordinator.notifyUiInteraction(350)
                             BlankCanvasCoordinator.previewWalkObjects()
                         }
-                        StudioKey("稍后") { BlankCanvasCoordinator.deferReview() }
+                        StudioKey("稍后") {
+                            BlankCanvasCoordinator.deferReview()
+                            BlankCanvasCoordinator.showWelcomeToast("从菜单的「空间」页可再看青色预览", 2600L)
+                        }
                     }
                 } else if (welcomeToastText != null) {
                     // Gentle 4.5s post-lock welcome pill confirming pure white world is ready for painting
@@ -1473,10 +1478,6 @@ fun BlankCanvasStage() {
                                 else -> "橡皮 ${EraserTool.label(radius)}"
                             }
                             showStatus -> statusBanner
-                            canChooseHandTool && handTool != HandTool.GUN &&
-                                heldBy == GunHoldSource.HMD_ASSIST ->
-                                    handToolHint(handTool, toolOptions.space, compact = true)
-                            isPalette3DVisible && !canChooseHandTool -> selectedColor.nameZh
                             !creative -> when (battlePhase) {
                                 BattlePhase.ACTIVE -> "连击精灵 3 次可眩晕"
                                 BattlePhase.FINISHED -> "对局已结束"
@@ -1485,11 +1486,14 @@ fun BlankCanvasStage() {
                             semanticFill -> {
                                 val action = if (selectedColor.isEraser) "擦色" else "填色"
                                 val scope = if (wholeFill) "整件" else "部件"
-                                "${targetName ?: selectedColor.nameZh} · $scope$action"
+                                "$scope$action · ${targetName ?: selectedColor.nameZh}"
                             }
                             !toolOptions.writable -> "图层 ${toolOptions.layer+1} 暂不可画"
                             toolOptions.tool != com.blankcanvas.spatial.core.paint.CanvasTool.BRUSH ->
                                 "${toolOptions.tool.title}  ·  ${toolOptions.space.title}"
+                            canChooseHandTool && handTool != HandTool.GUN &&
+                                heldBy == GunHoldSource.HMD_ASSIST ->
+                                    handToolHint(handTool, toolOptions.space, compact = true)
                             toolOptions.finish != com.blankcanvas.spatial.core.paint.InkFinish.INK -> {
                                 val setting = if (toolOptions.space == PaintSpace.SURFACE)
                                     BrushSizeRange.formatLabel(radius) else "${(toolOptions.reach*100).toInt()}cm"
@@ -1498,6 +1502,8 @@ fun BlankCanvasStage() {
                             toolOptions.space != com.blankcanvas.spatial.core.paint.PaintSpace.SURFACE ->
                                 "${toolOptions.space.title}  ·  ${(toolOptions.reach*100).toInt()} cm"
                             toolOptions.materialBrush -> "${toolOptions.coat.title}笔  ·  ${BrushSizeRange.formatLabel(radius)}"
+                            toolOptions.gradient != null -> "双色渐变 · ${BrushSizeRange.formatLabel(radius)}"
+                            isPalette3DVisible && !canChooseHandTool -> selectedColor.nameZh
                             !BlankCanvasCoordinator.simulatedHardware && heldBy==GunHoldSource.HMD_ASSIST ->
                                 "比八持枪 · 压拇指画"
                             else -> brushType.labelZh + "  " + BrushSizeRange.formatLabel(radius)
@@ -1505,7 +1511,7 @@ fun BlankCanvasStage() {
                         val status by BlankCanvasCoordinator.library.saveStatus.collectAsState()
                         val save = if (creative && isSpaceLocked) remember(status) { status.label() } else ""
                         val failed = status.phase==SavePhase.FAILED
-                        Column(if (failed) Modifier.fillMaxHeight().clickable {
+                        Column(if (failed) Modifier.fillMaxSize().clickable {
                             BlankCanvasCoordinator.library.retrySave()
                         } else Modifier, verticalArrangement=Arrangement.Center) {
                             Text(text=hint,color=if(handsHint && !failed) Ice else Pearl,fontSize=14.sp,fontWeight=FontWeight.Medium,
@@ -1567,7 +1573,7 @@ fun BlankCanvasStage() {
                             local -> StudioKey(if (motion.contours.simulated) "停止演示" else "停止试验",
                                 Modifier.width(92.dp), active = true) { motion.setContours(false) }
                             else -> StudioKey(canvasOpacityMode.shortLabelZh,Modifier.width(92.dp),
-                                active=canvasOpacityMode.alpha<.99f) { BlankCanvasCoordinator.cycleCanvasOpacityMode() }
+                                active=canvasOpacityMode.alpha<.99f, horizontalPadding = 5.dp) { BlankCanvasCoordinator.cycleCanvasOpacityMode() }
                         }
                         StudioKey("菜单", Modifier.width(68.dp), active = true) {
                             BlankCanvasCoordinator.openDockMenu(dockPhase)
@@ -1836,6 +1842,7 @@ private fun StereoControl(on: Boolean, ai: Boolean, modifier: Modifier = Modifie
 @Composable
 private fun GuidedScanCompassBanner(
     guide: ScanGuideState,
+    aimVisible: Boolean,
     notice: String?,
     onLockSpace: () -> Unit,
     onSwitchAtelier: () -> Unit,
@@ -1858,7 +1865,9 @@ private fun GuidedScanCompassBanner(
     // Only the system scan shows room coverage. For precision capture
     // the bar represents minimum input requirements, never room coverage.
     val live by BlankCanvasCoordinator.walkStep.collectAsState()
-    val walk = depth.walkPlan(hasRoom, canUsePc, notice, live, BlankCanvasCoordinator.hasStereoOption)
+    val fresh = if (walking && aimVisible) rememberWalkFresh(depth) else false
+    val walk = depth.walkPlan(hasRoom, canUsePc, notice, if (fresh) live else WalkStep.NONE,
+        BlankCanvasCoordinator.hasStereoOption)
     val request = walk?.suggestion
     var settled by remember(depth.serial, walk?.base, request) { mutableStateOf<WalkCue?>(null) }
     if (request != null) {
@@ -1914,9 +1923,8 @@ private fun GuidedScanCompassBanner(
                     else -> "系统扫描  ·  缓慢环顾房间"
                 }
                 val prompt = when {
-                    (cue == WalkCue.ROLLING || cue == WalkCue.READY) && depth.walkSeen != 0 &&
-                        depth.walkHeading in 0..7 ->
-                        if (cue == WalkCue.ROLLING) "已满后择优换入新视角 · 亮格仅代表取景方向"
+                    (cue == WalkCue.ROLLING || cue == WalkCue.READY) && depth.walkDirections(fresh) != 0 ->
+                        if (cue == WalkCue.ROLLING) "继续取景会择优更新 · 亮格仅代表看过的方向"
                         else "亮格是看过的方向 · 暗格可补扫，亮满也可能缺面"
                     cue != null -> cue.prompt(depth.walkSeen)
                     depth.enabled -> depth.capturePrompt(hasRoom)
@@ -1981,6 +1989,22 @@ private fun GuidedScanCompassBanner(
     }
 }
 
+// Both panels follow the same absolute expiry, even if one is reopened later.
+@Composable
+private fun rememberWalkFresh(depth: DepthHint): Boolean {
+    val sample = depth.walkGuide?.at ?: return false
+    if (sample < 0L) return false
+    var fresh by remember(depth.serial, sample) {
+        mutableStateOf(android.os.SystemClock.elapsedRealtime() - sample in 0L..620L)
+    }
+    LaunchedEffect(depth.serial, sample) {
+        val remaining = sample + 621L - android.os.SystemClock.elapsedRealtime()
+        if (remaining in 1L..621L) delay(remaining)
+        fresh = false
+    }
+    return fresh
+}
+
 // A fixed, open centre marks the actual view direction, not the user's
 // eye gaze or a claim that a particular surface has been reconstructed.
 @Composable
@@ -1989,16 +2013,7 @@ private fun WalkAim() {
     if (!depth.enabled || depth.mode != DetailMode.WALK || depth.unavailable) return
     val live by BlankCanvasCoordinator.walkStep.collectAsState()
     val room by BlankCanvasCoordinator.scanGuideState.collectAsState()
-    val sample = depth.walkGuide?.at ?: -1L
-    var fresh by remember(depth.serial) { mutableStateOf(false) }
-    LaunchedEffect(depth.serial, sample) {
-        val age = android.os.SystemClock.elapsedRealtime() - sample
-        fresh = sample >= 0L && age in 0L..620L
-        if (fresh) {
-            delay(621L - age)
-            fresh = false
-        }
-    }
+    val fresh = rememberWalkFresh(depth)
     val hint = depth.viewfinderHint(room.chunkCount > 0, live, fresh) ?: return
     val step = live.takeIf { fresh && it == depth.walkGuide?.step }
     val tint = if (hint.mayFinish) CloudCrystalTokens.AccentEmerald else Ice

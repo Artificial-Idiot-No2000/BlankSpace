@@ -258,6 +258,8 @@ fun ColorSwatchChip(
         modifier = Modifier
             .size(chipSize)
             .studioTarget(CircleShape)
+            // Keep the visible rim inside the same target as the pigment.
+            .clickable(onClick = onClick)
             .border(
                 width = if (selected) 2.5.dp else 1.dp,
                 color = if (selected) CloudCrystalTokens.SelectedBorder else CloudCrystalTokens.CardBorder,
@@ -265,8 +267,7 @@ fun ColorSwatchChip(
             )
             .padding(3.dp)
             .clip(CircleShape)
-            .background(color)
-            .clickable(onClick = onClick),
+            .background(color),
         contentAlignment = Alignment.Center,
     ) {
         if (isEraser) {

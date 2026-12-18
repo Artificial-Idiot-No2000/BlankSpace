@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -296,37 +297,57 @@ internal fun ColumnScope.BrushLab(s: ToolOptions) {
     val brush by Studio.brushType.collectAsState()
     val presets by Studio.presets.collectAsState()
     var storing by remember { mutableStateOf(false) }
-    var gradientPage by remember { mutableStateOf(s.gradient!=null) }
+    val recent by Studio.recentColors.collectAsState()
+    val fill by Studio.semanticFillEnabled.collectAsState()
+    val ink = BlankCanvasPalette.drawingInk(color, recent)
+    val usingInk = !color.isEraser && !fill
+    var gradientPage by remember { mutableStateOf(s.gradient != null && usingInk) }
     Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
         Pane(Modifier.weight(1f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Label("笔触材质", 18, bold=true)
-                if (!gradientPage && s.finish != InkFinish.INK && !color.isEraser) {
-                    Spacer(Modifier.width(10.dp))
-                    Label(s.finish.strokeLabel(brush),15,color=Ice)
+                Label(if (gradientPage) "双色渐变" else "笔触材质", 18, bold = true)
+                Spacer(Modifier.width(10.dp))
+                val detail = when {
+                    !usingInk -> if (gradientPage) "选色切回画笔" else "选笔效切回画笔"
+                    gradientPage -> if (s.gradient == null) "待选终点" else "已启用"
+                    s.finish != InkFinish.INK -> s.finish.strokeLabel(brush)
+                    else -> ""
                 }
-                Spacer(Modifier.weight(1f))
-                StudioKey(if(gradientPage) "切回材质" else "双色渐变",active=s.gradient!=null) { gradientPage=!gradientPage }
+                Label(detail, 14, Modifier.weight(1f), color = Ice)
+                StudioKey(if (gradientPage) "返回材质" else "双色渐变",
+                    active = !gradientPage && usingInk && s.gradient != null) { gradientPage = !gradientPage }
             }
             if(gradientPage) {
-                Label("从当前颜色渐变到",18,bold=true)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(20.dp).background(Color(ink.argb), CircleShape).border(1.dp, Pearl, CircleShape))
+                    Label("起点色", 15, color = Mist)
+                    Label("选择下方的终点色", 16, bold = true)
+                }
                 val swatches by Studio.mySwatches.collectAsState()
-                val recent by Studio.recentColors.collectAsState()
-                val colors=(swatches.filterNotNull()+recent.map { it.argb }+BlankCanvasPalette.swatches.map { it.argb })
-                    .distinct().filter { it!=color.argb }.take(12)
+                // A preset may refer to a colour no longer in the recent or personal palette.
+                val choices = (swatches.filterNotNull() + recent.map { it.argb } + BlankCanvasPalette.swatches.map { it.argb })
+                    .distinct().filter { it != ink.argb }.take(12)
+                val end = s.gradient
+                val colors = if (end != null && end != ink.argb && end !in choices)
+                    choices.take(11) + end else choices
                 colors.chunked(6).forEach { row ->
                     Row(horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                         row.forEach { c ->
-                            ColorSwatchChip(Color(c),s.gradient==c,chipSize=36.dp,onClick={
+                            ColorSwatchChip(Color(c), usingInk && s.gradient == c, chipSize = 36.dp, onClick = {
+                                // Selecting an endpoint commits to drawing, just like a finish card.
+                                // Merely browsing this page must not switch off the eraser.
+                                if (color.isEraser) Studio.selectColor(ink)
                                 Studio.setSemanticFillEnabled(false)
-                                Studio.changeTools(s.copy(coat=com.blankcanvas.spatial.core.paint.SurfaceFinish.FLAT,finish=InkFinish.INK,gradient=c,tool=CanvasTool.BRUSH))
+                                Studio.changeTools(s.copy(coat = SurfaceFinish.FLAT, finish = InkFinish.INK,
+                                    gradient = c, tool = CanvasTool.BRUSH))
+                                Studio.buttonCue()
                             })
                         }
                     }
                 }
                 Label("过渡距离  ${(s.transition*100).roundToInt()} cm",16,color=Ice)
                 GlassTrackSlider((s.transition-.05f)/2.95f,{ Studio.changeTools(s.copy(transition=.05f+it*2.95f)) },
-                    gradientColors=listOf(Color(color.argb),Color(s.gradient ?: color.argb)))
+                    gradientColors=listOf(Color(ink.argb), Color(s.gradient ?: ink.argb)))
                 Spacer(Modifier.weight(1f))
                 StudioKey("关闭渐变",Modifier.fillMaxWidth(),enabled=s.gradient!=null) { Studio.changeTools(s.copy(gradient=null)) }
             } else {
@@ -335,7 +356,7 @@ internal fun ColumnScope.BrushLab(s: ToolOptions) {
             finishes.chunked(4).forEach { row ->
                 Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     row.forEach { finish ->
-                        val on = finish==s.finish && s.gradient==null && !s.materialBrush && !color.isEraser
+                        val on = finish==s.finish && s.gradient==null && !s.materialBrush && usingInk
                         val shape = RoundedCornerShape(18.dp)
                         Column(Modifier.weight(1f).fillMaxHeight().depthOffset(if(on) 10.dp else 0.dp)
                             .studioTarget(shape).background(Brush.verticalGradient(listOf(
@@ -343,7 +364,10 @@ internal fun ColumnScope.BrushLab(s: ToolOptions) {
                             .border(if(on) 2.dp else 1.dp,if(on) Ice else Mist.copy(.18f),shape)
                             .clickable { Studio.selectInkFinish(finish) }
                             .padding(horizontal=6.dp,vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                            EffectSample(finish, Color(color.argb), on, Modifier.fillMaxWidth().weight(1f))
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                EffectSample(finish, Color(ink.argb), on, Modifier.fillMaxSize())
+                                if (on) Box(Modifier.align(Alignment.TopEnd)) { Mark(Glyph.Check, Ice, 15) }
+                            }
                             Label(finish.title, 16, color = if (on) Ice else Pearl, bold = on)
                         }
                     }
@@ -365,9 +389,18 @@ internal fun ColumnScope.BrushLab(s: ToolOptions) {
         Label(if(storing) "选择保存位置" else "我的笔刷", 16, color = Mist)
         for (i in 0..2) {
             val p = presets[i]
-            StudioKey(if(p==null) "＋  ${i+1}" else if (p.eraser) "${i+1}  橡皮" else if (p.coat != com.blankcanvas.spatial.core.paint.SurfaceFinish.FLAT) "${i+1}  ${p.coat.title}笔" else "${i+1}  ${p.finish.title}",Modifier.weight(1f),
-                active=storing,tint=Ice) {
-                if(storing || p == null) Studio.savePreset(i) else Studio.loadPreset(i)
+            val title = when {
+                p == null -> "＋  ${i+1}"
+                p.eraser -> "${i+1}  橡皮"
+                p.gradient != null -> "${i+1}  渐变"
+                p.coat != SurfaceFinish.FLAT -> "${i+1}  ${p.coat.title}笔"
+                else -> "${i+1}  ${p.finish.title}"
+            }
+            StudioKey(title, Modifier.weight(1f), active = storing, tint = Ice) {
+                if (storing || p == null) Studio.savePreset(i) else {
+                    Studio.loadPreset(i)
+                    gradientPage = !p.eraser && p.gradient != null
+                }
                 storing = false
             }
         }
