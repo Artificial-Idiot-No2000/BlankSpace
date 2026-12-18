@@ -31,6 +31,7 @@ import com.blankcanvas.spatial.core.battle.BattleResult
 import com.blankcanvas.spatial.core.paint.BrushType
 import com.blankcanvas.spatial.core.paint.WorkCard
 import com.blankcanvas.spatial.core.paint.WorkVersions
+import com.blankcanvas.spatial.core.paint.WorkLibrary
 import com.blankcanvas.spatial.core.paint.StudioFiles
 import androidx.compose.ui.platform.LocalContext
 import com.blankcanvas.spatial.core.paint.SavePhase
@@ -395,17 +396,58 @@ private fun ColumnScope.Gallery(snapshots: List<WorkCard>, ready: Boolean, legac
         return
     }
     if (importing) {
-        Pane(Modifier.weight(1f).fillMaxWidth()) {
-            Label("导入可编辑工程",21,bold=true)
-            Label("选择零色空间导出的 .bcp 文件，作品会独立保存到作品库",16,color=Mist)
-            StudioKey("选择工程文件",Modifier.fillMaxWidth(),true,enabled=!busy) { Studio.pickDocument(project=true);importing=false }
-            Label("如果系统没有选择器，可将文件复制到设备的",15,color=Mist)
-            Label(StudioFiles.inboxPath(LocalContext.current.packageName),15,color=Ice)
-            StudioKey("读取文件夹中的最新工程",Modifier.fillMaxWidth(),enabled=!busy) {
-                Studio.pickDocument(project=true,inbox=true);importing=false
+        val ctx = LocalContext.current.applicationContext
+        val preview by produceState<android.graphics.Bitmap?>(null,ctx) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    ctx.assets.open(WorkLibrary.SAILBOAT_IMAGE).use { stream ->
+                        val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+                        android.graphics.BitmapFactory.decodeStream(stream, null, options)
+                    }
+                }.getOrNull()
             }
         }
-        StudioKey("返回作品库",Modifier.fillMaxWidth()) { importing=false }
+        Row(Modifier.weight(1f).fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+            Pane(Modifier.weight(1f).fillMaxHeight()) {
+                Label("星河帆船",21,bold=true)
+                Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xff10192c)),contentAlignment=Alignment.Center) {
+                    val image = preview
+                    if (image != null) Image(image.asImageBitmap(),"五种笔迹的画布实景",
+                        Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    else SpatialPigmentOrb(Ice,orbSize=42.dp,modifier=Modifier)
+                }
+                Label("在海滨画室里，给帆船添一轮月亮",14,color=Mist)
+                StudioKey("用示例新建作品",Modifier.fillMaxWidth(),true,enabled=!busy) {
+                    Studio.library.addSailboat(ctx.cacheDir, { ctx.assets.open(WorkLibrary.SAILBOAT) }) { id ->
+                        query = ""
+                        filter = 0
+                        extras = false
+                        importing = false
+                        selection = id
+                    }
+                }
+            }
+            Pane(Modifier.weight(1.25f).fillMaxHeight()) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement=Arrangement.spacedBy(9.dp)) {
+                    Label("导入可编辑工程",21,bold=true)
+                    Label("选择 .bcp 文件，单独保存到作品库",15,color=Mist)
+                    StudioKey("选择工程文件",Modifier.fillMaxWidth(),enabled=!busy) {
+                        Studio.pickDocument(project=true)
+                        filter=0;query="";importing=false
+                    }
+                    Label("没有选择器时，把文件复制到",15,color=Mist)
+                    com.pico.spatial.ui.design.Text(text=StudioFiles.inboxPath(ctx.packageName),
+                        color=Ice,fontSize=15.sp,maxLines=3)
+                    StudioKey("读取文件夹中的最新工程",Modifier.fillMaxWidth(),enabled=!busy) {
+                        Studio.pickDocument(project=true,inbox=true)
+                        filter=0;query="";importing=false
+                    }
+                }
+            }
+        }
+        StudioKey("返回作品库",Modifier.fillMaxWidth(),enabled=!busy) { importing=false }
         return
     }
     val discard=pendingPurge
@@ -421,7 +463,7 @@ private fun ColumnScope.Gallery(snapshots: List<WorkCard>, ready: Boolean, legac
                 StudioKey(name,Modifier.width(if(i==3) 78.dp else 60.dp),i==filter) {filter=i}
             }
             StudioInput(query,"搜索",Modifier.weight(1f)){query=it}
-            StudioKey("导入",enabled=!busy) { importing=true }
+            StudioKey("导入与示例",enabled=!busy) { importing=true }
             StudioKey("布展",enabled=ready && snapshots.isNotEmpty()) { curating=true;curated=emptyList();filter=0;query="" }
         } else {
             StudioKey("取消") { curating=false }

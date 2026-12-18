@@ -119,6 +119,62 @@ class HandAimTest {
         }
     }
 
+    @Test fun repeatingTwoWholeHandPosesAcrossSeveralSamplesSettlesWithoutDroppingThePress() {
+        for (period in listOf(11L, 16L, 22L, 33L)) for (wrist in listOf(true, false)) {
+            for (dwell in listOf(2, 3, 4, 6)) {
+                if (dwell * period > 70L) continue
+                val p = armed()
+                for (i in 0 until 12 * dwell) {
+                    val yaw = if ((i / dwell) % 2 == 0) .085f else -.085f
+                    val frame = sample(p, 80L + (i + 1) * period, yaw, thumbDown = true,
+                        wristYaw = yaw.takeIf { wrist })!!
+                    assertEquals(i * period >= 25L, frame.firing)
+                    if (i >= 4 * dwell) assertTrue("period=$period dwell=$dwell frame=$i",
+                        abs(frame.direction.x) < .024f)
+                }
+                val end = 80L + 12 * dwell * period
+                val up = sample(p, end + period)!!
+                assertFalse(up.firing)
+                assertTrue(abs(up.direction.x) < .024f)
+                for (j in 1..5) {
+                    val yaw = j * .055f
+                    val frame = sample(p, end + (j + 1) * period, yaw,
+                        wristYaw = yaw.takeIf { wrist })!!
+                    if (j >= 3) assertTrue("period=$period dwell=$dwell frame=$j",
+                        (frame.direction - axis(yaw)).length() < .034f)
+                }
+            }
+        }
+    }
+
+    @Test fun aSmallRealCornerAndAStopDoNotBecomeAnOscillation() {
+        val p = armed()
+        for (i in 1..32) {
+            val yaw = if (i <= 8) i * .015f else if (i <= 16) .12f - (i - 8) * .015f else 0f
+            val frame = sample(p, 80L + i * 16L, yaw, thumbDown = true)!!
+            if (i == 8) assertTrue(frame.direction.x > .080f)
+            if (i >= 28) assertTrue(abs(frame.direction.x) < .008f)
+            assertEquals(i >= 3, frame.firing)
+        }
+    }
+
+    @Test fun noisyMirroredWristTurnsDoNotSurviveTrackingLoss() {
+        val p = armed()
+        for (i in 0 until 30) {
+            val yaw = if ((i / 3) % 2 == 0) .085f else -.085f
+            val origin = front + (axis(yaw) - axis(0f)) * .095f
+            val dx = if (i % 2 == 0) .0012f else -.0012f
+            val pose = sample(p, 96L + i * 16L, yaw, true, Vec3f(dx, 0f, 0f), origin)!!
+            if (i >= 12) assertTrue(abs(pose.direction.x) < .024f && pose.firing)
+        }
+        assertNull(p.track(null, 576L, HandTool.GUN, false, false) { _, _, _ -> null })
+        assertNull(sample(p, 592L, thumbDown = true))
+        assertNull(sample(p, 680L, -.31f))
+        val resumed = sample(p, 760L, -.31f)!!
+        assertFalse(resumed.firing)
+        assertTrue((resumed.direction - axis(-.31f)).length() < .0001f)
+    }
+
     @Test fun impossibleShorteningStrayTipAndTrackingLossEndTheStrokeUntilNewArming() {
         for (badTip in listOf(Vec3f(0f,0f,.024f), Vec3f(.022f,0f,0f), null)) {
             val p = armed()

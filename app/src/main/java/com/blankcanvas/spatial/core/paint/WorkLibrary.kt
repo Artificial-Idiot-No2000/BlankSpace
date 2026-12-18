@@ -457,6 +457,29 @@ internal class WorkLibrary(
             }
         }
     }
+    /** A bundled example is copied to the library only on request. Never
+     * activate it, touch the draft, or attach it to another work's history. */
+    fun addSailboat(cache: java.io.File, open: () -> java.io.InputStream, onAdded: (String) -> Unit) {
+        if (busy.value) return
+        busy.value = true
+        scope.launch {
+            val result = runCatching {
+                // This project's archive contains just work.bcs, with no reference images.
+                val copy = open().use { ProjectBundle.read(it, cache, cache, freshId("sail")) }
+                require(copy.chunks.isEmpty() && copy.surfacePaint.triangleCount > 0)
+                accept(copy.copy(title = "星河帆船"))
+                copy.id
+            }
+            main.launch {
+                busy.value = false
+                result.onSuccess { id ->
+                    onAdded(id)
+                    notify("已新建「星河帆船」，原画未更改")
+                }.onFailure { notify("示例未能保存，请检查存储空间") }
+            }
+        }
+    }
+
     fun accept(snapshot:PaintSnapshot) {
         publish(checkNotNull(storage).save(snapshot))
     }
@@ -466,6 +489,8 @@ internal class WorkLibrary(
     }
 
     companion object {
+        const val SAILBOAT = "examples/Seaside-Sailboat.bcp"
+        const val SAILBOAT_IMAGE = "examples/Seaside-Sailboat.png"
         fun revision(family:String)=if(family.matches(Regex("[A-Za-z0-9_-]{1,96}"))) family+"__"+UUID.randomUUID() else freshId()
         fun freshId(prefix: String = "snap") = "${prefix}_${UUID.randomUUID()}"
     }

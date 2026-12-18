@@ -1830,7 +1830,7 @@ private fun GuidedScanCompassBanner(
                     else -> "系统扫描  ·  缓慢环顾房间"
                 }
                 val prompt = when {
-                    cue != null -> cue.line
+                    cue != null -> cue.prompt(depth.walkSeen)
                     depth.enabled -> depth.capturePrompt(hasRoom)
                     fallback -> "看向光线充足的墙面，或免扫描进入海滨画室"
                     !hasRoom -> "扫过墙角和地面，看到网格就能快速进入"

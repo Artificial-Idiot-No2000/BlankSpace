@@ -20,6 +20,40 @@ internal class HandAim {
     private var palm: Vec3f? = null
     private var width = 0f
     private var reach = 0f
+    private var jumpTime = -1L
+    private var jumpSide = Vec3f.ZERO
+    private var rest = Vec3f.ZERO
+    private var restNear = Vec3f.ZERO
+    private var restRoot = Vec3f.ZERO
+    private var reversals = 0
+
+    // A reconstructed hand can hold each of two mirror poses for several samples.
+    // Require a still start and a return through both sides. Any new path leaves
+    // the pair immediately. Neither the head nor the wrist supplies an aim.
+    private fun mirrored(raw: Vec3f, near: Vec3f, base: Vec3f, now: Long, angle: Float, fingerTurn: Float): Boolean {
+        if (jumpTime >= 0L && now - jumpTime <= 76L && base.distanceSquaredTo(restRoot) < .0001f) {
+            val shift = near - restNear
+            if (shift.dot(raw - rest) > .0016f) {
+                if (near.distanceSquaredTo(jumpSide) < .0016f) return reversals >= 2
+                if ((shift + (jumpSide - restNear)).lengthSquared() < .0025f) {
+                    jumpSide = near
+                    jumpTime = now
+                    return ++reversals >= 2
+                }
+            }
+        }
+        jumpTime = -1L
+        if (angle in .045f.. .14f && fingerTurn > .045f && base.distanceSquaredTo(root) < .0001f &&
+            previousRaw.distanceSquaredTo(direction) < .0016f && previousTurn.lengthSquared() < .0036f) {
+            jumpTime = now
+            jumpSide = near
+            rest = direction
+            restNear = proximal
+            restRoot = root
+            reversals = 0
+        }
+        return false
+    }
 
     fun clear() { time = -1L }
 
@@ -46,6 +80,7 @@ internal class HandAim {
         val size = span.length()
         val axis = palmAxis(hand, wrist, size)
         if (time < 0L) {
+            jumpTime = -1L
             previousTurn = Vec3f.ZERO
             proximal = near
             root = index.root
@@ -78,13 +113,20 @@ internal class HandAim {
             // the proximal change against the same filtered instant as the gun axis.
             val motion = maxOf(confidence(shared, .008f, .047f) * trend,
                 confidence(minOf(sustained, fingerTurn), .012f, .066f))
+            val hold = mirrored(raw, near, index.root, now, angle, fingerTurn)
             previousTurn = raw - previousRaw
             val correction = error - previousTurn * (.5f * confidence(-sustained, .012f, .045f))
             val limit = .043f + motion * .40f
             val gain = (1f - exp(-dt * (.011f + .104f * motion))) *
                 minOf(1f, limit / correction.length().coerceAtLeast(.0001f))
-            direction = (direction + correction * gain).normalized()
-            proximal = (proximal + (near - proximal) * gain).normalized()
+            if (hold) {
+                direction = rest
+                proximal = restNear
+                previousTurn = Vec3f.ZERO
+            } else {
+                direction = (direction + correction * gain).normalized()
+                proximal = (proximal + (near - proximal) * gain).normalized()
+            }
 
             // Independent gains: translating a steady hand must not unlock angular jitter.
             val move = confidence(travel, .003f, .022f)
@@ -98,7 +140,7 @@ internal class HandAim {
             up = (roll - direction * roll.dot(direction)).normalized()
         }
         time = now
-        previousRaw = raw
+        previousRaw = if (jumpTime >= 0L && reversals >= 2) direction else raw
         palm = axis
         // Keep the rendered barrel, laser and hit test on this single index ray.
         val position = root + direction * (reach - FINGER_DEPTH) - up * BARREL_HEIGHT

@@ -56,7 +56,7 @@ internal class ExhibitViewer {
     private var progress = 1f
     private var yaw = 0f
     private var pitch = 0f
-    private var distance = .64f
+    private var distance = ExhibitFraming.DEFAULT_SPAN
     private var previous: Vec3f? = null
     private var lastDraw = 0f
     private var origin = Vec3f.ZERO
@@ -96,7 +96,9 @@ internal class ExhibitViewer {
         yawBase = atan2(-forward.x,-forward.z)
         yaw = defaultYaw
         pitch = defaultPitch
-        distance = .64f
+        distance = data?.let { art ->
+            ExhibitFraming.initialSpan(art.maxPoint - art.minPoint, art.span, yaw, pitch)
+        } ?: ExhibitFraming.DEFAULT_SPAN
         state.value = state.value?.copy(full=false,spinning=false)
         pose()
     }
@@ -151,8 +153,8 @@ internal class ExhibitViewer {
         val art = data ?: return
         val life = state.value?.full == true
         val size = if (life) 1f else distance/art.span
-        val center = origin + forward*(if (life) (art.span*.58f).coerceIn(1.1f,2.25f) else 1.07f) -
-            Vec3f.UP*(if(life) .23f else .08f)
+        val center = origin + forward*(if (life) (art.span*.58f).coerceIn(1.1f,2.25f) else ExhibitFraming.DEPTH) -
+            Vec3f.UP*(if(life) .23f else ExhibitFraming.DROP)
         val hy = .5f*(yawBase+yaw)
         val hx = .5f*pitch
         root.components[TransformComponent::class.java]?.apply {

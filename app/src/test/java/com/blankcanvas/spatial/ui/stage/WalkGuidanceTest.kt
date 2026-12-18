@@ -96,6 +96,24 @@ class WalkGuidanceTest {
         assertNull(captured.copy(enabled = false).walkPlan(true,true,null))
     }
 
+    @Test fun enoughForReconstructionIsNotAClaimOfFullCoverage() {
+        val first = enough.copy(count = 5, walkSeen = 1).plan()
+        assertTrue(first.title.contains("最低取景量"))
+        assertTrue(first.base.prompt(1).contains("1 个方向"))
+        assertTrue(first.base.prompt(3).contains("两侧"))
+        assertTrue(first.base.prompt(0b10101).contains("桌沿"))
+        for (mask in 0..255) {
+            val line = WalkCue.READY.prompt(mask)
+            assertTrue(line.length * 15 <= 450)
+            assertFalse(line.contains("完成") || line.contains("全部") || line.contains("%"))
+            for (cue in WalkCue.entries) if (cue != WalkCue.READY) assertEquals(cue.line, cue.prompt(mask))
+        }
+        for (mask in listOf(-1, 0, 256)) assertEquals(WalkCue.READY.line, WalkCue.READY.prompt(mask))
+        assertFalse(enough.copy(count = 5, translated = 1).plan().title.contains("已达"))
+        assertFalse(enough.plan(room = false).title.contains("已达"))
+        assertFalse(enough.copy(unavailable = true).plan().title.contains("已达"))
+    }
+
     @Test fun linesFitThe450DpTextColumnAtNominalSize() {
         for (s in WalkSignal.values()) for (n in listOf(0,1,3,4,5,180))
             for (on in listOf(false,true)) for (pair in listOf(0,12)) {

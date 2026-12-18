@@ -19,7 +19,7 @@ internal enum class WalkCue(val line: String, val mark: WalkMark, val dwellMs: L
     EXTRA_LEFT("可直接重建，也可向左看金色圆环停一秒", WalkMark.LEFT),
     EXTRA_RIGHT("可直接重建，也可向右看金色圆环停一秒", WalkMark.RIGHT),
     ANGLE("换个角度看同一件家具的侧面，停稳一秒", WalkMark.AIM),
-    READY("可直接重建，想补细节就再看家具边缘停一秒", WalkMark.DONE),
+    READY("想扫全屋可慢慢环顾，想补细节就看家具侧面", WalkMark.DONE),
     ROOM("请看向墙脚和地面，等系统显示房间网格", WalkMark.AIM),
     ROLLING("继续观察会更新已有取景，视角数不再增加", WalkMark.DONE),
     ENDED("采集已停，选下方的重建方式继续", WalkMark.DONE),
@@ -28,6 +28,18 @@ internal enum class WalkCue(val line: String, val mark: WalkMark, val dwellMs: L
     STEADY("放慢转头，对准想画的地方停一秒", WalkMark.STILL, 450),
     LEFT("想多画一处，可慢慢看向左侧，停一秒", WalkMark.LEFT, 1100),
     RIGHT("想多画一处，可慢慢看向右侧，停一秒", WalkMark.RIGHT, 1100)
+}
+
+/** Counts refer to headings of retained views. They say nothing about
+ * whether every surface was visible. Never replace a live arrow or a hold. */
+internal fun WalkCue.prompt(seen: Int): String {
+    if (this != WalkCue.READY || seen !in 1..255) return line
+    val n = Integer.bitCount(seen)
+    return when (n) {
+        1, 2 -> "已看 $n 个方向 · 想扫全屋可慢慢转头看看两侧"
+        in 3..6 -> "已看 $n 个方向 · 可斜看桌沿，让物件四周露出桌面"
+        else -> "已看 $n 个方向 · 可换个角度看看家具侧面和边缘"
+    }
 }
 
 internal data class WalkPlan(
@@ -76,7 +88,9 @@ internal fun DepthHint.walkPlan(
         WalkCue.EXIT -> "深度暂不可用"
         WalkCue.ROLLING -> "已满 $count 个视角 · 可直接重建"
         WalkCue.ROOM -> "已有 $count 个视角  ·  等待房间网格"
-        WalkCue.READY, WalkCue.ENDED -> if (canUsePc) "可选本机或电脑重建  ·  已采 $count 个视角"
+        WalkCue.READY -> if (canUsePc) "已达最低取景量 · $count 视角 · 本机或电脑重建"
+            else "已达最低取景量 · $count 视角 · 可本机重建"
+        WalkCue.ENDED -> if (canUsePc) "可选本机或电脑重建  ·  已采 $count 个视角"
             else "可本机重建  ·  已采 $count 个视角"
         WalkCue.SHIFT -> "已采 $count 个视角  ·  还需侧移"
         else -> "行走精扫  ·  已采 $count / 5 个视角"
