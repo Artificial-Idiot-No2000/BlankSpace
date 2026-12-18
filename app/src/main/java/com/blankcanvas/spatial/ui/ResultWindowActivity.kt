@@ -1,351 +1,462 @@
 package com.blankcanvas.spatial.ui
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.clip
+import com.blankcanvas.spatial.core.mesh.WorldVisualStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.blankcanvas.spatial.core.BlankCanvasCoordinator
+import com.blankcanvas.spatial.core.BlankCanvasCoordinator as Studio
 import com.blankcanvas.spatial.core.ResultWindowTab
-import com.blankcanvas.spatial.core.battle.AppMode
-import com.blankcanvas.spatial.core.battle.BattleRank
-import com.blankcanvas.spatial.ui.theme.CloudCrystalSectionCard
-import com.blankcanvas.spatial.ui.theme.CloudCrystalTokens
-import com.blankcanvas.spatial.ui.theme.GlassSegmentPill
-import com.blankcanvas.spatial.ui.theme.StatBadge
-import com.blankcanvas.spatial.ui.theme.TerritoryTugBar
-import com.blankcanvas.spatial.ui.theme.registerSpatialUiSurface
-import com.pico.spatial.ui.design.Button
-import com.pico.spatial.ui.design.ButtonDefaults
-import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.vibrant.Vibrant
-import com.pico.spatial.ui.foundation.vibrant.withVibrant
-import com.pico.spatial.ui.graphics.Vibrant
+import com.blankcanvas.spatial.core.battle.*
+import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
+import com.blankcanvas.spatial.core.battle.BattlePhase
+import com.blankcanvas.spatial.core.battle.BattleResult
+import com.blankcanvas.spatial.core.paint.BrushType
+import com.blankcanvas.spatial.core.paint.WorkCard
+import com.blankcanvas.spatial.core.paint.SavePhase
+import com.blankcanvas.spatial.ui.theme.*
+import com.pico.spatial.ui.foundation.layout.offset as depthOffset
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * Window 3: Battle Settlement & Artwork Snapshot Gallery (Cloud Crystal WindowContainer).
- * Opened on demand when a 90s Territory Battle ends or when the user opens the Gallery.
- */
+private fun percent(value: Float) = areaLabel(value)
+
 @Composable
 fun ResultWindowContent(modifier: Modifier = Modifier) {
-    val activeTab by BlankCanvasCoordinator.resultTab.collectAsState()
-    val battleState by BlankCanvasCoordinator.battleState.collectAsState()
-    val snapshots by BlankCanvasCoordinator.snapshots.collectAsState()
-    val areaStats by BlankCanvasCoordinator.areaStats.collectAsState()
+    DisposableEffect(Unit) {
+        Studio.isResultMounted = true
+        onDispose { Studio.isResultMounted = false }
+    }
+    val activeTab by Studio.resultTab.collectAsState()
+    val battle by Studio.battleState.collectAsState()
+    val snapshots by Studio.snapshots.collectAsState()
+    val area by Studio.areaStats.collectAsState()
+    val summary = activeTab == ResultWindowTab.BATTLE_SUMMARY
+    val locked by Studio.isSpaceLocked.collectAsState()
+    val busy by Studio.libraryBusy.collectAsState()
+    val ready = locked && area.chunkCount > 0 && battle.phase != BattlePhase.ACTIVE && !busy
+    var legacy by remember(activeTab) { mutableStateOf<WorkCard?>(null) }
+    var deleting by remember(activeTab) { mutableStateOf<WorkCard?>(null) }
 
-    val playerColor = Color(battleState.teamPreset.playerArgb)
-    val aiColor = Color(battleState.teamPreset.aiArgb)
-
-    Column(
-        modifier = modifier
-            .registerSpatialUiSurface("result_window")
-            .fillMaxSize()
-            .clip(RoundedCornerShape(24.dp))
-            .background(CloudCrystalTokens.WindowBackdrop)
-            .border(1.5.dp, CloudCrystalTokens.WindowBorder, RoundedCornerShape(24.dp))
-            .verticalScroll(rememberScrollState())
-            .padding(22.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        // Title & Close Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "BlankCanvas · 结算与画廊",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = CloudCrystalTokens.TextPrimary,
-            )
-            GlassSegmentPill(
-                label = "关闭窗口",
-                selected = false,
-                accentColor = CloudCrystalTokens.AccentMagenta,
-                onClick = { BlankCanvasCoordinator.closeResultWindow() },
-            )
+    Column(modifier.registerSpatialUiSurface("result_window").fillMaxSize().clip(StudioShape)
+        .background(StudioGlass, StudioShape).border(1.dp, Color.White.copy(.2f), StudioShape)
+        .padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        val old = legacy
+        if (old != null) {
+            ConfirmCanvasAction("载入旧版作品", "旧版作品没有房间定位信息。仅在原房间载入，错位可撤销。", cancel = { legacy = null }) {
+                legacy = null
+                Studio.loadWork(old, allowLegacy = true)
+            }
+            return@Column
         }
-
-        // Tab Switcher
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            GlassSegmentPill(
-                label = "对战结算报告",
-                selected = activeTab == ResultWindowTab.BATTLE_SUMMARY,
-                accentColor = CloudCrystalTokens.AccentGold,
-                onClick = { BlankCanvasCoordinator.openResultWindow(ResultWindowTab.BATTLE_SUMMARY) },
-                modifier = Modifier.weight(1f),
-            )
-            GlassSegmentPill(
-                label = "涂色作品画廊 (${snapshots.size})",
-                selected = activeTab == ResultWindowTab.SNAPSHOT_GALLERY,
-                accentColor = CloudCrystalTokens.AccentCyan,
-                onClick = { BlankCanvasCoordinator.openGalleryWindow() },
-                modifier = Modifier.weight(1f),
-            )
+        val pending = deleting
+        if (pending != null) {
+            ConfirmCanvasAction("移入回收站", "将「${pending.title}」移入回收站？之后仍可恢复。", cancel = { deleting = null }) {
+                deleting = null
+                Studio.deleteSnapshot(pending)
+            }
+            return@Column
         }
-
-        if (activeTab == ResultWindowTab.BATTLE_SUMMARY) {
-            val result = battleState.lastResult
-            if (result == null) {
-                CloudCrystalSectionCard(title = "尚未完成对战") {
-                    Text(
-                        text = "切换到「白界争锋」并完成一局 90 秒占地对决后，这里将展示 S/A/B/C 评级、真实几何涂色面积和分语义战报。",
-                        fontSize = 14.sp,
-                        color = CloudCrystalTokens.TextSecondary,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Button(
-                        onClick = { BlankCanvasCoordinator.startTerritoryBattle() },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CloudCrystalTokens.AccentCyan,
-                            contentColor = Color(0xFF0A101C),
-                        ),
-                    ) {
-                        Text(text = "立即开启 90 秒白界争锋", fontWeight = FontWeight.Bold)
-                    }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StudioKey("战绩", Modifier.width(114.dp), summary, icon = Glyph.Match) {
+                Studio.openResultWindow(ResultWindowTab.BATTLE_SUMMARY)
+            }
+            StudioKey("作品库", Modifier.width(114.dp), !summary, icon = Glyph.Gallery) {
+                Studio.openGalleryWindow()
+            }
+            val message by Studio.welcomeToastText.collectAsState()
+            val status by Studio.library.saveStatus.collectAsState()
+            val failed = !summary && status.phase == SavePhase.FAILED
+            val feedback = when {
+                failed -> "保存失败 · 已保留画布"
+                !summary && status.writing -> status.label()
+                busy -> "正在处理…"
+                else -> message.orEmpty()
+            }
+            Label(feedback, 15, color = if (failed) Coral else Ice, modifier = Modifier.weight(1f))
+            if (failed) StudioKey("重试保存", active = true, tint = Coral, enabled = !busy) { Studio.library.retrySave() }
+            else if (!summary) StudioKey("保存当前作品", enabled = ready) { Studio.saveCurrentSnapshot() }
+            IconKey(Glyph.Close) { Studio.closeResultWindow() }
+        }
+        if (!summary) {
+            Gallery(snapshots, ready, { legacy = it }) { deleting = it }
+            return@Column
+        }
+        val result = battle.lastResult
+        if (result == null) {
+            BookPanel()
+            Spacer(Modifier.weight(1f))
+            StudioKey("开始对战", Modifier.fillMaxWidth(), active = true, enabled = ready) {
+                Studio.startTerritoryBattle()
+            }
+            return@Column
+        }
+        Scorecard(result)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StudioKey(if (result.options.partnership==Partnership.SOLO) "再来一局" else "双人房间",
+                Modifier.weight(1f).depthOffset(8.dp), active = true, enabled = ready) {
+                if (result.options.partnership==Partnership.SOLO) Studio.rematch()
+                else {
+                    Studio.setAppMode(AppMode.BATTLE)
+                    Studio.closeResultWindow()
+                    Studio.openToolboxWindow()
                 }
-            } else {
-                val rankColor = when (result.rank) {
-                    BattleRank.S -> CloudCrystalTokens.AccentGold
-                    BattleRank.A -> CloudCrystalTokens.AccentCyan
-                    BattleRank.B -> CloudCrystalTokens.AccentEmerald
-                    BattleRank.C -> CloudCrystalTokens.AccentMagenta
-                }
+            }
+            if (result.options.kind==MatchKind.TERRITORY) StudioKey("保存战果", Modifier.weight(1f),
+                enabled = battle.phase == BattlePhase.FINISHED && !busy) {
+                Studio.saveCurrentSnapshot("争锋战果 ${result.rank.badge}级") { Studio.openGalleryWindow() }
+            }
+            StudioKey("回到创作", Modifier.weight(1f)) {
+                Studio.setAppMode(AppMode.CREATIVE)
+                Studio.closeResultWindow()
+            }
+        }
+    }
+}
 
-                // Hero Result Card with S/A/B/C Rank Medallion
-                CloudCrystalSectionCard(
-                    title = result.winner.titleZh,
-                    subtitle = "${result.difficulty.labelZh}难度 · ${result.spiritCount} 只精灵",
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(76.dp)
-                                .clip(CircleShape)
-                                .background(rankColor.copy(alpha = 0.22f))
-                                .border(3.dp, rankColor, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = result.rank.badge,
-                                fontSize = 36.sp,
-                                fontWeight = FontWeight.Black,
-                                color = rankColor,
-                            )
+@Composable
+private fun BookPanel() {
+    val book by Studio.book.collectAsState()
+    val daily=DailyGoal.current()
+    Pane(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            listOf("对战" to "${book.games} 场","获胜" to "${book.wins} 场","当前连胜" to book.streak.toString(),
+                "最高连胜" to book.longest.toString()).forEach { (label,value) ->
+                Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    Label(label, 15, color = Mist)
+                    Label(value, 21, color = Ice, bold = true)
+                }
+            }
+        }
+        Label("占地最高 ${percent(book.coverage*.01f)}    ·    精准最高 ${book.points} 分", 16)
+        if (book.recent.isNotBlank()) Label("最近    "+book.recent.toList().joinToString("   "), 15, color = Mist)
+        Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            for (badge in Medal.entries) {
+                val on=book.owns(badge)
+                Box(Modifier.weight(1f).height(40.dp)
+                    .background(if(on) Color(0xFF624F3D) else Color.White.copy(.05f),CircleShape),
+                    contentAlignment=Alignment.Center) {
+                    Label((if(on) "★  " else "")+badge.title, 15, color = if(on) Color(0xFFFFD68D) else Mist, bold = on)
+                }
+            }
+        }
+        Label("今日挑战    ${daily.kind.label} · ${daily.title}    "+if (book.day==daily.day) "已完成" else "待完成", 15, color = if(book.day==daily.day) Ice else Pearl)
+    }
+}
+
+@Composable
+private fun ColumnScope.Scorecard(result: BattleResult) {
+    val palette=BlankCanvasPalette.teamPresets.firstOrNull {it.id==result.teamId} ?: BlankCanvasPalette.teamPresets.first()
+    val player=Color(palette.playerArgb)
+    val ai=Color(palette.aiArgb)
+    val precision=result.options.kind==MatchKind.PRECISION
+    val solo=result.options.partnership==Partnership.SOLO
+    val a=if(precision) result.finalPoints.toFloat() else result.playerPercent
+    val b=if(precision) result.score.opponent.toFloat() else result.aiPercent
+    val title=if(result.options.practice) "自由练习报告" else if(result.early) "提前结算 · 不计战绩" else result.headline
+    val rival=if(result.options.partnership==Partnership.DUEL) "对方" else "精灵"
+    val self=if(result.options.partnership==Partnership.TEAM) "合作" else "我方"
+    var details by remember(result) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+        Box(Modifier.size(74.dp),contentAlignment=Alignment.Center) {
+            BrushSample(BrushType.BOMB,Ice,Modifier.fillMaxSize())
+            Box(Modifier.depthOffset(16.dp).size(46.dp).background(Ice,CircleShape),contentAlignment=Alignment.Center) {
+                Label(if(result.options.practice) "练" else result.rank.badge, 27, color = Ink, bold = true)
+            }
+        }
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+            Label(title, 22, color = Pearl, bold = true)
+            Label("${result.options.kind.label}  ·  ${result.options.partnership.label}  ·  ${result.duration} 秒  ·  ${result.difficulty.labelZh}", 15, color = Mist)
+        }
+        StudioKey(if(details) "本局详情" else "个人记录") { details=!details }
+    }
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        if (details) BookPanel() else {
+            Pane(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                    Label("$self    "+if(precision) "${result.finalPoints} 分" else percent(a), 21, color = player, bold = true)
+                    if(!result.options.practice) Label("$rival    "+if(precision) "${result.score.opponent} 分" else percent(b), 21, color = ai, bold = true)
+                }
+                if(!result.options.practice) TerritoryTugBar(a,b,player,ai,height=13.dp,relativeShareMode=precision || !solo)
+                if (precision) {
+                    val s=result.score
+                    Label("命中  ${s.hits} / ${s.shots}     ·     命中率 ${s.accuracy}%     ·     靶心 ${s.centers}     ·     最高连击 ${s.longest}", 16)
+                } else Label("本地占地 ${"%.2f".format(result.playerAreaSqm)} m²     ·     击晕 ${result.spiritBurstsTriggered} 次     ·     房间覆盖 ${percent(result.totalCoveragePercent)}", 16)
+                if (!solo) Label(if(precision) "个人 ${result.score.points} 分    ·    另一位玩家 ${result.peer.points} 分"
+                    else "个人 ${percent(result.personalPercent)}    ·    另一位玩家 ${percent(result.peer.paint*.01f)}", 15, color = Mist)
+                val challenge=result.options.challenge?.let {DailyGoal.current(it)}
+                if(challenge!=null) Label("今日 · ${challenge.title}    "+if(challenge.met(result)) "已达成" else "未达成", 16, color = Ice, bold = true)
+            }
+            RoundBreakdown(result,player,ai)
+            if(!precision && solo) {
+                for (stat in result.semanticStats) Row(verticalAlignment=Alignment.CenterVertically) {
+                    Label(stat.group.displayNameZh, 15, color = Pearl, modifier=Modifier.width(90.dp))
+                    Label(percent(stat.playerPercent), 15, color = player, modifier=Modifier.width(72.dp))
+                    TerritoryTugBar(stat.playerPercent,stat.aiPercent,player,ai,height=9.dp,modifier=Modifier.weight(1f))
+                    Spacer(Modifier.width(16.dp))
+                    Label(percent(stat.aiPercent), 15, color = ai)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.EmptyState(icon: Glyph, title: String) {
+    Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically)) {
+        Mark(icon, Ice, 52)
+        Label(title, 20, color = Mist)
+    }
+}
+
+@Composable
+internal fun StudioInput(value: String, hint: String, modifier: Modifier, limit: Int = 36, change: (String) -> Unit) {
+    com.pico.spatial.ui.design.TextField(value, { change(it.replace("\n"," ").take(limit)) },
+        modifier, placeholder = { Label(hint, 15, color = Mist) },singleLine=true)
+}
+
+@Composable
+private fun ArtworkImage(card: WorkCard, modifier: Modifier) {
+    val image by produceState<android.graphics.Bitmap?>(null,card.id,card.timestampMs) {
+        value = null
+        value = Studio.thumbnail(card)
+    }
+    Box(modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xff10192c)),
+        contentAlignment=Alignment.Center) {
+        val bmp = image
+        if (bmp==null) SpatialPigmentOrb(Color(card.color),orbSize=50.dp,modifier=Modifier.depthOffset(8.dp))
+        else Image(bmp.asImageBitmap(),card.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+        if (card.draft) Label("草稿", 13, color = Ice, bold = true, modifier = Modifier.align(Alignment.TopStart).padding(10.dp))
+        if (card.favorite) Label("★", 21, color = Color(0xFFFFCF75), bold = true, modifier = Modifier.align(Alignment.TopEnd).padding(9.dp))
+    }
+}
+
+@Composable
+private fun ColumnScope.Gallery(snapshots: List<WorkCard>, ready: Boolean, legacy: (WorkCard) -> Unit, delete: (WorkCard) -> Unit) {
+    var filter by remember { mutableIntStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    var selection by remember { mutableStateOf<String?>(null) }
+    var extras by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var pendingPurge by remember { mutableStateOf<WorkCard?>(null) }
+    var curating by remember { mutableStateOf(false) }
+    var curated by remember { mutableStateOf<List<String>>(emptyList()) }
+    val busy by Studio.libraryBusy.collectAsState()
+    val fmt = remember { SimpleDateFormat("MM-dd  HH:mm", Locale.getDefault()) }
+    val item = snapshots.firstOrNull { it.id==selection }
+    if (item!=null) {
+        var editing by remember(item.id) { mutableStateOf(false) }
+        var title by remember(item.id,item.title) { mutableStateOf(item.title) }
+        val roomMatch = item.roomKey.isEmpty() || item.roomKey==Studio.library.roomKey
+        val style = WorldVisualStyle.entries.firstOrNull { it.id==item.style }?.shortNameZh ?: "经典白模"
+        val creative by Studio.appMode.collectAsState()
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+            StudioKey("返回作品库",enabled=!busy) {selection=null;extras=false}
+            Label(item.title, 19, color = Pearl, bold = true, modifier = Modifier.weight(1f))
+            StudioKey(if(extras) "详情" else "版本和导出",enabled=!busy) { extras=!extras;editing=false }
+            IconKey(Glyph.Trash,enabled=!busy) { delete(item) }
+        }
+        if (extras) {
+            val versions=snapshots.filter { it.family==item.family && !it.draft }
+            Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                Pane(Modifier.weight(1f).fillMaxHeight()) {
+                    Label("已保存的版本   ${versions.size}",17,bold=true)
+                    if(versions.isEmpty()) Label("将草稿另存为作品以保留版本",14,color=Mist)
+                    LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                        items(versions,key={it.id}) { work ->
+                            StudioKey(fmt.format(Date(work.timestampMs))+" · "+work.title.take(7),
+                                Modifier.fillMaxWidth(),work.id==item.id,enabled=!busy) {
+                                selection=work.id
+                                extras=false
+                            }
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "${result.rank.badge} 级评价 · ${result.rank.descZh}",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = CloudCrystalTokens.TextPrimary,
-                            )
-                            Text(
-                                text = result.winner.subtitleZh,
-                                fontSize = 13.sp,
-                                color = CloudCrystalTokens.TextSecondary,
-                            )
-                            Text(
-                                text = "全房间总覆盖率：${"%.1f".format(result.totalCoveragePercent)}%（${"%.1f".format(result.totalAreaSqm)} m²）",
-                                fontSize = 12.sp,
-                                color = CloudCrystalTokens.TextSecondary,
-                            )
-                        }
-                    }
-
-                    TerritoryTugBar(
-                        playerPercent = result.playerPercent,
-                        aiPercent = result.aiPercent,
-                        playerColor = playerColor,
-                        aiColor = aiColor,
-                        height = 20.dp,
-                        relativeShareMode = true,
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        StatBadge(
-                            label = "玩家面积 (${"%.1f".format(result.playerAreaSqm)}m²)",
-                            value = "${"%.1f".format(result.playerPercent)}%",
-                            accentColor = playerColor,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatBadge(
-                            label = "AI 面积 (${"%.1f".format(result.aiAreaSqm)}m²)",
-                            value = "${"%.1f".format(result.aiPercent)}%",
-                            accentColor = aiColor,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatBadge(
-                            label = "颜料爆裂次数",
-                            value = "${result.spiritBurstsTriggered}",
-                            accentColor = CloudCrystalTokens.AccentGold,
-                            modifier = Modifier.weight(1f),
-                        )
                     }
                 }
-
-                // Semantic Breakdown Recap
-                CloudCrystalSectionCard(title = "分语义战果明细") {
-                    result.semanticStats.forEach { stat ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = stat.group.displayNameZh,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = CloudCrystalTokens.TextPrimary,
-                            )
-                            Text(
-                                text = "玩家 ${"%.1f".format(stat.playerPercent)}% (${"%.2f".format(stat.playerAreaSqm)}m²)  vs  AI ${"%.1f".format(stat.aiPercent)}%",
-                                fontSize = 12.sp,
-                                color = CloudCrystalTokens.TextSecondary,
-                            )
-                        }
+                Pane(Modifier.weight(1f).fillMaxHeight()) {
+                    Label("携带与分享",17,bold=true)
+                    StudioKey("导出可编辑工程",Modifier.fillMaxWidth(),true,enabled=!busy) { Studio.exportWork(item) }
+                    StudioKey("导出笔迹延时 GIF",Modifier.fillMaxWidth(),enabled=!busy) { Studio.exportWork(item,true) }
+                    StudioKey("移入当前房间",Modifier.fillMaxWidth(),enabled=ready && item.triangles>0) {
+                        Studio.arrangeWorks(listOf(item),true)
                     }
+                    Label("迁移只复制可见笔迹，可重新摆放",14,color=Mist)
                 }
-
-                // Rematch & Save Actions
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = { BlankCanvasCoordinator.startTerritoryBattle() },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = playerColor,
-                            contentColor = Color(0xFF0A101C),
-                        ),
-                    ) {
-                        Text(text = "再来一局", fontWeight = FontWeight.Bold)
-                    }
-                    Button(
-                        onClick = {
-                            BlankCanvasCoordinator.saveCurrentSnapshot("争锋战果 ${result.rank.badge}级")
-                            BlankCanvasCoordinator.openGalleryWindow()
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(text = "保存战果快照")
-                    }
-                    Button(
-                        onClick = {
-                            BlankCanvasCoordinator.setAppMode(AppMode.CREATIVE)
-                            BlankCanvasCoordinator.closeResultWindow()
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(text = "回到自由创作")
+            }
+            StudioKey("返回详情",Modifier.fillMaxWidth(),enabled=!busy) { extras=false }
+            return
+        }
+        if (editing) {
+            Pane(Modifier.fillMaxWidth()) {
+                Label(if(item.draft) "为草稿取名，另存为作品" else "重命名作品", 18, bold=true)
+                StudioInput(title,"作品名称",Modifier.fillMaxWidth()) { title=it }
+                Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    StudioKey("取消",Modifier.weight(1f)) { editing=false; title=item.title }
+                    StudioKey("保存",Modifier.weight(1f),true,enabled=title.isNotBlank() && !busy) {
+                        editing=false
+                        Studio.library.revise(item,name=title)
+                        if(item.draft) {filter=0; selection=null;query=""}
                     }
                 }
             }
+            return
+        }
+        Row(Modifier.fillMaxWidth().height(202.dp),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+            ArtworkImage(item,Modifier.weight(1.05f).fillMaxHeight().depthOffset(8.dp))
+            Column(Modifier.weight(1f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                Label("$style    ·    ${fmt.format(Date(item.timestampMs))}", 15, color = Mist)
+                Label(if(roomMatch) "覆盖 ${percent(item.coveragePercent)}" else "不同房间 · 可预览笔迹", 15, color = Ice)
+                Spacer(Modifier.weight(1f))
+                StudioKey("立体预览与回放",Modifier.fillMaxWidth(),true,enabled=ready,icon=Glyph.Orbit) {
+                    Studio.present(item)
+                }
+                StudioKey("载入画布",Modifier.fillMaxWidth(),enabled=ready&&roomMatch) {
+                    if (item.roomKey.isEmpty()) legacy(item) else Studio.loadWork(item)
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            StudioKey(if (item.favorite) "已收藏" else "收藏",Modifier.weight(1f),item.favorite,
+                tint=Color(0xFFF6D599),enabled=!busy) {
+                Studio.library.revise(item,favorite=!item.favorite)
+                if(item.draft) {filter=1;selection=null;query=""}
+            }
+            StudioKey("重命名",Modifier.weight(1f),enabled=!busy) {editing=true}
+            StudioKey("复制",Modifier.weight(1f),enabled=!busy) {
+                Studio.library.revise(item,copy=true)
+                filter=0; selection=null; query=""
+            }
+            StudioKey("导出 PNG",Modifier.weight(1.2f),enabled=!busy) {Studio.present(item,false)}
+            StudioKey("导出 GLB",Modifier.weight(1.2f),enabled=!busy) {Studio.present(item,true)}
+        }
+        Label(when {
+            busy -> "正在处理作品…"
+            item.draft -> "收藏、重命名会将草稿另存为作品"
+            creative==AppMode.BATTLE -> "载入或预览将返回创作"
+            else -> "PNG 为透明背景  ·  GLB 含可见笔迹和已上色表面"
+        }, 14, color = Mist)
+        return
+    }
+    if (importing) {
+        Pane(Modifier.weight(1f).fillMaxWidth()) {
+            Label("导入可编辑工程",21,bold=true)
+            Label("选择白界导出的 .bcp 文件，作品会独立保存到作品库",16,color=Mist)
+            StudioKey("选择工程文件",Modifier.fillMaxWidth(),true,enabled=!busy) { Studio.pickDocument(project=true);importing=false }
+            Label("如果系统没有选择器，可将文件复制到设备的",15,color=Mist)
+            Label("Android/data/com.blankcanvas.spatial/files/Import",15,color=Ice)
+            StudioKey("读取文件夹中的最新工程",Modifier.fillMaxWidth(),enabled=!busy) {
+                Studio.pickDocument(project=true,inbox=true);importing=false
+            }
+        }
+        StudioKey("返回作品库",Modifier.fillMaxWidth()) { importing=false }
+        return
+    }
+    val discard=pendingPurge
+    if(discard!=null) {
+        ConfirmCanvasAction("永久删除","彻底移除「${discard.title}」的这个版本？此操作无法撤销。",
+            cancel={pendingPurge=null}) { Studio.library.retrieve(discard,true);pendingPurge=null }
+        return
+    }
+    Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        if(!curating) {
+            listOf("全部","收藏","草稿","回收站").forEachIndexed { i,name ->
+                StudioKey(name,Modifier.width(if(i==3) 78.dp else 60.dp),i==filter) {filter=i}
+            }
+            StudioInput(query,"搜索",Modifier.weight(1f)){query=it}
+            StudioKey("导入",enabled=!busy) { importing=true }
+            StudioKey("布展",enabled=ready && snapshots.isNotEmpty()) { curating=true;curated=emptyList();filter=0;query="" }
         } else {
-            // Snapshot Gallery Tab
-            CloudCrystalSectionCard(
-                title = "本地 JSON 空间作品快照",
-                subtitle = "当前覆盖率 ${"%.1f".format(areaStats.paintedPercent)}%",
-            ) {
-                Button(
-                    onClick = { BlankCanvasCoordinator.saveCurrentSnapshot() },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CloudCrystalTokens.AccentCyan,
-                        contentColor = Color(0xFF0A101C),
-                    ),
-                ) {
-                    Text(
-                        text = "保存当前空间涂色快照（导出为 JSON）",
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-
-                if (snapshots.isEmpty()) {
-                    Text(
-                        text = "暂无已保存的空间作品。在自由涂鸦或对战结束后点击上方按钮即可保存整间房间的涂色状态。",
-                        fontSize = 13.sp,
-                        color = CloudCrystalTokens.TextSecondary,
-                    )
-                } else {
-                    val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-                    snapshots.forEach { snap ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0x33101828))
-                                .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = snap.title,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                )
-                                Text(
-                                    text = "${fmt.format(Date(snap.timestampMs))} · 覆盖 ${"%.1f".format(snap.coveragePercent)}% · ${snap.paintedVertexCount} 染色顶点",
-                                    fontSize = 11.sp,
-                                    color = Color(0xCCFFFFFF),
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassSegmentPill(
-                                    label = "载入",
-                                    selected = true,
-                                    accentColor = CloudCrystalTokens.AccentEmerald,
-                                    onClick = { BlankCanvasCoordinator.loadSnapshot(snap) },
-                                )
-                                GlassSegmentPill(
-                                    label = "删除",
-                                    selected = false,
-                                    accentColor = CloudCrystalTokens.AccentMagenta,
-                                    onClick = { BlankCanvasCoordinator.deleteSnapshot(snap.id) },
-                                )
-                            }
-                        }
+            StudioKey("取消") { curating=false }
+            Label("点选 1 至 3 幅作品   ${curated.size}/3",17,modifier=Modifier.weight(1f),color=Ice)
+            StudioKey("进入展厅",active=true,enabled=ready && curated.isNotEmpty()) {
+                Studio.arrangeWorks(curated.mapNotNull { id -> snapshots.find { it.id==id } },false)
+            }
+        }
+    }
+    if(filter==3) {
+        val bin by Studio.library.discarded.collectAsState()
+        if(bin.isEmpty()) EmptyState(Glyph.Trash,"回收站是空的")
+        else LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+            items(bin.filter { it.title.contains(query.trim(),true) },key={it.id}) { card ->
+                Row(Modifier.fillMaxWidth().background(Ink.copy(.53f),RoundedCornerShape(18.dp)).padding(12.dp),
+                    horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Label(card.title,17,bold=true)
+                        Label(fmt.format(Date(card.timestampMs)),14,color=Mist)
                     }
+                    StudioKey("恢复",active=true,enabled=!busy){Studio.library.retrieve(card)}
+                    StudioKey("永久删除",enabled=!busy){pendingPurge=card}
                 }
             }
         }
+        return
+    }
+    val results = remember(snapshots, filter, query) {
+        snapshots.filter { (filter==0 || filter==1 && it.favorite || filter==2 && it.draft)
+            && it.title.contains(query.trim(),ignoreCase=true) }
+    }
+    if (results.isEmpty()) {
+        EmptyState(Glyph.Gallery,if(query.isBlank()) "这里还没有作品" else "没有匹配的作品")
+        return
+    }
+    key(filter,query) {
+        LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+            items(results.chunked(3),key={it.first().id}) { group ->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+                    for (card in group) key(card.id) {
+                        Column(Modifier.weight(1f).studioTarget(RoundedCornerShape(21.dp), !busy).background(if(curating && card.id in curated) Ice.copy(.24f) else Color.White.copy(.06f))
+                            .clickable(enabled=!busy) {
+                                if(curating) {
+                                    if(card.id in curated) curated=curated-card.id
+                                    else if(curated.size<3) curated=curated+card.id
+                                } else { selection=card.id; extras=false }
+                            }.padding(9.dp),
+                            verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                            ArtworkImage(card,Modifier.fillMaxWidth().height(112.dp).depthOffset(6.dp))
+                            Label((if(curating && card.id in curated) "✓  " else "")+card.title, 16, color = Pearl, bold = true)
+                            Label(fmt.format(Date(card.timestampMs)), 14, color = Mist)
+                        }
+                    }
+                    repeat(3-group.size) {Spacer(Modifier.weight(1f))}
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ExhibitControls(view: com.blankcanvas.spatial.core.paint.Viewing) {
+    val gallery = Studio.viewer
+    Row(Modifier.registerSpatialUiSurface("exhibition_controls").background(StudioGlass,StudioShape).padding(8.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        StudioKey(if(view.playing) "暂停 ${view.progress}%" else if(view.progress==100) "回放" else "继续",
+            active=view.playing) {gallery.play()}
+        StudioKey("旋转",active=view.spinning) { gallery.spin() }
+        StudioKey("缩小") {gallery.zoom(.78f)}
+        StudioKey("放大") {gallery.zoom(1.3f)}
+        StudioKey(if(view.full) "缩略" else "原尺寸",active=view.full) {gallery.fullSize()}
+        StudioKey("回正") {gallery.recenter(Studio.latestEyeOrigin, Studio.latestEyeForward)}
+        StudioKey("作品库",icon=Glyph.Gallery) {Studio.closeExhibition(true)}
+        IconKey(Glyph.Close) {Studio.closeExhibition()}
     }
 }

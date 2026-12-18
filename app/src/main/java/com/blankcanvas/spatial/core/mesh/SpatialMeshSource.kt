@@ -10,6 +10,7 @@ enum class MeshSourceMode(val labelZh: String, val labelEn: String) {
     AUTO("自动检测", "Auto Detect"),
     MOCK_ROOM("模拟器演练房间", "Simulator Studio"),
     REAL_DEVICE("真机空间网格", "Device Spatial Mesh"),
+    ATELIER("海滨画室", "Seaside Atelier"),
     CUSTOM_GALLERY("自定义画廊房间", "Custom Gallery JSON"),
 }
 
@@ -21,6 +22,8 @@ sealed class SpatialMeshEvent {
     data class ChunkUpdated(val chunk: SpatialMeshChunkData) : SpatialMeshEvent()
     data class ChunkRemoved(val chunkId: String) : SpatialMeshEvent()
     data object Cleared : SpatialMeshEvent()
+    /** Sent after the last chunk of a finite virtual room, never by a live sensor. */
+    data object RoomReady : SpatialMeshEvent()
 }
 
 /**

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">BlankCanvas</string>
+    <string name="app_name">零色空间</string>
     <string name="app_subtitle">Spatial White-World Graffiti &amp; Territory Battle</string>
     <string name="mode_creative">Creative Canvas</string>
     <string name="mode_battle">Territory Battle</string>

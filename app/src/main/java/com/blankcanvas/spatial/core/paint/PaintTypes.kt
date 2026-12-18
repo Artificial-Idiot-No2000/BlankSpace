@@ -267,6 +267,10 @@ object BlankCanvasPalette {
 
     val eraserSwatch: PaletteColor = swatches.last()
 
+    /** The eraser's display white is not a paint swatch. Keep the last real ink, including true white. */
+    fun drawingInk(selected: PaletteColor, recent: List<PaletteColor>): PaletteColor =
+        if (!selected.isEraser) selected else recent.firstOrNull { !it.isEraser } ?: swatches.first()
+
     /** 6 curated VR mood themes (36 harmonious studio pigments) for 1-tap aesthetic switching. */
     val moodThemes: List<PaletteMoodTheme> = listOf(
         PaletteMoodTheme(

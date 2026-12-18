@@ -19,6 +19,8 @@ spatial-foundation = { group = "com.pico.spatial.foundation", name = "foundation
 spatial-core = { group = "com.pico.spatial.core", name = "core" }
 spatial-tracking = { group = "com.pico.spatial.tracking", name = "tracking" }
 spatial-sense = { group = "com.pico.spatial.sense", name = "sense" }
+spatial-ml-securemr = { group = "com.pico.spatial.ml", name = "securemr" }
+spatial-ml-readback = { group = "com.pico.spatial.ml", name = "readback" }
 spatial-ui-platform = { group = "com.pico.spatial.ui", name = "platform" }
 spatial-ui-design = { group = "com.pico.spatial.ui", name = "design" }
 spatial-ui-foundation = { group = "com.pico.spatial.ui", name = "foundation" }

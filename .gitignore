@@ -10,3 +10,14 @@ captures/
 .cxx/
 *.apk
 *.aab
+.kotlin/
+**/__pycache__/
+.pc-venv/
+*.bscan
+*.bmesh
+*.p12
+*.jks
+*.keystore
+*.dpapi
+verification/stereo-feasibility/*.onnx
+verification/stereo-feasibility/*.aar

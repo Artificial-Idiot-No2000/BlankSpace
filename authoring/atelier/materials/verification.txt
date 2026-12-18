@@ -1,0 +1,5 @@
+oak      mean 241.70  p1 222.7  overscan 0.0015  across/inside 0.24 0.99  mip SD 6.40 6.17 5.67 4.80 3.91 3.19
+linen    mean 243.97  p1 228.0  overscan 0.0006  across/inside 0.93 1.16  mip SD 6.29 5.88 4.46 3.26 2.96 2.41
+lime     mean 243.84  p1 226.0  overscan 0.0010  across/inside 0.61 0.88  mip SD 5.77 5.55 5.24 4.89 4.51 4.08
+plaster  mean 245.58  p1 232.7  overscan 0.0001  across/inside 0.93 1.02  mip SD 4.05 3.80 3.44 3.13 2.83 2.47
+glaze    mean 244.12  p1 229.0  overscan 0.0005  across/inside 1.14 0.79  mip SD 5.17 5.01 4.78 4.55 4.33 3.94

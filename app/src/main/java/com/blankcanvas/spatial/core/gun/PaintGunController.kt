@@ -27,9 +27,8 @@ enum class GunHoldSource(val labelZh: String) {
 /**
  * 3D handheld Paint Blaster held in the player's hand / controller (or right-hand HMD assist in
  * emulator when no controller/hand is tracked), featuring:
- * - Matte obsidian blaster body, ergonomic grip, front nozzle barrel
- * - Glowing top paint tank & nozzle ring tinted dynamically with the active paint/team color
- * - Integrated holographic gun sight (ring + dot) mounted on the barrel rail
+ * - Ceramic airbrush with a fixed jet and a sliding, graduated paint cartridge
+ * - Pigment, nozzle band and rear lens follow the active brush or team colour
  * - Live aiming laser beam + 3D surface-aligned target reticle scaled to the current brush radius
  * - Smooth recoil spring animation on every spray pulse
  */
@@ -50,21 +49,52 @@ class PaintGunController {
         components.set(TransformComponent())
     }
 
-    private var bodyMat: UnlitMaterial? = null
-    private var trimMat: UnlitMaterial? = null
+    private val ownedMaterials = ArrayList<UnlitMaterial>()
     private var paintGlowMat: UnlitMaterial? = null
-    private var sightMat: UnlitMaterial? = null
     private var laserMat: UnlitMaterial? = null
     private var reticleRingMat: UnlitMaterial? = null
 
     private var laserBeamEntity: ModelEntity? = null
+    private var nibEntity: ModelEntity? = null
     private var reticleRingEntity: ModelEntity? = null
     private var reticleDotEntity: ModelEntity? = null
 
     private val ownedMeshes = ArrayList<MeshResource>()
     private var initialized = false
     private var targetVisible = true
+    internal var tracked = true
     private var visibilityScale = 1f
+    private var hiddenLastFrame = false
+    private var lastScale = Float.NaN
+    private var lastRecoil = Float.NaN
+    private var lastBeam = Float.NaN
+    // The fixed nozzle and cartridge share the hand tool's visual length and visibility.
+    // Only the cartridge receives spring displacement. Scale about the picking axis.
+    private val barrelFrame = Entity().apply {
+        setName("PaintGunFixedFrame")
+        components.set(TransformComponent())
+    }
+    private var frameScale = 1f
+    private var lastBarrelLength = Float.NaN
+        set(value) {
+            field = value
+            val size = if (contactReach > 0f) .001f else value / .215f
+            if (size == frameScale) return
+            barrelFrame.components[TransformComponent::class.java]?.apply {
+                setScaleVector(Vector3(size, size, size))
+                position = if (contactReach > 0f) Vector3(0f, -10f, 0f)
+                    else Vector3(0f, BARREL_HEIGHT * (1f - size), 0f)
+                frameScale = size
+            }
+        }
+    private var lastTool = HandTool.GUN
+    private var lastHand = false
+    private var handTool = HandTool.GUN
+    internal val contactReach get() = handTool.reach
+    internal val castLimit get() = if (tracked && contactReach > 0f) contactReach + NibContact.LIFT else 12f
+    private var lastRadius = Float.NaN
+    private var lastCursor: Vec3f? = null
+    private var lastCursorNormal: Vec3f? = null
 
     @Volatile
     var holdSource: GunHoldSource = GunHoldSource.HMD_ASSIST
@@ -86,142 +116,51 @@ class PaintGunController {
     fun initialize() {
         if (initialized) return
 
-        val obsidianMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.11f, 0.14f, 0.20f, 1.0f))
-            setApplyToneMapping(false)
-        }.also { bodyMat = it }
+        fun finish(color: Color4, mode: BlendingMode = BlendingMode.OPAQUE) =
+            UnlitMaterial.create(mode).also { ownedMaterials += it }.apply {
+                setBaseColor(color)
+                setApplyToneMapping(false)
+            }
 
-        val gunmetalMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.24f, 0.28f, 0.36f, 1.0f))
-            setApplyToneMapping(false)
-        }.also { trimMat = it }
+        val ceramic = finish(Color4.WHITE)
+        val glass = finish(Color4.WHITE, BlendingMode.TRANSPARENT).apply {
+            setDepthTest(true)
+            setDepthWrite(false)
+            setCullingMode(com.pico.spatial.core.ecs.resource.MaterialCullingMode.BACK)
+        }
+        val pigment = finish(toColor4(activeColor)).also { paintGlowMat = it }
+        val holoMat = finish(Color4(0f, .95f, 1f, 1f))
+        val beamMat = finish(Color4(activeColor.r, activeColor.g, activeColor.b, .65f),
+            BlendingMode.TRANSPARENT).also { laserMat = it }
+        val retMat = finish(toColor4(activeColor)).also { reticleRingMat = it }
 
-        val glowMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(toColor4(activeColor))
-            setApplyToneMapping(false)
-        }.also { paintGlowMat = it }
-
-        val holoMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.0f, 0.95f, 1.0f, 1.0f))
-            setApplyToneMapping(false)
-        }.also { sightMat = it }
-
-        val beamMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
-            setBaseColor(Color4(activeColor.r, activeColor.g, activeColor.b, 0.62f))
-            setApplyToneMapping(false)
-        }.also { laserMat = it }
-
-        val retMat = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(toColor4(activeColor))
-            setApplyToneMapping(false)
-        }.also { reticleRingMat = it }
+        fun part(parent: Entity, name: String, data: AirbrushGeometry.Part, material: UnlitMaterial) {
+            val mesh = data.upload(name).also { ownedMeshes += it }
+            parent.addChild(ModelEntity(mesh, material).apply {
+                setName(name)
+                components.set(TransformComponent())
+            })
+        }
+        part(barrelFrame, "GunBody", AirbrushGeometry.frame(), ceramic)
+        part(barrelFrame, "GunNozzleRing", AirbrushGeometry.accents(), pigment)
+        part(gunRecoilNode, "GunCartridgeCaps", AirbrushGeometry.fittings(), ceramic)
+        part(gunRecoilNode, "GunPaintTank", AirbrushGeometry.pigment(), pigment)
+        part(gunRecoilNode, "GunCartridgeGlass", AirbrushGeometry.glass(), glass)
 
         val rotX90 = Quat(Vector3(1f, 0f, 0f), (PI / 2.0).toFloat())
-        val gripTilt = Quat(Vector3(1f, 0f, 0f), 0.28f)
-
-        // 1. Gun receiver body
-        val bodyMesh = MeshResource.createBox(Vector3(0.048f, 0.054f, 0.19f), 0.008f).also { ownedMeshes += it }
-        gunRecoilNode.addChild(
-            ModelEntity(bodyMesh, obsidianMat).apply {
-                setName("GunBody")
-                components.set(TransformComponent().apply { position = Vector3(0f, 0.01f, -0.02f) })
-            },
-        )
-
-        // 2. Ergonomic grip
-        val gripMesh = MeshResource.createBox(Vector3(0.036f, 0.105f, 0.044f), 0.006f).also { ownedMeshes += it }
-        gunRecoilNode.addChild(
-            ModelEntity(gripMesh, obsidianMat).apply {
-                setName("GunGrip")
-                components.set(
-                    TransformComponent().apply {
-                        position = Vector3(0f, -0.055f, 0.045f)
-                        setQuaternion(gripTilt)
-                    },
-                )
-            },
-        )
-
-        // 3. Front barrel extending along -Z (createCylinder takes height, radius)
-        val barrelMesh = MeshResource.createCylinder(0.11f, 0.015f).also { ownedMeshes += it }
-        gunRecoilNode.addChild(
-            ModelEntity(barrelMesh, gunmetalMat).apply {
-                setName("GunBarrel")
-                components.set(
-                    TransformComponent().apply {
-                        position = Vector3(0f, 0.012f, -0.155f)
-                        setQuaternion(rotX90)
-                    },
-                )
-            },
-        )
-
-        // 4. Glowing paint canister tank on top of receiver (height=0.088m, radius=0.028m)
-        val tankMesh = MeshResource.createCylinder(0.088f, 0.028f).also { ownedMeshes += it }
-        gunRecoilNode.addChild(
-            ModelEntity(tankMesh, glowMat).apply {
-                setName("GunPaintTank")
-                components.set(
-                    TransformComponent().apply {
-                        position = Vector3(0f, 0.056f, 0.015f)
-                        setQuaternion(rotX90)
-                    },
-                )
-            },
-        )
-
-        // 5. Glowing muzzle ring (createTorus takes outerRingRadius, innerHoleRadius)
-        val nozzleRingMesh = MeshResource.createTorus(0.020f, 0.015f).also { ownedMeshes += it }
-        gunRecoilNode.addChild(
-            ModelEntity(nozzleRingMesh, glowMat).apply {
-                setName("GunNozzleRing")
-                components.set(
-                    TransformComponent().apply {
-                        position = Vector3(0f, 0.012f, -0.21f)
-                    },
-                )
-            },
-        )
-
-        // 6. Integrated holographic gun sight (ring + glowing center dot mounted on front rail)
-        val sightMountMesh = MeshResource.createBox(Vector3(0.022f, 0.018f, 0.022f), 0.003f).also { ownedMeshes += it }
-        gunRecoilNode.addChild(
-            ModelEntity(sightMountMesh, gunmetalMat).apply {
-                setName("GunSightMount")
-                components.set(TransformComponent().apply { position = Vector3(0f, 0.042f, -0.095f) })
-            },
-        )
-
-        val holoRingMesh = MeshResource.createTorus(0.024f, 0.020f).also { ownedMeshes += it }
-        gunRecoilNode.addChild(
-            ModelEntity(holoRingMesh, holoMat).apply {
-                setName("GunHoloSightRing")
-                components.set(TransformComponent().apply { position = Vector3(0f, 0.068f, -0.095f) })
-            },
-        )
-
-        val holoDotMesh = MeshResource.createSphere(0.0038f).also { ownedMeshes += it }
-        gunRecoilNode.addChild(
-            ModelEntity(holoDotMesh, glowMat).apply {
-                setName("GunHoloSightDot")
-                components.set(TransformComponent().apply { position = Vector3(0f, 0.068f, -0.095f) })
-            },
-        )
-
-        // 7. Aiming laser beam (unit height=1.0m, slender radius=2mm cylinder, scaled along Y to hit distance)
         val laserMesh = MeshResource.createCylinder(1.0f, 0.0020f).also { ownedMeshes += it }
         laserBeamEntity = ModelEntity(laserMesh, beamMat).apply {
             setName("GunAimLaserBeam")
             components.set(
                 TransformComponent().apply {
-                    position = Vector3(0f, 0.012f, -0.71f)
+                    position = Vector3(0f, 0.012f, -0.715f)
                     setQuaternion(rotX90)
                     setScaleVector(Vector3(1f, 1.0f, 1f))
                 },
             )
-        }.also { gunRecoilNode.addChild(it) }
+        }.also { gunRoot.addChild(it) }
 
-        // 8. 3D Surface Target Reticle (hollow ring: outer=1.0, innerHole=0.88 + center impact dot)
+        // Surface target stays independent of the mechanical recoil.
         val reticleRingMesh = MeshResource.createTorus(1.0f, 0.88f).also { ownedMeshes += it }
         reticleRingEntity = ModelEntity(reticleRingMesh, retMat).apply {
             setName("SurfaceReticleRing")
@@ -234,6 +173,7 @@ class PaintGunController {
             components.set(TransformComponent())
         }.also { reticleRoot.addChild(it) }
 
+        gunRoot.addChild(barrelFrame)
         gunRoot.addChild(gunRecoilNode)
         rootEntity.addChild(gunRoot)
         rootEntity.addChild(reticleRoot)
@@ -241,7 +181,9 @@ class PaintGunController {
     }
 
     fun setActiveColor(color: PaintColor, isEraser: Boolean = false) {
-        activeColor = if (isEraser) PaintColor.fromArgb(0xFF94A3B8.toInt()) else color
+        val next = if (isEraser) PaintColor.fromArgb(0xFF94A3B8.toInt()) else color
+        if (next == activeColor) return
+        activeColor = next
         val c4 = toColor4(activeColor)
         paintGlowMat?.setBaseColor(c4)
         reticleRingMat?.setBaseColor(c4)
@@ -270,6 +212,7 @@ class PaintGunController {
         source: GunHoldSource,
         eyeOrigin: Vec3f? = null,
     ) {
+        handTool = HandTool.GUN
         holdSource = source
         val fwdVec = rotation.rotateVector(Vector3(0f, 0f, -1f))
         val aim = Vec3f(fwdVec.x, fwdVec.y, fwdVec.z).normalized()
@@ -304,6 +247,29 @@ class PaintGunController {
         aimDirection = aim
     }
 
+    /** Use the tracked joint axis before the decorative barrel, including near boards. */
+    internal fun updateHandPose(pose: HandBarrel, rotation: Quat, left: Boolean) {
+        holdSource = if (left) GunHoldSource.HAND_LEFT else GunHoldSource.HAND_RIGHT
+        handTool = pose.tool
+        gunPosition = pose.position
+        gunRotation = rotation
+        muzzleOrigin = pose.origin
+        aimDirection = pose.direction
+    }
+
+    private fun showNib() {
+        val mat = paintGlowMat ?: return
+        val nib = nibEntity ?: ModelEntity(
+            MeshResource.createSphere(.004f).also { ownedMeshes += it }, mat
+        ).apply {
+            setName("HandBrushTip")
+            components.set(TransformComponent())
+            gunRoot.addChild(this)
+            nibEntity = this
+        }
+        nib.components[TransformComponent::class.java]?.position = Vector3(0f, BARREL_HEIGHT, -contactReach)
+    }
+
     /**
      * Advances recoil spring and updates the laser beam length + 3D surface target reticle.
      */
@@ -312,53 +278,97 @@ class PaintGunController {
         hitPoint: Vec3f?,
         hitNormal: Vec3f?,
         brushRadiusMeters: Float,
+        panelOpen: Boolean = false,
     ) {
         if (!initialized) return
         val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
         recoilAmount = max(0f, recoilAmount - dt * 7.5f)
-        val desiredScale = if (targetVisible) 1f else 0.001f
+        val desiredScale = if (targetVisible && tracked) 1f else 0.001f
         visibilityScale += (desiredScale - visibilityScale) * (dt * 11f).coerceAtMost(1f)
-        val hideGun = !targetVisible && visibilityScale < 0.02f
+        if (kotlin.math.abs(desiredScale - visibilityScale) < .0001f) visibilityScale = desiredScale
+        // Loss of tracking must remove the laser immediately. Scaling a tracked gun
+        // would displace its muzzle from the world-space ray used for drawing.
+        val hand = holdSource == GunHoldSource.HAND_LEFT || holdSource == GunHoldSource.HAND_RIGHT
+        if (!tracked || hand) visibilityScale = desiredScale
+        // Panels own the system pointer. Hide both the barrel and its separate world reticle
+        // immediately, keeping tracking and the requested scan/preview visibility intact.
+        val hideGun = panelOpen || !tracked || !targetVisible && visibilityScale < 0.02f
+        if (hideGun && hiddenLastFrame) return
+        hiddenLastFrame = hideGun
 
         gunRoot.components[TransformComponent::class.java]?.apply {
             if (hideGun) {
                 position = Vector3(0f, -10f, 0f)
                 setScaleVector(Vector3(0.001f, 0.001f, 0.001f))
+                lastScale = Float.NaN
             } else {
                 position = Vector3(gunPosition.x, gunPosition.y, gunPosition.z)
                 setQuaternion(gunRotation)
-                setScaleVector(Vector3(visibilityScale, visibilityScale, visibilityScale))
+                if (lastScale != visibilityScale) {
+                    setScaleVector(Vector3(visibilityScale, visibilityScale, visibilityScale))
+                    lastScale = visibilityScale
+                }
             }
         }
 
-        // Subtle kickback + upward muzzle kick when spraying
-        val kickZ = recoilAmount * 0.024f
-        val kickPitch = recoilAmount * 0.09f
-        gunRecoilNode.components[TransformComponent::class.java]?.apply {
-            position = Vector3(0f, 0f, kickZ)
-            setQuaternion(Quat(Vector3(1f, 0f, 0f), kickPitch))
+        val distance = hitPoint?.let { (it - muzzleOrigin).length() }
+        val direct = contactReach > 0f
+        // Shorten a hand-held model as it approaches a wall. The picking axis stays fixed.
+        val barrel = when {
+            direct -> FINGER_DEPTH
+            hand && distance != null -> (distance - .014f).coerceIn(.035f, .215f)
+            else -> .215f
+        }
+        val changed = lastTool != handTool || lastHand != hand || lastBarrelLength != barrel
+        if (lastTool != handTool) {
+            if (direct) showNib()
+            else nibEntity?.components?.get(TransformComponent::class.java)?.position = Vector3(0f, -10f, 0f)
+        }
+        if (changed || recoilAmount != lastRecoil) {
+            lastRecoil = recoilAmount
+            lastBarrelLength = barrel
+            lastHand = hand
+            lastTool = handTool
+            gunRecoilNode.components[TransformComponent::class.java]?.apply {
+                val size = if (direct) .001f else barrel / .215f
+                if (changed) setScaleVector(Vector3(size, size, size))
+                position = if (direct) Vector3(0f, -10f, 0f)
+                    else Vector3(0f, BARREL_HEIGHT * (1f - size), recoilAmount * .024f * size)
+                setQuaternion(Quat(Vector3(1f, 0f, 0f), if (hand) 0f else recoilAmount * .09f))
+            }
         }
 
-        val beamDist = if (hitPoint != null) {
-            (hitPoint - muzzleOrigin).length().coerceIn(0.15f, 7.0f)
-        } else {
-            4.5f
+        val beamDist = when {
+            direct -> (contactReach - FINGER_DEPTH).coerceAtLeast(.001f)
+            distance == null -> 4.5f
+            hand -> (distance - barrel).coerceIn(.001f, 7f)
+            else -> distance.coerceIn(.15f, 7f)
         }
 
-        laserBeamEntity?.components?.get(TransformComponent::class.java)?.apply {
-            position = Vector3(0f, 0.012f, -0.21f - beamDist * 0.5f)
-            setScaleVector(Vector3(1f, beamDist, 1f))
+        if (changed || beamDist != lastBeam) {
+            lastBeam = beamDist
+            laserBeamEntity?.components?.get(TransformComponent::class.java)?.apply {
+                val thickness = if (handTool == HandTool.PEN) 1.8f else 1f
+                position = Vector3(0f, BARREL_HEIGHT, -barrel - beamDist * .5f)
+                setScaleVector(Vector3(thickness, beamDist, thickness))
+            }
         }
 
         val reticleT = reticleRoot.components[TransformComponent::class.java]
         if (!hideGun && hitPoint != null && reticleT != null) {
             val rawNorm = (hitNormal ?: (aimDirection * -1f)).normalized()
             val normal = if (rawNorm.dot(muzzleOrigin - hitPoint) < 0f) rawNorm * -1f else rawNorm
-            val offsetPos = hitPoint + normal * 0.008f
-            reticleT.position = Vector3(offsetPos.x, offsetPos.y, offsetPos.z)
-            reticleT.setQuaternion(quatFromZToNormal(normal))
+            if (lastCursor != hitPoint || lastCursorNormal != normal) {
+                val offsetPos = hitPoint + normal * 0.008f
+                reticleT.position = Vector3(offsetPos.x, offsetPos.y, offsetPos.z)
+                if (lastCursorNormal != normal) reticleT.setQuaternion(quatFromZToNormal(normal))
+                lastCursor = hitPoint
+                lastCursorNormal = normal
+            }
 
             val ringRadius = brushRadiusMeters.coerceIn(0.005f, 0.24f)
+            if (ringRadius == lastRadius) return
+            lastRadius = ringRadius
             reticleRingEntity?.components?.get(TransformComponent::class.java)?.apply {
                 setScaleVector(Vector3(ringRadius, ringRadius, ringRadius))
             }
@@ -366,8 +376,10 @@ class PaintGunController {
             reticleDotEntity?.components?.get(TransformComponent::class.java)?.apply {
                 setScaleVector(Vector3(dotScale, dotScale, dotScale))
             }
-        } else if (reticleT != null) {
+        } else if (reticleT != null && (lastCursor != null || lastCursorNormal == null)) {
             reticleT.position = Vector3(0f, -10f, 0f)
+            lastCursor = null
+            lastCursorNormal = Vec3f.ZERO
         }
     }
 
@@ -375,6 +387,15 @@ class PaintGunController {
         runCatching { rootEntity.destroy() }
         ownedMeshes.forEach { runCatching { it.close() } }
         ownedMeshes.clear()
+        ownedMaterials.forEach { runCatching { it.close() } }
+        ownedMaterials.clear()
+        paintGlowMat = null
+        laserMat = null
+        reticleRingMat = null
+        laserBeamEntity = null
+        nibEntity = null
+        reticleRingEntity = null
+        reticleDotEntity = null
         initialized = false
     }
 

@@ -94,7 +94,7 @@ data class PaintColor(
  *
  * Positions and normals are stored in world space (meters, right-handed Y-up) with 3 floats per vertex.
  */
-class SpatialMeshChunkData(
+class SpatialMeshChunkData @JvmOverloads constructor(
     val id: String,
     val displayName: String,
     val positions: FloatArray,
@@ -105,7 +105,31 @@ class SpatialMeshChunkData(
     val contourEdges: IntArray = IntArray(0),
     val hasExtractedContours: Boolean = contourEdges.isNotEmpty(),
     val sourceGroupId: String = id,
+    internal val regions: MeshRegions? = null,
+    val atelier: AtelierSurface? = null,
 ) {
+    /** New saves address both sides of a seam separately. Old vertex records cover both. */
+    internal fun canRestore(index: Int) = regions?.seams?.let { it.resolve(index,indices) >= 0 }
+        ?: (index in 0 until vertexCount)
+
+    internal inline fun forSavedVertex(index: Int, earlier: Boolean = false, action: (Int) -> Unit) {
+        val seams = regions?.seams
+        if (seams == null) {
+            if (index in 0 until vertexCount) action(index)
+        } else {
+            val aliases = seams.aliases(index,earlier)
+            if (aliases!=null) {
+                for (k in aliases) action(indices[k])
+                return
+            }
+            var v = seams.resolve(index,indices)
+            while (v >= 0) {
+                action(v)
+                v = seams.nextLegacy(index,v)
+            }
+        }
+    }
+
     val vertexCount: Int
         get() = positions.size / 3
 

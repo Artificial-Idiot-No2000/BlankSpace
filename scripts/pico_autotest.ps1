@@ -32,7 +32,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$AdbExe = "C:\Users\Ethan\AppData\Local\Android\Sdk\platform-tools\adb.exe"
+$SdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { "$env:LOCALAPPDATA\Android\Sdk" }
+$AdbExe = Join-Path $SdkRoot 'platform-tools\adb.exe' 
 if (-not (Test-Path $AdbExe)) { $AdbExe = "adb" }
 $AppPkg = "com.blankcanvas.spatial"
 $LaunchActivity = "$AppPkg/.platform.LaunchActivity"

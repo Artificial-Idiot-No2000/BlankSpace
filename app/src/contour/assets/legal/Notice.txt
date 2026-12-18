@@ -1,0 +1,5 @@
+NVIDIA C-Fast-FoundationStereo (unmodified ONNX model)
+Licensed by NVIDIA Corporation under the NVIDIA Open Model License
+https://huggingface.co/nvidia/c-fast-foundationstereo
+
+Microsoft ONNX Runtime 1.23.2, MIT license (ONNX-Runtime.txt)

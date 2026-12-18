@@ -26,7 +26,12 @@ echo   Dir : %PICO_EMULATOR_DIR%
 echo ============================================================
 
 pushd "%PICO_EMULATOR_DIR%"
-call "%PICO_EMULATOR_DIR%\start-emulator.bat" %*
+:: Leave room for the host and GPU on 16 GB machines. Explicit arguments pass through unchanged.
+if "%~1"=="" (
+    call "%PICO_EMULATOR_DIR%\start-emulator.bat" -memory 4096
+) else (
+    call "%PICO_EMULATOR_DIR%\start-emulator.bat" %*
+)
 popd
 
 endlocal

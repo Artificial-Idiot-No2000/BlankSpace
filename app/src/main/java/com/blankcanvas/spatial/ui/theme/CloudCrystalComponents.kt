@@ -39,6 +39,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.blankcanvas.spatial.core.HistoryHold
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -46,6 +55,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import com.blankcanvas.spatial.ui.stage.viewPoint
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -54,7 +64,6 @@ import androidx.compose.ui.unit.sp
 import com.blankcanvas.spatial.core.BlankCanvasCoordinator
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.foundation.material.backgroundMaterial
 import com.pico.spatial.ui.foundation.vibrant.Vibrant
 import com.pico.spatial.ui.foundation.vibrant.withVibrant
@@ -73,12 +82,12 @@ object CloudCrystalTokens {
     val WindowBackdrop = Color(0xEB0B111E)
     val WindowBorder = Color(0x80475569)
     val CardSurface = Color(0xE6131C2E)
-    val CardBorder = Color(0x66475569)
+    val CardBorder = Color(0x88526782)
     val SelectedBorder = Color(0xFFF8FAFC)
-    val UnselectedPillFill = Color(0xCC1E293B)
+    val UnselectedPillFill = Color(0xED243249)
     val DarkPillFill = Color(0xE60F172A)
     val TextPrimary = Color(0xFFF8FAFC)
-    val TextSecondary = Color(0xFF94A3B8)
+    val TextSecondary = Color(0xFFB7C7DC)
     val TextOnAccent = Color(0xFF090E1A)
 
     val AccentCyan = Color(0xFF00D2FF)
@@ -138,15 +147,15 @@ fun CloudCrystalSectionCard(
 fun GlassSegmentPill(
     label: String,
     selected: Boolean,
-    accentColor: Color = CloudCrystalTokens.AccentCyan,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    accentColor: Color = CloudCrystalTokens.AccentCyan,
+    enabled: Boolean = true,
 ) {
     val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = modifier
-            .clip(shape)
-            .spatialHoverEffect()
+            .studioTarget(shape, enabled)
             .background(
                 if (selected) accentColor.copy(alpha = 0.92f) else CloudCrystalTokens.UnselectedPillFill,
             )
@@ -155,7 +164,7 @@ fun GlassSegmentPill(
                 color = if (selected) CloudCrystalTokens.SelectedBorder else CloudCrystalTokens.CardBorder,
                 shape = shape,
             )
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -163,7 +172,11 @@ fun GlassSegmentPill(
             text = label,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) CloudCrystalTokens.TextOnAccent else CloudCrystalTokens.TextPrimary,
+            color = when {
+                !enabled -> CloudCrystalTokens.TextSecondary.copy(alpha = 0.6f)
+                selected -> CloudCrystalTokens.TextOnAccent
+                else -> CloudCrystalTokens.TextPrimary
+            },
         )
     }
 }
@@ -174,17 +187,17 @@ fun TerritoryTugBar(
     aiPercent: Float,
     playerColor: Color,
     aiColor: Color,
+    modifier: Modifier = Modifier,
     height: Dp = 18.dp,
     relativeShareMode: Boolean = false,
-    modifier: Modifier = Modifier,
 ) {
     val pWeight: Float
     val aWeight: Float
     val emptyWeight: Float
     if (relativeShareMode) {
         val totalPainted = (playerPercent + aiPercent).coerceAtLeast(0f)
-        if (totalPainted > 0.005f) {
-            pWeight = (playerPercent / totalPainted * 100f).coerceIn(2f, 98f)
+        if (totalPainted > 0f) {
+            pWeight = (playerPercent / totalPainted * 100f).coerceIn(0f, 100f)
             aWeight = (100f - pWeight).coerceAtLeast(0f)
             emptyWeight = 0f
         } else {
@@ -244,8 +257,7 @@ fun ColorSwatchChip(
     Box(
         modifier = Modifier
             .size(chipSize)
-            .clip(CircleShape)
-            .spatialHoverEffect()
+            .studioTarget(CircleShape)
             .border(
                 width = if (selected) 2.5.dp else 1.dp,
                 color = if (selected) CloudCrystalTokens.SelectedBorder else CloudCrystalTokens.CardBorder,
@@ -278,12 +290,12 @@ fun ColorSwatchChip(
 fun GlassTrackSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
     accentColor: Color = CloudCrystalTokens.AccentCyan,
     thumbColor: Color = accentColor,
     gradientColors: List<Color>? = null,
     trackHeight: Dp = 10.dp,
     thumbSize: Dp = 20.dp,
-    modifier: Modifier = Modifier,
 ) {
     val clamped = value.coerceIn(0f, 1f)
     val latestOnChange by rememberUpdatedState(onValueChange)
@@ -403,6 +415,10 @@ fun Modifier.registerSpatialUiSurface(surfaceId: String): Modifier = composed {
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
+                if ((event.type == PointerEventType.Press || event.type == PointerEventType.Release) &&
+                    BlankCanvasCoordinator.isSpatialEmulator) {
+                    BlankCanvasCoordinator.recordPanelContact(event.changes.singleOrNull()?.viewPoint())
+                }
                 when (event.type) {
                     PointerEventType.Enter,
                     PointerEventType.Move -> {
@@ -413,7 +429,7 @@ fun Modifier.registerSpatialUiSurface(surfaceId: String): Modifier = composed {
                         BlankCanvasCoordinator.notifyUiInteraction(320L)
                     }
                     PointerEventType.Release -> {
-                        BlankCanvasCoordinator.notifyUiInteraction(260L)
+                        BlankCanvasCoordinator.releaseUiSurface(surfaceId)
                     }
                     PointerEventType.Exit -> {
                         BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, false)
@@ -549,9 +565,9 @@ fun SpatialColorWheel(
 @Composable
 fun SpatialPigmentOrb(
     color: Color,
+    modifier: Modifier = Modifier,
     isEraser: Boolean = false,
     orbSize: Dp = 66.dp,
-    modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier.size(orbSize),
@@ -611,53 +627,97 @@ fun SpatialPigmentOrb(
     }
 }
 
-/**
- * Tap + Press-and-Hold continuous repeat gesture (e.g., rapid continuous Undo without re-clicking).
- * Fires once immediately on pointer down, then repeats every [repeatIntervalMs] after [initialDelayMs]
- * while pressed, cancelling cleanly as soon as the pointer releases or leaves.
- */
-fun Modifier.pressAndHoldRepeat(
+/** On-press history steps with a small countdown on the active button only. */
+internal fun Modifier.pressAndHoldRepeat(
     enabled: Boolean,
-    initialDelayMs: Long = 350L,
-    repeatIntervalMs: Long = 115L,
+    label: String,
     onTrigger: () -> Boolean,
 ): Modifier = composed {
     val scope = rememberCoroutineScope()
     val latestEnabled by rememberUpdatedState(enabled)
     val latestOnTrigger by rememberUpdatedState(onTrigger)
-    pointerInput(Unit) {
+    var progress by remember { mutableFloatStateOf(0f) }
+    semantics {
+        role = Role.Button
+        contentDescription = label
+        if (enabled) onClick(label) { latestOnTrigger() } else disabled()
+    }.drawWithContent {
+        drawContent()
+        val fraction = progress
+        if (enabled && fraction > 0f) {
+            val diameter = (size.minDimension - 5.dp.toPx()).coerceAtLeast(0f)
+            drawArc(
+                color = Ice, startAngle = -90f, sweepAngle = 360f * fraction, useCenter = false,
+                topLeft = Offset((size.width - diameter) / 2, (size.height - diameter) / 2),
+                size = Size(diameter, diameter), style = Stroke(2.dp.toPx()),
+            )
+        }
+    }.pointerInput(Unit) {
         awaitPointerEventScope {
             while (true) {
                 val down = awaitPointerEvent(PointerEventPass.Main)
-                if (down.type == PointerEventType.Press && down.changes.any { it.pressed }) {
-                    down.changes.forEach { it.consume() }
-                    BlankCanvasCoordinator.notifyUiInteraction(320L)
-                    var repeatJob: kotlinx.coroutines.Job? = null
-                    if (latestEnabled) {
-                        val firstOk = latestOnTrigger()
-                        if (firstOk) {
-                            repeatJob = scope.launch {
-                                delay(initialDelayMs)
-                                while (isActive && latestEnabled) {
-                                    BlankCanvasCoordinator.notifyUiInteraction(320L)
-                                    val more = latestOnTrigger()
-                                    if (!more) break
-                                    delay(repeatIntervalMs)
-                                }
+                val emulator = BlankCanvasCoordinator.isSpatialEmulator
+                if (down.type == PointerEventType.Exit || emulator && down.type != PointerEventType.Press) continue
+                val pointer = down.changes.firstOrNull {
+                    it.pressed && if (emulator) !it.previousPressed
+                    else down.type == PointerEventType.Press || (!it.previousPressed && !it.isConsumed)
+                } ?: continue
+                pointer.consume()
+                BlankCanvasCoordinator.notifyUiInteraction(320L)
+                // This press belongs to this button, even if it just reached the end of history.
+                val pressedAt = android.os.SystemClock.uptimeMillis()
+                val repeatJob = if (latestEnabled && latestOnTrigger()) {
+                    if (emulator) android.util.Log.i("BlankCanvasPerf", "historyStep=press action=$label")
+                    scope.launch {
+                        val hold = HistoryHold(android.os.SystemClock.uptimeMillis(), emulator)
+                        while (isActive && latestEnabled) {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (!hold.stillHeld(now, BlankCanvasCoordinator.wasTriggerHeld)) break
+                            val remaining = hold.remaining(now)
+                            if (remaining > 0L) {
+                                progress = hold.progress(now)
+                                delay(minOf(remaining, 34L))
+                            } else {
+                                BlankCanvasCoordinator.notifyUiInteraction(320L)
+                                if (!latestOnTrigger()) break
+                                if (emulator) android.util.Log.i("BlankCanvasPerf",
+                                    "historyStep=repeat action=$label heldMs=${now - pressedAt}")
+                                hold.finishedStep(android.os.SystemClock.uptimeMillis())
                             }
                         }
                     }
-                    try {
-                        while (true) {
-                            val next = awaitPointerEvent(PointerEventPass.Main)
-                            if (next.type == PointerEventType.Exit || next.changes.none { it.pressed }) {
-                                break
-                            }
-                        }
-                    } finally {
-                        repeatJob?.cancel()
+                } else null
+                try {
+                    while (true) {
+                        val next = awaitPointerEvent(PointerEventPass.Main)
+                        if (next.type == PointerEventType.Exit ||
+                            next.changes.none { it.id == pointer.id && it.pressed }) break
                     }
+                } finally {
+                    repeatJob?.cancel()
+                    if (emulator) android.util.Log.i("BlankCanvasPerf",
+                        "historyStep=end action=$label heldMs=${android.os.SystemClock.uptimeMillis() - pressedAt}")
+                    progress = 0f
                 }
+            }
+        }
+    }
+}
+
+/** Replaces the window body so clicks cannot reach the controls behind a confirmation. */
+@Composable
+fun ConfirmCanvasAction(title: String, message: String, cancel: () -> Unit, confirm: () -> Unit) {
+    Box(Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.width(460.dp).background(Color.White.copy(.055f), StudioShape)
+                .border(1.dp, Color.White.copy(.14f), StudioShape).padding(26.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Label("$title？", 23, bold = true)
+            Text(text = message, color = Mist, fontSize = 17.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                StudioKey("取消", Modifier.weight(1f), action = cancel)
+                StudioKey(title, Modifier.weight(1f), active = true, tint = CloudCrystalTokens.AccentGold, action = confirm)
             }
         }
     }

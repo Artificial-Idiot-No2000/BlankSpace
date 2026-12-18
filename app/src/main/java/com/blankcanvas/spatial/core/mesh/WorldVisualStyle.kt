@@ -6,10 +6,10 @@ import kotlin.math.cos
 import kotlin.math.pow
 
 /**
- * Unified 4-World Spatial Art Direction Engine built on BlankCanvas's single internal scanned scene
+ * Unified Spatial Art Direction Engine built on BlankCanvas's single internal scanned scene
  * representation ([SpatialMeshChunkData]: positions, normals, [contourEdges], [vertexSemantics], [sourceGroupId]).
  *
- * Paired with [ProceduralStyleTextures] (dedicated seamless 512x512 textures per [SurfaceZone]:
+ * Paired with [ProceduralStyleTextures] (dedicated tiled textures and high-resolution murals per [SurfaceZone]:
  * WALL / FLOOR / CEILING / FURNITURE), `shadeUnpaintedVertex` outputs clean lighting & tint
  * multipliers (`FinalRGB = TextureRGB * VertexRGB`) so every world has genuine tactile craft at 60 FPS!
  */
@@ -107,11 +107,19 @@ enum class WorldVisualStyle(
         roomUvScale = 0.65f,
         furnitureUvScale = 1.15f,
         usesPbr = true,
-    );
+    ),
+    TIDAL_BAY("tidal_bay", "潮汐蓝湾", "潮汐蓝湾", "水光流纹与珊瑚色陶瓷",
+        0xFFF59471.toInt(), 0xFF17728B.toInt(), .08f,.28f,.35f,.04f,.21f,.26f,.51f,.89f),
+    MIST_BAMBOO("mist_bamboo", "雾隐竹林", "雾隐竹林", "青竹剪影与浅色编织亚麻",
+        0xFFD98A52.toInt(), 0xFF638D7D.toInt(), .17f,.26f,.21f,.12f,.23f,.17f,.44f,.93f),
+    STAR_ATLAS("star_atlas", "星夜图鉴", "星夜图鉴", "金色天球刻度与靛蓝星幕",
+        0xFFF3CC8C.toInt(), 0xFF24284B.toInt(), .56f,.50f,.75f,.49f,.37f,.58f,.49f,.82f);
+
+    val hasMobile: Boolean get() = this == TIDAL_BAY || this == MIST_BAMBOO || this == STAR_ATLAS
 
     /**
      * Computes lighting & subtle tint multiplier RGB bytes `[0..255]` multiplied against the zone's
-     * seamless 512x512 procedural texture (`FinalRGB = TextureRGB * VertexRGB`).
+     * procedural texture (`FinalRGB = TextureRGB * VertexRGB`).
      *
      * [isLargeFlatTop] is true ONLY on genuine large horizontal furniture tops (beds, tabletops,
      * cabinets, benches — NEVER on small plant leaves or curved vases!).
@@ -128,6 +136,18 @@ enum class WorldVisualStyle(
         isLargeFlatTop: Boolean = false,
     ): Triple<Int, Int, Int> = when (this) {
         PURE_WHITE_INK -> shadePureWhiteInk(nx, ny, nz)
+        TIDAL_BAY, MIST_BAMBOO, STAR_ATLAS -> {
+            if (category == SemanticCategory.WALL || category == SemanticCategory.CEILING) {
+                shadePureWhiteInk(nx,ny,nz)
+            } else {
+                // Diffuse sky and a cool bounce from below. Never applied to painted vertices.
+                val key = (-.49f*nx + .76f*ny + .41f*nz).coerceIn(-1f,1f)
+                val upper = (py/.7f).coerceIn(0f,1f)
+                val light = (.735f + .20f*key + .10f*upper).coerceIn(.47f,1f)
+                val bounce = (1f-light)*.15f
+                toRgbBytes(light,light + bounce*.25f,light+bounce)
+            }
+        }
         TOY_BRICK -> shadeToyTownLit(nx, ny, nz, category, groupHash, isLargeFlatTop)
         GOLDEN_AFTERNOON -> shadeGoldenAfternoonLit(px, py, pz, nx, ny, nz, category)
         SCIFI_DECK -> shadeSciFiDeckLit(py, nx, ny, nz, category)
@@ -263,13 +283,19 @@ enum class WorldVisualStyle(
 
         fun pickToyMaterialColor(category: SemanticCategory, groupHash: Int): Triple<Float, Float, Float> =
             when (category) {
-                SemanticCategory.WALL -> Triple(0.42f, 0.56f, 0.71f)
+                SemanticCategory.WALL, SemanticCategory.WINDOW, SemanticCategory.OPENING, SemanticCategory.COLUMN,
+            SemanticCategory.WALL_ART, SemanticCategory.BEAM -> Triple(0.42f, 0.56f, 0.71f)
                 SemanticCategory.CEILING -> Triple(0.90f, 0.84f, 0.74f)
-                SemanticCategory.FLOOR -> Triple(0.28f, 0.47f, 0.27f)
+                SemanticCategory.FLOOR, SemanticCategory.STAIRWAY -> Triple(0.28f, 0.47f, 0.27f)
                 SemanticCategory.TABLE -> Triple(0.82f, 0.20f, 0.18f)
                 SemanticCategory.SOFA -> Triple(0.84f, 0.58f, 0.33f)
+                SemanticCategory.BED -> Triple(0.66f, 0.72f, 0.84f)
                 SemanticCategory.CHAIR -> Triple(0.88f, 0.68f, 0.22f)
-                SemanticCategory.CABINET -> Triple(0.72f, 0.45f, 0.25f)
+                SemanticCategory.CABINET, SemanticCategory.DOOR -> Triple(0.72f, 0.45f, 0.25f)
+            SemanticCategory.CURTAIN -> Triple(0.46f, 0.65f, 0.84f)
+            SemanticCategory.PLANT -> Triple(0.90f, 0.78f, 0.57f)
+            SemanticCategory.SCREEN, SemanticCategory.REFRIGERATOR, SemanticCategory.WASHING_MACHINE,
+            SemanticCategory.AIR_CONDITIONER -> Triple(0.60f, 0.71f, 0.77f)
                 SemanticCategory.LAMP -> Triple(0.86f, 0.24f, 0.20f)
                 else -> TOY_FURNITURE_PALETTE[(groupHash and 0x7FFFFFFF) % TOY_FURNITURE_PALETTE.size]
             }

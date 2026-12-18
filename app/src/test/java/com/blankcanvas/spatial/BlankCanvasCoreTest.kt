@@ -2,6 +2,7 @@ package com.blankcanvas.spatial
 
 import com.blankcanvas.spatial.core.InputGuardLogic
 import com.blankcanvas.spatial.core.battle.AiSpiritAgent
+import com.blankcanvas.spatial.core.battle.AiSpiritHudState
 import com.blankcanvas.spatial.core.battle.BattleDifficulty
 import com.blankcanvas.spatial.core.battle.BattlePhase
 import com.blankcanvas.spatial.core.battle.BattleRank
@@ -47,6 +48,302 @@ import org.junit.Test
 import kotlin.random.Random
 
 class BlankCanvasCoreTest {
+
+    @Test
+    fun timelineSharesCleanPagesAndSurvivesEraseWrapAndClear() {
+        val count = 1024
+        val buffer = SurfacePaintBuffer(count)
+        val coords = FloatArray(count * 9)
+        coords.fill(2f, 512 * 9)
+        val colors = IntArray(count) { 0xff113355.toInt() }
+        buffer.restoreActiveSnapshot(SurfacePaintSnapshot(coords, colors))
+        val original = buffer.captureHistory()
+        assertEquals(512, buffer.eraseAt(Vec3f.ZERO, .1f, recordUndo = false))
+        buffer.clearDirty() // A GPU upload can precede the history commit.
+        val erased = buffer.captureHistory()
+        assertTrue(original.pages[1] === erased.pages[1])
+        assertEquals(512, erased.asSnapshot().triangleCount)
+        assertFalse(buffer.canUndo)
+        buffer.addPrecisionStroke(Vec3f.ZERO, Vec3f(0f,0f,1f), .02f,
+            PaintColor.fromArgb(BlankCanvasPalette.ELECTRIC_CYAN), PaintOwner.PLAYER,
+            SemanticCategory.WALL, Vec3f(0f,0f,1f), recordUndo = false)
+        val appended = buffer.captureHistory()
+        assertTrue(appended.pages[1] === original.pages[1])
+        assertTrue(appended.asSnapshot().triangleCount > 512)
+        assertFalse(buffer.canUndo)
+        buffer.clearAll()
+        assertEquals(0, buffer.captureHistory().asSnapshot().triangleCount)
+        assertTrue(original.asSnapshot().triangleCoords.contentEquals(coords))
+        assertTrue(original.asSnapshot().triangleArgb.contentEquals(colors))
+        buffer.restoreActiveSnapshot(original.asSnapshot())
+        assertTrue(buffer.captureHistory().asSnapshot().triangleCoords.contentEquals(coords))
+    }
+
+    @Test
+    fun roomPreparationPreservesTriangleWindingAndVertexData() {
+        for (data in MockRoomMeshSource.buildDefaultStudioRoom()) {
+            val chunk = PaintableChunk(data)
+            val parts = chunk.roomZones.filterNotNull()
+            val expected = data.indices.asList().chunked(3).groupingBy { it }.eachCount()
+            val actual = parts.flatMap { part ->
+                assertEquals(part.vertices.size * 10, part.geometry.size)
+                assertEquals(part.vertices.size * 4, part.white?.size)
+                for (i in part.vertices.indices) {
+                    val src = part.vertices[i] * 3
+                    for (axis in 0..2) {
+                        assertEquals(data.positions[src+axis], part.geometry[i*10+axis], 0f)
+                        assertEquals(data.normals[src+axis], part.geometry[i*10+3+axis], 0f)
+                    }
+                    for (slot in 6..9) assertTrue(part.geometry[i*10+slot].isFinite())
+                }
+                part.indices.map { part.vertices[it] }.chunked(3)
+            }.groupingBy { it }.eachCount()
+            assertEquals(expected, actual)
+        }
+    }
+
+    @Test
+    fun paintPagesTrackEraseUndoRejectOverflowAndSmallerLoads() {
+        val size = SurfacePaintBuffer.PAGE_TRIANGLES
+        val buffer = SurfacePaintBuffer(size + 2)
+        val coords = FloatArray((size + 2) * 9)
+        coords.fill(1f, size * 9)
+        buffer.restoreActiveSnapshot(SurfacePaintSnapshot(coords, IntArray(size + 2)))
+        assertEquals(2, buffer.pageCount)
+        assertEquals(2, buffer.pageSize(1))
+        assertTrue(buffer.pageVisible(0) && buffer.pageVisible(1))
+        buffer.uploaded(0)
+        assertFalse(buffer.pageDirty(0))
+        assertTrue(buffer.isDirty && buffer.pageDirty(1))
+        assertEquals(6, buffer.endDirtyVertex(1))
+        buffer.clearDirty()
+        assertEquals(2, buffer.eraseAt(Vec3f(1f, 1f, 1f), 0.1f))
+        assertFalse(buffer.pageDirty(0))
+        assertTrue(buffer.pageDirty(1))
+        assertEquals(0, buffer.firstDirtyVertex(1))
+        assertEquals(6, buffer.endDirtyVertex(1))
+        assertFalse(buffer.pageVisible(1))
+        buffer.clearDirty()
+        assertTrue(buffer.undo())
+        assertTrue(buffer.pageVisible(1) && buffer.pageDirty(1))
+        assertTrue(buffer.redo())
+        assertFalse(buffer.pageVisible(1))
+        buffer.clearDirty()
+        buffer.addPrecisionStroke(
+            Vec3f(1f, 0f, 0f), Vec3f(0f, 0f, 1f), 0.03f,
+            PaintColor.fromArgb(BlankCanvasPalette.ELECTRIC_CYAN),
+            PaintOwner.PLAYER, SemanticCategory.WALL, Vec3f(1f, 0f, 1f), 1000L,
+        )
+        // Two free slots cannot hold a ten-triangle cap. Do not overwrite page 0.
+        assertTrue(buffer.capacityBlocked)
+        assertFalse(buffer.pageDirty(0))
+        assertFalse(buffer.pageDirty(1))
+        assertEquals(size, buffer.activeTriangleCount)
+        assertTrue(IntArray(size).contentEquals(buffer.exportActiveSnapshot().triangleArgb))
+        buffer.restoreActiveSnapshot(SurfacePaintSnapshot(coords, IntArray(size + 2)))
+        buffer.clearDirty()
+        buffer.restoreActiveSnapshot(SurfacePaintSnapshot(coords, intArrayOf(-1)))
+        assertTrue(buffer.pageVisible(0))
+        assertTrue(buffer.pageDirty(1) && !buffer.pageVisible(1))
+        buffer.clearAll()
+        assertFalse(buffer.pageVisible(0))
+    }
+
+    @Test
+    fun rayBoundsPreserveShortAndNegativeDirectionHits() {
+        val engine = VertexPaintEngine()
+        engine.upsertChunk(SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(Vec3f(-1f, 0f, -2f), Vec3f(2f, 0f, 0f), Vec3f(0f, 2f, 0f), 0.2f)
+        }.build("wall", "Wall"))
+        val dir = Vec3f(0f, 0f, -1f)
+        val origin = Vec3f(0.03f, 0.82f, -1.99f)
+        assertNotNull(engine.raycast(origin, dir, 0.015f, 0.001f))
+        assertEquals(null, engine.raycast(origin, dir, 0.005f, 0.001f))
+        assertEquals(null, engine.raycast(origin, dir * -1f, 0.015f, 0.001f))
+    }
+
+    @Test
+    fun delayedHeldGestureRecoversOnlyOnOneContinuousSurface() {
+        val surface = SurfacePaintBuffer(1024)
+        val front = Vec3f(0f, 0f, 1f)
+        var gap = false
+        val wall = SurfaceProbeFn { eye, dir, limit ->
+            if (dir.z > -.99f || (gap && kotlin.math.abs(eye.x) < .07f) || eye.z + 2f !in 0f..limit) null
+            else SurfaceProbeHit(Vec3f(eye.x, eye.y, -2f), front)
+        }
+        fun sample(x: Float, ms: Long) = surface.addPrecisionStroke(
+            Vec3f(x, 1f, -2f), front, .02f, PaintColor.WHITE,
+            PaintOwner.PLAYER, SemanticCategory.WALL, Vec3f.ZERO, ms, wall,
+            recordUndo = false, continuousGesture = true,
+        )
+        val cap = sample(-.72f, 0)
+        assertEquals(0, sample(-.72f, 920))
+        assertTrue(sample(.72f, 2340) > cap + 2)
+        val before = surface.activeTriangleCount
+        val erased = surface.eraseAt(Vec3f(0f, 1f, -2f), .04f, false)
+        assertTrue(erased in 1 until (before - 2 * cap))
+        surface.breakStrokeChain()
+        assertEquals(cap, sample(-.72f, 2400))
+        gap = true
+        assertEquals(cap, sample(.72f, 3200))
+        gap = false
+        assertEquals(cap, sample(-.72f, 6200))
+    }
+
+    @Test
+    fun sparseDragBridgesOnlyContinuousWallsAndSurvivesEnemySplats() {
+        fun draw(gap: Boolean): Int {
+            val buffer = SurfacePaintBuffer(1024)
+            val probe = SurfaceProbeFn { origin, dir, maxDist ->
+                if (dir.z >= -0.99f || (gap && kotlin.math.abs(origin.x) < 0.07f) ||
+                    origin.z + 2f !in 0f..maxDist) null
+                else SurfaceProbeHit(Vec3f(origin.x, origin.y, -2f), Vec3f(0f, 0f, 1f))
+            }
+            fun sample(x: Float, time: Long) = buffer.addPrecisionStroke(
+                Vec3f(x, 1f, -2f), Vec3f(0f, 0f, 1f), 0.02f, PaintColor.WHITE,
+                PaintOwner.PLAYER, SemanticCategory.WALL, Vec3f.ZERO, time, probe, recordUndo = false,
+            )
+            val cap = sample(-0.3f, 1000L)
+            buffer.addOrganicSplat(Vec3f.ZERO, Vec3f.UP, 0.1f, PaintColor.WHITE, PaintOwner.AI,
+                SemanticCategory.FLOOR, Vec3f.UP, recordUndo = false)
+            val joined = sample(0.3f, 1250L)
+            buffer.breakStrokeChain()
+            assertEquals(cap, sample(-0.3f, 1300L))
+            return joined - cap
+        }
+        assertEquals(2, draw(gap = false))
+        assertEquals(0, draw(gap = true))
+    }
+
+    @Test
+    fun battleLocksRulesAndCountsDownUntilActualFinish() {
+        val machine = BattleStateMachine(durationSeconds = 2f)
+        machine.startBattle()
+        val start = machine.state.value
+        machine.setSpiritCount(2)
+        machine.setDifficulty(BattleDifficulty.INSANE)
+        machine.setTeamPreset(BlankCanvasPalette.teamPresets.last())
+        machine.tick(0.1f, PaintAreaStats())
+        assertEquals(start, machine.state.value)
+        val spirit = AiSpiritHudState("a", "A", isStunned = true, stunRemainingSec = 2.9f)
+        machine.updateSpiritStates(listOf(spirit))
+        machine.updateSpiritStates(listOf(spirit.copy(stunRemainingSec = 1.8f)))
+        assertEquals(2, machine.state.value.spirits.single().stunSeconds)
+        machine.tick(1.8f, PaintAreaStats())
+        assertEquals("00:01", machine.state.value.formattedTimer)
+        assertNotNull(machine.tick(0.2f, PaintAreaStats()))
+        assertEquals("00:00", machine.state.value.formattedTimer)
+        machine.startBattle()
+        assertTrue(machine.state.value.spirits.isEmpty())
+    }
+
+    @Test
+    fun restoredCellsRetainOwnershipAndDoNotDoubleCountRepainting() {
+        val engine = VertexPaintEngine()
+        val buffer = SurfacePaintBuffer(1024)
+        val wall = SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(Vec3f(-1f, 0f, -2f), Vec3f(2f, 0f, 0f), Vec3f(0f, 2f, 0f), 0.2f)
+        }.build("wall", "Wall")
+        engine.upsertChunk(wall)
+        fun dot(owner: Byte, time: Long) = buffer.addPrecisionStroke(
+            Vec3f(-0.1f, 1.4f, -2f), Vec3f(0f, 0f, 1f), 0.04f,
+            PaintColor.fromArgb(BlankCanvasPalette.ELECTRIC_CYAN), owner,
+            SemanticCategory.WALL, Vec3f(0f, 1.5f, 0f), time,
+        )
+        assertTrue(dot(PaintOwner.PLAYER, 100L) > 0)
+        assertEquals(0, dot(PaintOwner.PLAYER, 140L))
+        buffer.breakStrokeChain()
+        engine.syncFineSurfaceCoverage(buffer)
+        val area = buffer.playerFineAreaSqm
+        assertTrue(area > 0f)
+        val snap = engine.exportSnapshot("test", "test", 123L, buffer)
+        val decoded = PaintSnapshotCodec.decode(PaintSnapshotCodec.encode(snap))
+        assertTrue(snap.surfacePaint.coverageCells.contentEquals(decoded.surfacePaint.coverageCells))
+        engine.restoreSnapshot(decoded, buffer)
+        assertEquals(area, buffer.getPlayerFineAreaForGroup(SemanticCategory.WALL.hudGroup), 1e-5f)
+        dot(PaintOwner.PLAYER, 500L)
+        assertEquals(area, buffer.playerFineAreaSqm, 1e-5f)
+        dot(PaintOwner.AI, 700L)
+        assertEquals(0f, buffer.playerFineAreaSqm, 1e-5f)
+        assertEquals(area, buffer.aiFineAreaSqm, 1e-5f)
+        buffer.restoreActiveSnapshot(decoded.surfacePaint.copy(coverageCells = longArrayOf()))
+        assertEquals(area, buffer.playerFineAreaSqm, 1e-5f)
+    }
+
+    @Test
+    fun renderSnapshotRemainsStableUntilMeshMembershipChanges() {
+        val engine = VertexPaintEngine()
+        val mesh = MockRoomMeshSource.buildDefaultStudioRoom().first()
+        val first = engine.upsertChunk(mesh)
+        val list = engine.snapshotChunks()
+        assertTrue(list === engine.snapshotChunks())
+        val second = engine.upsertChunk(mesh)
+        assertTrue(engine.snapshotChunks().single() === second)
+        assertTrue(list.single() === first)
+        engine.removeChunksBySourceGroup(mesh.sourceGroupId)
+        assertTrue(engine.snapshotChunks().isEmpty())
+        engine.upsertChunk(mesh)
+        assertEquals(1, engine.snapshotChunks().size)
+        engine.clearAll()
+        assertTrue(engine.snapshotChunks().isEmpty())
+    }
+
+    @Test
+    fun fullTimelineStillAllowsBoardsAtTheTipAndAfterFreeingABranch() {
+        val graph = CreativeTimelineGraph(maxBranches = 2)
+        val main = graph.recordCommit("first", 1, SurfacePaintSnapshot()).first
+        graph.checkoutCommit(0)
+        assertFalse(graph.snapshotUiState().editNeedsFreeBranch)
+        val branch = graph.createBranchFromCurrent().first
+        val tail = graph.recordCommit("new board", 2, SurfacePaintSnapshot()).first
+        assertFalse(graph.snapshotUiState().editNeedsFreeBranch)
+        assertTrue(graph.checkoutCommit(0).second.editNeedsFreeBranch)
+        assertFalse(graph.checkoutCommit(tail.id).second.editNeedsFreeBranch)
+        assertEquals(main.id, graph.checkoutBranch("main").first!!.id)
+        assertTrue(graph.checkoutCommit(0).second.editNeedsFreeBranch)
+        assertFalse(graph.deleteBranch(branch.id).second.editNeedsFreeBranch)
+        graph.recordCommit("board after freeing a branch", 3, SurfacePaintSnapshot())
+        assertEquals(2, graph.snapshotUiState().branches.size)
+    }
+
+    @Test
+    fun branchLimitPreservesExplicitAndAutomaticForks() {
+        val graph = CreativeTimelineGraph(maxBranches = 2)
+        val original = graph.recordCommit("main work", 1, SurfacePaintSnapshot()).first
+        val branch = graph.createBranchFromCurrent().first
+        val alternative = graph.recordCommit("branch work", 2, SurfacePaintSnapshot()).first
+        val before = graph.snapshotUiState()
+        try {
+            graph.createBranchFromCurrent()
+            throw AssertionError("Expected explicit branch limit")
+        } catch (_: com.blankcanvas.spatial.core.paint.BranchLimitReachedException) { }
+        assertEquals(before, graph.snapshotUiState())
+        graph.checkoutCommit(0)
+        val rewound = graph.snapshotUiState()
+        try {
+            graph.recordCommit("new work", 3, SurfacePaintSnapshot())
+            throw AssertionError("Expected automatic branch limit")
+        } catch (_: com.blankcanvas.spatial.core.paint.BranchLimitReachedException) { }
+        assertEquals(rewound, graph.snapshotUiState())
+        assertEquals(original.id, graph.checkoutBranch("main").first!!.id)
+        assertEquals(alternative.id, graph.checkoutBranch(branch.id).first!!.id)
+        graph.deleteBranch(branch.id)
+        assertNotNull(graph.createBranchFromCurrent().first)
+    }
+
+    @Test
+    fun scanSessionRejectsLateResultsAfterLockAndResume() {
+        val gate = com.blankcanvas.spatial.core.mesh.ScanSessionGate()
+        val first = gate.begin()
+        val events = mutableListOf<String>()
+        assertTrue(gate.publish(first) { events.add("initial") })
+        gate.invalidate()
+        assertFalse(gate.publish(first) { events.add("late after lock") })
+        val resumed = gate.begin()
+        assertFalse(gate.publish(first) { events.add("old scan") })
+        assertTrue(gate.publish(resumed) { events.add("resumed") })
+        assertEquals(listOf("initial", "resumed"), events)
+    }
 
     @Test
     fun mockStudioRoomHasRichSemanticChunksAndExactBounds() {
@@ -449,6 +746,7 @@ class BlankCanvasCoreTest {
         // Before any chunks arrive: INITIALIZING, and after 8s shows fallback hint
         val early = tracker.buildState(engine.areaStats.value, isScanning = true, nowMs = 2_000L)
         assertEquals(ScanPhase.INITIALIZING, early.phase)
+        assertEquals(0f, early.progress, 0f)
         assertFalse(early.showFallbackHint)
 
         val delayed = tracker.buildState(engine.areaStats.value, isScanning = true, nowMs = 9_500L)
@@ -475,6 +773,9 @@ class BlankCanvasCoreTest {
         val afterGaze = emptyTracker.buildState(PaintAreaStats(chunkCount = 1, totalAreaSqm = 0.1f), isScanning = true, nowMs = 2_000L)
         assertEquals(0, afterGaze.coveredSectorCount)
         assertEquals(0, afterGaze.coveredSphericalCells)
+        assertEquals(0f, afterGaze.progress, 0f)
+        assertTrue(afterGaze.hintZh.contains("正前方"))
+        assertTrue(afterGaze.hintZh.contains("只保留已扫区域"))
 
         // Locking transitions cleanly to LOCKED
         tracker.markLocked()
@@ -752,10 +1053,10 @@ class BlankCanvasCoreTest {
 
     @Test
     fun unifiedWorldVisualStylesAndHolographicScanVeilWork() {
-        // 1. Exactly 4 radically distinct built-in worlds sharing the unified scanned scene representation
-        assertEquals(4, WorldVisualStyle.entries.size)
+        // Four original styles and three room themes sharing the unified scanned scene representation
+        assertEquals(7, WorldVisualStyle.entries.size)
         val distinctContours = WorldVisualStyle.entries.map { Triple(it.contourR, it.contourG, it.contourB) }.toSet()
-        assertEquals(4, distinctContours.size)
+        assertEquals(7, distinctContours.size)
         assertFalse(WorldVisualStyle.PURE_WHITE_INK.usesPbr)
         assertFalse(WorldVisualStyle.GOLDEN_AFTERNOON.usesPbr)
         assertTrue(WorldVisualStyle.TOY_BRICK.usesPbr)
@@ -771,7 +1072,8 @@ class BlankCanvasCoreTest {
         assertEquals(SurfaceZone.WOOD_HARD, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.CABINET, 0.05f, 0.0f, 0.55f, 0.04f, 1.0f, 1.2f))
         assertEquals(SurfaceZone.SOFT_FABRIC, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.OTHER, 0.01f, 0.1f, 1.2f, 0.012f, 2.2f, 1.8f))
         assertEquals(SurfaceZone.ACCENT_CERAMIC_METAL, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.OTHER, 0.0008f, 0.3f, 1.4f, 0.0008f, 0.35f, 0.30f))
-        assertEquals(SurfaceZone.FOLIAGE, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.OTHER, 0.001f, 0.95f, 0.85f, 0.0012f, 0.95f, 0.75f))
+        // High tessellation is also common on chairs. Require a real plant silhouette.
+        assertEquals(SurfaceZone.WOOD_HARD, ProceduralStyleTextures.classifyTriangleZone(SemanticCategory.OTHER, 0.001f, 0.95f, 0.85f, 0.0012f, 0.95f, 0.75f))
 
         // 2. Holographic glass veil scan mode is translucent and cyan-tinted
         assertTrue(WorldVisualStyle.SCAN_VEIL_ALPHA in 0.20f..0.42f)
@@ -821,6 +1123,54 @@ class BlankCanvasCoreTest {
             val dy = kotlin.math.abs(gridLines[b + 4] - gridLines[b + 1])
             assertTrue("Grid line must be strictly orthogonal (horizontal or vertical), got dx=$dx dy=$dy", dx < 1e-3f || dy < 1e-3f)
         }
+    }
+
+    @Test
+    fun undoingSemanticFillPreservesFineStrokeAndBranchColors() {
+        val graph = CreativeTimelineGraph()
+        val engine = VertexPaintEngine()
+        val buf = SurfacePaintBuffer(maxTriangles = 1024)
+        val wall = engine.upsertChunk(SubdividedMeshBuilder(SemanticCategory.WALL).apply {
+            addSubdividedQuad(Vec3f(-1f, 0f, -2f), Vec3f(2f, 0f, 0f), Vec3f(0f, 2f, 0f), 0.2f)
+        }.build("wall", "Wall"))
+        val cyan = PaintColor.fromArgb(BlankCanvasPalette.ELECTRIC_CYAN)
+        val pink = PaintColor.fromArgb(BlankCanvasPalette.NEON_MAGENTA)
+        fun commit(label: String, color: PaintColor) = graph.recordCommit(
+            label, color.toArgbInt(), buf.captureHistory(), baseCoat = engine.exportBaseCoat(),
+        ).first
+
+        buf.addPrecisionStroke(Vec3f(0f, 1.4f, -2f), Vec3f(0f, 0f, 1f), 0.04f, cyan,
+            PaintOwner.PLAYER, SemanticCategory.WALL, Vec3f(0f, 1.5f, 0f), 1000L)
+        buf.breakStrokeChain()
+        val dot = commit("dot", cyan)
+        assertTrue(dot.surfaceSnapshot.triangleCount > 0)
+        assertTrue(engine.paintAllBySemantic(SemanticCategory.WALL, pink, PaintOwner.PLAYER) > 0)
+        val fill = commit("fill", pink)
+        wall.clearDirty()
+        assertEquals(0, engine.paintSemanticAtHit(wall.id, SemanticCategory.WALL, pink, PaintOwner.PLAYER))
+        assertFalse(wall.isDirty)
+        assertTrue(fill.baseCoat.single() === engine.exportBaseCoat().single())
+
+        engine.restoreTimelineCommit(graph.stepBack().first!!, buf)
+        assertEquals(PaintOwner.UNPAINTED, wall.getOwner(0))
+        assertEquals(PaintColor.WHITE.toArgbInt(), wall.getVertexColorArgb(0))
+        assertEquals(dot.surfaceSnapshot.playerFineAreaSqm, engine.areaStats.value.playerAreaSqm, 1e-4f)
+        assertTrue(dot.surfaceSnapshot.triangleArgb.contentEquals(buf.exportActiveSnapshot().triangleArgb))
+        assertTrue(dot.surfaceSnapshot.triangleCoords.contentEquals(buf.exportActiveSnapshot().triangleCoords))
+        engine.restoreTimelineCommit(graph.stepForward().first!!, buf)
+        assertEquals(pink.toArgbInt(), wall.getVertexColorArgb(0))
+        assertEquals(4f, wall.playerArea, 1e-3f)
+
+        engine.restoreTimelineCommit(graph.stepBack().first!!, buf)
+        assertTrue(engine.paintSemanticAtHit(wall.id, SemanticCategory.WALL, cyan, PaintOwner.PLAYER) > 0)
+        val fork = commit("alternative", cyan)
+        engine.restoreTimelineCommit(graph.checkoutBranch(CreativeTimelineGraph.MAIN_BRANCH_ID).first!!, buf)
+        assertEquals(pink.toArgbInt(), wall.getVertexColorArgb(0))
+        engine.restoreTimelineCommit(graph.checkoutBranch(fork.branchId).first!!, buf)
+        assertEquals(cyan.toArgbInt(), wall.getVertexColorArgb(0))
+        engine.restoreTimelineCommit(graph.checkoutCommit(0).first!!, buf)
+        assertEquals(0f, engine.areaStats.value.playerAreaSqm, 1e-4f)
+        assertEquals(0, buf.activeTriangleCount)
     }
 
     @Test

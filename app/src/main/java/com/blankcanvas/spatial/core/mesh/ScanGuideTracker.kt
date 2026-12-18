@@ -35,6 +35,7 @@ data class ScanGuideState(
     val progress: Float = 0f,
     val isReadyToLock: Boolean = false,
     val showFallbackHint: Boolean = false,
+    val planesOnly: Boolean = false,
     val headlineZh: String = "正在唤醒空间激光测绘...",
     val hintZh: String = "缓慢环顾房间四周，青色全息网格即代表已完成测绘的区域",
 ) {
@@ -52,7 +53,40 @@ class ScanGuideTracker {
     private val sphericalCellArea = FloatArray(TOTAL_SPHERICAL_CELLS)
     // Accumulated real scanned surface area (m^2) per 8 horizontal compass sectors
     private val sectorArea = FloatArray(SECTOR_COUNT)
-    private val countedChunkIds = HashSet<String>()
+    // Updates replace the previous contribution, including temporary plane previews.
+    // Holding the entire scan here would duplicate all vertex data.
+    private class Coverage(val source:String) {
+        val cells=FloatArray(TOTAL_SPHERICAL_CELLS)
+        val sectors=FloatArray(SECTOR_COUNT)
+        val labels=HashSet<SemanticCategory>()
+        var floor=0f
+        var ceiling=0f
+    }
+    private val coverage=HashMap<String,Coverage>()
+    private val labels=IntArray(SemanticCategory.entries.size)
+    private var realChunks=0
+    private var planes=0
+
+    private fun apply(c:Coverage, sign:Int) {
+        for (i in sphericalCellArea.indices) sphericalCellArea[i]=(sphericalCellArea[i]+c.cells[i]*sign).coerceAtLeast(0f)
+        for (i in sectorArea.indices) sectorArea[i]=(sectorArea[i]+c.sectors[i]*sign).coerceAtLeast(0f)
+        floorAreaAccum=(floorAreaAccum+c.floor*sign).coerceAtLeast(0f)
+        ceilingAreaAccum=(ceilingAreaAccum+c.ceiling*sign).coerceAtLeast(0f)
+        if(c.source.startsWith("real_")) realChunks+=sign
+        if(c.source.startsWith("plane_")) planes+=sign
+        for(label in c.labels) {
+            labels[label.ordinal]+=sign
+            if(labels[label.ordinal]>0) categories.add(label) else categories.remove(label)
+        }
+    }
+
+    fun removeSource(source:String) {
+        val i=coverage.values.iterator()
+        while(i.hasNext()) {
+            val c=i.next()
+            if(c.source==source) { apply(c,-1); i.remove() }
+        }
+    }
 
     private var activeSector = 0
     private var floorAreaAccum = 0f
@@ -64,7 +98,10 @@ class ScanGuideTracker {
     fun reset(nowMs: Long = System.currentTimeMillis()) {
         sphericalCellArea.fill(0f)
         sectorArea.fill(0f)
-        countedChunkIds.clear()
+        coverage.clear()
+        labels.fill(0)
+        realChunks=0
+        planes=0
         activeSector = 0
         floorAreaAccum = 0f
         ceilingAreaAccum = 0f
@@ -87,17 +124,16 @@ class ScanGuideTracker {
      * 8 compass sectors relative to [userOrigin]. Deduplicates repeated updates of the same chunk ID.
      */
     fun recordScannedChunk(chunk: SpatialMeshChunkData, userOrigin: Vec3f) {
-        categories.add(chunk.primaryCategory)
-        if (!countedChunkIds.add(chunk.id)) return
+        coverage.remove(chunk.id)?.let { apply(it,-1) }
+        val contribution=Coverage(chunk.sourceGroupId)
 
         val pos = chunk.positions
         val idx = chunk.indices
         val triCount = idx.size / 3
         if (triCount <= 0) return
 
-        // Sample up to 96 triangles per chunk and scale area by stride for < 0.08ms exact area accounting
-        val stepTris = (triCount / 96).coerceAtLeast(1)
-        val areaScale = stepTris.toFloat()
+        // At most 128 samples per chunk. Account for a partial final stride.
+        val stepTris = (triCount + 127) / 128
 
         var t = 0
         while (t < triCount) {
@@ -105,7 +141,8 @@ class ScanGuideTracker {
             val i0 = idx[base] * 3
             val i1 = idx[base + 1] * 3
             val i2 = idx[base + 2] * 3
-            if (i0 + 2 < pos.size && i1 + 2 < pos.size && i2 + 2 < pos.size) {
+            if (i0 in 0..pos.size-3 && i1 in 0..pos.size-3 && i2 in 0..pos.size-3) {
+                val areaScale = minOf(stepTris,triCount-t).toFloat()
                 val ax = pos[i0]; val ay = pos[i0 + 1]; val az = pos[i0 + 2]
                 val bx = pos[i1]; val by = pos[i1 + 1]; val bz = pos[i1 + 2]
                 val cx = pos[i2]; val cy = pos[i2 + 1]; val cz = pos[i2 + 2]
@@ -117,7 +154,16 @@ class ScanGuideTracker {
                 val nz = ux * vy - uy * vx
                 val triArea = 0.5f * sqrt(nx * nx + ny * ny + nz * nz) * areaScale
 
-                if (triArea > 1e-5f) {
+                if (triArea.isFinite() && triArea > 1e-5f) {
+                    val a=chunk.vertexSemantics[idx[base]]
+                    val b=chunk.vertexSemantics[idx[base+1]]
+                    val c=chunk.vertexSemantics[idx[base+2]]
+                    val cat=when {
+                        a==b || a==c -> a
+                        b==c -> b
+                        else -> chunk.primaryCategory
+                    }
+                    contribution.labels.add(cat)
                     val mx = (ax + bx + cx) / 3f - userOrigin.x
                     val my = (ay + by + cy) / 3f - userOrigin.y
                     val mz = (az + bz + cz) / 3f - userOrigin.z
@@ -125,20 +171,24 @@ class ScanGuideTracker {
 
                     if (horizDist > 0.25f) {
                         val sIdx = directionToSector(mx, mz)
-                        sectorArea[sIdx] += triArea
+                        contribution.sectors[sIdx] += triArea
                     }
                     val cellIdx = directionToSphericalCell(mx, my, mz)
-                    sphericalCellArea[cellIdx] += triArea
+                    contribution.cells[cellIdx] += triArea
 
-                    if (chunk.primaryCategory == SemanticCategory.FLOOR || my < -0.70f) {
-                        floorAreaAccum += triArea
-                    }
-                    if (chunk.primaryCategory == SemanticCategory.CEILING || my > 0.65f) {
-                        ceilingAreaAccum += triArea
-                    }
+                    // A tall wall is not a floor or ceiling. Only unlabelled horizontal
+                    // surfaces may use orientation and height in place of an explicit label.
+                    val horizontal = cat==SemanticCategory.OTHER &&
+                        ny*ny > .94f*(nx*nx+ny*ny+nz*nz)
+                    if (cat==SemanticCategory.FLOOR || (horizontal && my < -1.05f)) contribution.floor += triArea
+                    if (cat==SemanticCategory.CEILING || (horizontal && my > .80f)) contribution.ceiling += triArea
                 }
             }
             t += stepTris
+        }
+        if (contribution.labels.isNotEmpty()) {
+            coverage[chunk.id]=contribution
+            apply(contribution,1)
         }
     }
 
@@ -184,12 +234,13 @@ class ScanGuideTracker {
         val cellScore = coveredCells / TOTAL_SPHERICAL_CELLS.toFloat()
         val sectorScore = coveredSectors / SECTOR_COUNT.toFloat()
         val rawProgress = if (stats.chunkCount == 0) {
-            0.03f
+            0f
         } else {
-            (cellScore * 0.75f + sectorScore * 0.25f).coerceIn(0.05f, 1.0f)
+            (cellScore * 0.75f + sectorScore * 0.25f).coerceIn(0f, 1.0f)
         }
 
-        val ready = stats.chunkCount >= MIN_READY_CHUNKS &&
+        val planesOnly = planes>0 && realChunks==0
+        val ready = !planesOnly && stats.chunkCount >= MIN_READY_CHUNKS &&
             coveredSectors >= MIN_READY_SECTORS &&
             coveredCells >= MIN_READY_SPHERICAL_CELLS
         val fallback = isScanning && stats.chunkCount == 0 && elapsedMs >= FALLBACK_HINT_DELAY_MS
@@ -215,9 +266,9 @@ class ScanGuideTracker {
             }
             ScanPhase.READY_TO_LOCK -> {
                 val extraHint = if (coveredSectors < SECTOR_COUNT) {
-                    "可点击「进入创作空间」，或继续转头补齐剩余琥珀色空洞"
+                    "可以进入创作。想涂满房间，请再扫一遍墙角和地面"
                 } else {
-                    "360° 全息轮廓与建筑网格已完整捕捉，点击右侧立即进入创作！"
+                    "各个方向都已扫描，检查要涂的表面有没有空隙"
                 }
                 "空间已就绪 · 封闭度 $pct%（$coveredCells/$TOTAL_SPHERICAL_CELLS 区 · ${"%.0f".format(stats.totalAreaSqm)}m²）" to extraHint
             }
@@ -239,7 +290,8 @@ class ScanGuideTracker {
             isReadyToLock = ready,
             showFallbackHint = fallback,
             headlineZh = headline,
-            hintZh = hint,
+            planesOnly = planesOnly,
+            hintZh = if (planesOnly) "仅收到平面 · 请缓慢看向家具边缘" else hint,
         )
     }
 
@@ -251,9 +303,9 @@ class ScanGuideTracker {
         val missing = (0 until SECTOR_COUNT).filter { !sectorCovered[it] }
         if (missing.isEmpty()) {
             return when {
-                !scannedCeiling -> "四周已点亮！抬头扫一眼天花板，或直接点击进入创作"
-                !scannedFloor -> "低头扫一眼地面，让全息地板网格闭合"
-                else -> "继续扫视空洞区域提升封闭度，或点击右侧进入创作空间"
+                !scannedCeiling -> "抬头扫过天花板。现在锁定只保留已扫区域"
+                !scannedFloor -> "低头扫过地面。现在锁定只保留已扫区域"
+                else -> "看看墙角和地面。现在锁定只保留已扫区域"
             }
         }
         var bestDelta = 8
@@ -266,9 +318,10 @@ class ScanGuideTracker {
             }
         }
         return when {
-            bestDelta in 1..2 -> "请缓慢向右转头，跟随琥珀金取景框补扫右侧空洞 →"
-            bestDelta in -2..-1 -> "← 请缓慢向左转头，跟随琥珀金取景框补扫左侧空洞"
-            else -> "请缓慢转身补扫身后未覆盖区域，点亮完整 360° 全息网格"
+            bestDelta == 0 -> "看向正前方和墙脚。现在锁定只保留已扫区域"
+            bestDelta in 1..2 -> "向右扫过墙角和地面。现在锁定只保留已扫区域 →"
+            bestDelta in -2..-1 -> "← 向左扫过墙角和地面。现在锁定只保留已扫区域"
+            else -> "慢慢转身补扫身后。现在锁定只保留已扫区域"
         }
     }
 

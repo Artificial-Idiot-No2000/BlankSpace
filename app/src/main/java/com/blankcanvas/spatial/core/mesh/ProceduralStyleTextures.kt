@@ -35,14 +35,34 @@ enum class SurfaceZone(
     FOLIAGE(uvScale = 1.80f, toyRoughness = 0.78f, toyMetallic = 0.00f, scifiRoughness = 0.62f, scifiMetallic = 0.04f),
 }
 
+/** The Android bitmap can differ by quality only on these zones. Other textures
+ * share a cache entry so a change of detail never duplicates an entire room. */
+internal data class RoomTextureKey private constructor(
+    val style: WorldVisualStyle, val zone: SurfaceZone, val scale: Int,
+) {
+    companion object {
+        fun forZone(style: WorldVisualStyle, zone: SurfaceZone, light: Boolean): RoomTextureKey {
+            val detailed = isMural(style, zone) || (style.hasMobile && zone == SurfaceZone.SOFT_FABRIC)
+            return RoomTextureKey(style, zone, if (detailed && !light) 2 else 1)
+        }
+    }
+}
+
+private fun isMural(style: WorldVisualStyle, zone: SurfaceZone) = when (style) {
+    WorldVisualStyle.STAR_ATLAS -> zone == SurfaceZone.WALL || zone == SurfaceZone.CEILING || zone == SurfaceZone.FLOOR
+    WorldVisualStyle.TIDAL_BAY, WorldVisualStyle.MIST_BAMBOO -> zone == SurfaceZone.WALL
+    else -> false
+}
+
 /**
  * Generates and globally caches (`toGlobal()` -> fixes BUG-022 closed-resource crash!) crisp
- * seamless 512x512 compound procedural [TextureResource]s for all 8 [SurfaceZone]s across all
- * 4 [WorldVisualStyle]s.
+ * multiresolution procedural [TextureResource]s for all 8 [SurfaceZone]s across all
+ * [WorldVisualStyle]s.
  */
 class ProceduralStyleTextures {
 
-    private val cache = HashMap<Pair<WorldVisualStyle, SurfaceZone>, TextureResource>()
+    private val cache = HashMap<RoomTextureKey, TextureResource>()
+    internal var activeLight = false
     private var whiteNeutralTexture: TextureResource? = null
 
     private val repeatSampler: MaterialTextureSampler by lazy {
@@ -57,11 +77,26 @@ class ProceduralStyleTextures {
         val tex = if (style == WorldVisualStyle.PURE_WHITE_INK) {
             getOrCreateWhiteNeutralTexture()
         } else {
-            cache.getOrPut(style to zone) {
-                buildTextureFor(style, zone)
+            cache.getOrPut(RoomTextureKey.forZone(style,zone,activeLight)) {
+                buildTextureFor(style, zone, activeLight)
             }
         }
-        return MaterialTextureParameter(tex, repeatSampler, 0)
+        val atlas = style.hasMobile && zone == SurfaceZone.ACCENT_CERAMIC_METAL
+        return MaterialTextureParameter(tex, repeatSampler, if (isMural(style, zone) || atlas) 1 else 0)
+    }
+
+    /** The first native bitmap conversion is lazy in SpaceOS, even for an eight-pixel swatch.
+     * Only allocate this when a previously textured material actually needs a neutral binding. */
+    suspend fun prepareNeutral() {
+        if(whiteNeutralTexture!=null) return
+        val bmp=Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(-1)
+        try {
+            val res=StudioTexture.create(bmp,"neutral")
+            if(whiteNeutralTexture==null) whiteNeutralTexture=res else res.close()
+        } finally {
+            bmp.recycle()
+        }
     }
 
     fun getNeutralWhiteParameter(): MaterialTextureParameter =
@@ -78,10 +113,63 @@ class ProceduralStyleTextures {
         return res
     }
 
-    private fun buildTextureFor(style: WorldVisualStyle, zone: SurfaceZone): TextureResource {
-        val bmp = Bitmap.createBitmap(TEX_SIZE, TEX_SIZE, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
+    /** Only the visible world and the pending world may own textures. These resources are global,
+     * so obsolete entries must be closed explicitly, after releasing every old material binding. */
+    fun retain(active:WorldVisualStyle,pending:WorldVisualStyle,pendingLight:Boolean) {
+        val items=cache.iterator()
+        while(items.hasNext()) {
+            val entry=items.next()
+            val key=entry.key
+            if(key!=RoomTextureKey.forZone(active,key.zone,activeLight) &&
+                key!=RoomTextureKey.forZone(pending,key.zone,pendingLight)) {
+                items.remove()
+                runCatching { entry.value.close() }
+            }
+        }
+    }
+
+    suspend fun prepareStyle(style: WorldVisualStyle, light:Boolean=false, preview:Boolean=false) {
+        if (style == WorldVisualStyle.PURE_WHITE_INK) return prepareNeutral()
+        var worst=0L
+        var totalBytes=0
+        var pending:Bitmap?=null
+        for (zone in SurfaceZone.entries.sortedBy { if (it==SurfaceZone.WALL) 1 else 0 }) {
+            val key = RoomTextureKey.forZone(style,zone,light)
+            if (key in cache) continue
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    pending=renderBitmap(style,zone,light)
+                }
+                val bmp=checkNotNull(pending)
+                val start=System.nanoTime()
+                if(key !in cache) {
+                    cache[key]=StudioTexture.create(bmp,"${style.id}/$zone",!light && isMural(style,zone))
+                    totalBytes+=bmp.byteCount
+                }
+                worst=maxOf(worst,System.nanoTime()-start)
+            } finally {
+                pending?.recycle()
+                pending=null
+            }
+            kotlinx.coroutines.delay(if(preview) 43L else 17L)
+        }
+        android.util.Log.i("BlankCanvasPerf","textures name=${style.id} uploadMaxUs=${worst/1000} bytes=$totalBytes kept=${cache.size}")
+    }
+
+    private fun buildTextureFor(style: WorldVisualStyle, zone: SurfaceZone, light:Boolean): TextureResource {
+        val bmp = renderBitmap(style, zone, light)
+        return try { TextureResource.create(bmp).apply { toGlobal() } } finally { bmp.recycle() }
+    }
+
+    private fun renderBitmap(style: WorldVisualStyle, zone: SurfaceZone, light:Boolean=false): Bitmap {
+        // Render murals and close-up textiles directly at display resolution.
+        val scale = RoomTextureKey.forZone(style,zone,light).scale
+        val width = if (zone == SurfaceZone.WALL && isMural(style,zone)) TEX_SIZE * 2 else TEX_SIZE
+        val bmp = Bitmap.createBitmap(width * scale, TEX_SIZE * scale, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp).apply { scale(scale.toFloat(),scale.toFloat()) }
         when (style) {
+            WorldVisualStyle.TIDAL_BAY, WorldVisualStyle.MIST_BAMBOO, WorldVisualStyle.STAR_ATLAS ->
+                RoomTextiles(canvas,zone).draw(style)
             WorldVisualStyle.PURE_WHITE_INK -> bmp.eraseColor(0xFFFFFFFF.toInt())
             WorldVisualStyle.TOY_BRICK -> when (zone) {
                 SurfaceZone.WALL -> drawItTakesTwoCloudWallpaper(canvas)
@@ -114,9 +202,7 @@ class ProceduralStyleTextures {
                 SurfaceZone.FOLIAGE -> drawEcoPodHydroponicFoliage(canvas)
             }
         }
-        val res = TextureResource.create(bmp).apply { toGlobal() }
-        bmp.recycle()
-        return res
+        return bmp
     }
 
     // ==================== 1. IT TAKES TWO — WOODEN TOY TOWN (8 ZONES) ====================
@@ -651,11 +737,14 @@ class ProceduralStyleTextures {
 
             // 1. Primary architectural envelope
             when (category) {
-                SemanticCategory.WALL -> return SurfaceZone.WALL
-                SemanticCategory.FLOOR -> return SurfaceZone.FLOOR
+                SemanticCategory.WALL, SemanticCategory.WALL_ART, SemanticCategory.WINDOW,
+            SemanticCategory.BEAM, SemanticCategory.COLUMN, SemanticCategory.OPENING -> return SurfaceZone.WALL
+                SemanticCategory.FLOOR, SemanticCategory.STAIRWAY -> return SurfaceZone.FLOOR
                 SemanticCategory.CEILING -> return SurfaceZone.CEILING
-                SemanticCategory.SOFA -> return SurfaceZone.SOFT_FABRIC
-                SemanticCategory.LAMP -> return SurfaceZone.ACCENT_CERAMIC_METAL
+                SemanticCategory.SOFA, SemanticCategory.BED, SemanticCategory.CURTAIN -> return SurfaceZone.SOFT_FABRIC
+                SemanticCategory.LAMP, SemanticCategory.PLANT -> return SurfaceZone.ACCENT_CERAMIC_METAL
+            SemanticCategory.DOOR, SemanticCategory.SCREEN, SemanticCategory.AIR_CONDITIONER,
+            SemanticCategory.WASHING_MACHINE, SemanticCategory.REFRIGERATOR -> return SurfaceZone.WOOD_HARD
                 SemanticCategory.TABLE,
                 SemanticCategory.CABINET -> {
                     return if (faceNy > 0.92f && triArea >= 0.012f && centerY in 0.34f..1.52f) {
@@ -678,10 +767,9 @@ class ProceduralStyleTextures {
             if (chunkSpanXZ < 0.58f && chunkSpanY < 0.62f) {
                 return SurfaceZone.ACCENT_CERAMIC_METAL
             }
-            //    c) Taller dense leafy indoor plants / palms (tiny avg triangle < 24cm^2, height >= 0.62m) -> FOLIAGE
-            if (chunkAvgTriArea < 0.0024f && chunkSpanY in 0.62f..1.75f && chunkSpanXZ < 1.35f) {
-                return SurfaceZone.FOLIAGE
-            }
+            // Foliage is assigned only with local evidence from RoomObjectProfile. A finely
+            // tessellated chair, vase or group of ornaments must not turn green as one object.
+            if (chunkSpanXZ < .43f && chunkSpanY < 1.26f) return SurfaceZone.ACCENT_CERAMIC_METAL
             //    d) Large flat horizontal furniture tops (bed platform, cabinet top, window seat) -> FLAT_ROOF_TOP
             if (faceNy > 0.92f && triArea >= 0.014f && centerY in 0.34f..1.52f) {
                 return SurfaceZone.FLAT_ROOF_TOP

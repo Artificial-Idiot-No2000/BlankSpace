@@ -20,21 +20,21 @@ class ChunkRayBvh(
 
     // Flat BVH node storage (each node has boundsMin/Max + child/leaf metadata)
     private var nodeCount: Int = 0
-    private val maxNodes: Int = max(1, triangleCount * 2)
-    private val minX = FloatArray(maxNodes)
-    private val minY = FloatArray(maxNodes)
-    private val minZ = FloatArray(maxNodes)
-    private val maxX = FloatArray(maxNodes)
-    private val maxY = FloatArray(maxNodes)
-    private val maxZ = FloatArray(maxNodes)
-    private val leftOrFirst = IntArray(maxNodes)
-    private val rightOrCount = IntArray(maxNodes) // <= 0 => leaf with (-rightOrCount) triangles; > 0 => right child index
+    // A leaf holds up to 24 faces. Reserving two full nodes per face wasted most of
+    // the room's resident CPU memory. Highly skewed partitions can still grow on demand.
+    private val initialNodes = if (triangleCount <= LEAF_MAX_TRIS) 1 else 3 + triangleCount/6
+    private var boxes = FloatArray(initialNodes*6)
+    private var leftOrFirst = IntArray(initialNodes)
+    private var rightOrCount = IntArray(initialNodes)
 
     // Pre-allocated traversal stack (thread-safe via synchronization in VertexPaintEngine)
     private val stack = IntArray(64)
 
     init {
-        if (triangleCount > 0) {
+        if (triangleCount in 1..LEAF_MAX_TRIS) {
+            // No split is possible. A leaf only needs the actual corners.
+            buildNode(0,triangleCount,0,positions,positions,positions)
+        } else if (triangleCount > 0) {
             val centroidsX = FloatArray(triangleCount)
             val centroidsY = FloatArray(triangleCount)
             val centroidsZ = FloatArray(triangleCount)
@@ -60,41 +60,51 @@ class ChunkRayBvh(
         cz: FloatArray,
     ): Int {
         val nodeIdx = nodeCount++
-        var bx0 = Float.POSITIVE_INFINITY
-        var by0 = Float.POSITIVE_INFINITY
-        var bz0 = Float.POSITIVE_INFINITY
-        var bx1 = Float.NEGATIVE_INFINITY
-        var by1 = Float.NEGATIVE_INFINITY
-        var bz1 = Float.NEGATIVE_INFINITY
-
-        for (k in start until start + count) {
-            val base = triOrder[k] * 3
-            for (c in 0 until 3) {
-                val p = indices[base + c] * 3
-                val x = positions[p]
-                val y = positions[p + 1]
-                val z = positions[p + 2]
-                if (x < bx0) bx0 = x
-                if (y < by0) by0 = y
-                if (z < bz0) bz0 = z
-                if (x > bx1) bx1 = x
-                if (y > by1) by1 = y
-                if (z > bz1) bz1 = z
-            }
+        if (nodeIdx==leftOrFirst.size) {
+            leftOrFirst=leftOrFirst.copyOf(nodeIdx*2)
+            rightOrCount=rightOrCount.copyOf(nodeIdx*2)
+            boxes=boxes.copyOf(nodeIdx*12)
         }
-        minX[nodeIdx] = bx0 - AABB_PAD
-        minY[nodeIdx] = by0 - AABB_PAD
-        minZ[nodeIdx] = bz0 - AABB_PAD
-        maxX[nodeIdx] = bx1 + AABB_PAD
-        maxY[nodeIdx] = by1 + AABB_PAD
-        maxZ[nodeIdx] = bz1 + AABB_PAD
+        val box=nodeIdx*6
+        var bx0=Float.POSITIVE_INFINITY
+        var by0=Float.POSITIVE_INFINITY
+        var bz0=Float.POSITIVE_INFINITY
+        var bx1=Float.NEGATIVE_INFINITY
+        var by1=Float.NEGATIVE_INFINITY
+        var bz1=Float.NEGATIVE_INFINITY
 
-        if (count <= LEAF_MAX_TRIS || depth >= MAX_DEPTH || nodeCount + 2 >= maxNodes) {
-            leftOrFirst[nodeIdx] = start
-            rightOrCount[nodeIdx] = -count
+        // Visit the three raw corners only at the leaf. Internal nodes get their exact
+        // bounds from their children, avoiding repeated vertex walks at every level.
+        if (count <= LEAF_MAX_TRIS || depth >= MAX_DEPTH) {
+            for (k in start until start+count) {
+                val base=triOrder[k]*3
+                for (c in 0..2) {
+                    val p=indices[base+c]*3
+                    val x=positions[p]; val y=positions[p+1]; val z=positions[p+2]
+                    if (x<bx0) bx0=x
+                    if (y<by0) by0=y
+                    if (z<bz0) bz0=z
+                    if (x>bx1) bx1=x
+                    if (y>by1) by1=y
+                    if (z>bz1) bz1=z
+                }
+            }
+            boxes[box]=bx0-AABB_PAD; boxes[box+1]=by0-AABB_PAD; boxes[box+2]=bz0-AABB_PAD
+            boxes[box+3]=bx1+AABB_PAD; boxes[box+4]=by1+AABB_PAD; boxes[box+5]=bz1+AABB_PAD
+            leftOrFirst[nodeIdx]=start
+            rightOrCount[nodeIdx]=-count
             return nodeIdx
         }
-
+        for (k in start until start+count) {
+            val t=triOrder[k]
+            val x=cx[t]; val y=cy[t]; val z=cz[t]
+            if (x<bx0) bx0=x
+            if (y<by0) by0=y
+            if (z<bz0) bz0=z
+            if (x>bx1) bx1=x
+            if (y>by1) by1=y
+            if (z>bz1) bz1=z
+        }
         val ex = bx1 - bx0
         val ey = by1 - by0
         val ez = bz1 - bz0
@@ -110,16 +120,16 @@ class ChunkRayBvh(
         }
 
         // Partition triOrder[start .. start+count-1] around splitPos
+        val coordinates = when (axis) {
+            0 -> cx
+            1 -> cy
+            else -> cz
+        }
         var i = start
         var j = start + count - 1
         while (i <= j) {
             val t = triOrder[i]
-            val cVal = when (axis) {
-                0 -> cx[t]
-                1 -> cy[t]
-                else -> cz[t]
-            }
-            if (cVal < splitPos) {
+            if (coordinates[t] < splitPos) {
                 i++
             } else {
                 triOrder[i] = triOrder[j]
@@ -136,22 +146,36 @@ class ChunkRayBvh(
 
         val leftChild = buildNode(start, leftCount, depth + 1, cx, cy, cz)
         val rightChild = buildNode(start + leftCount, count - leftCount, depth + 1, cx, cy, cz)
+        for (axisIndex in 0..2) {
+            val a=leftChild*6+axisIndex
+            val b=rightChild*6+axisIndex
+            boxes[box+axisIndex]=min(boxes[a],boxes[b])
+            boxes[box+3+axisIndex]=max(boxes[a+3],boxes[b+3])
+        }
         leftOrFirst[nodeIdx] = leftChild
         rightOrCount[nodeIdx] = rightChild
         return nodeIdx
     }
 
-    /**
-     * Intersects ray `(origin, dir)` against this chunk's BVH, updating [outResult] if a closer
-     * hit in `[minDistance, bestDist]` is found. Returns the new `bestDist` (unchanged if no hit).
-     */
+    internal fun interface Hit {
+        fun record(distance: Float, nx: Float, ny: Float, nz: Float, face: Int)
+    }
+
+    /** Retains the original callback API. The renderer reuses a primitive hit receiver. */
     fun raycast(
         origin: Vec3f,
         dir: Vec3f,
         minDistance: Float,
         currentBestDist: Float,
-        onHit: (dist: Float, nx: Float, ny: Float, nz: Float, firstVertexIndex: Int) -> Unit,
-    ): Float {
+        onHit: (dist: Float, nx: Float, ny: Float, nz: Float, faceIndex: Int) -> Unit,
+    ): Float = trace(origin,dir,minDistance,currentBestDist) { dist,x,y,z,t -> onHit(dist,x,y,z,t) }
+
+    internal fun trace(origin: Vec3f, dir: Vec3f, minDistance: Float, currentBestDist: Float, hit: Hit): Float =
+        traceWithStack(origin, dir, minDistance, currentBestDist, hit, stack)
+
+    /** Readers off the render thread supply their own scratch. Tree data is immutable. */
+    internal fun traceWithStack(origin: Vec3f, dir: Vec3f, minDistance: Float, currentBestDist: Float,
+                                hit: Hit, stack: IntArray): Float {
         if (nodeCount == 0) return currentBestDist
         var bestDist = currentBestDist
 
@@ -208,7 +232,7 @@ class ChunkRayBvh(
                                     val nx = e1y * e2z - e1z * e2y
                                     val ny = e1z * e2x - e1x * e2z
                                     val nz = e1x * e2y - e1y * e2x
-                                    onHit(dist, nx, ny, nz, i0)
+                                    hit.record(dist, nx, ny, nz, base / 3)
                                 }
                             }
                         }
@@ -248,36 +272,38 @@ class ChunkRayBvh(
         node: Int,
         bestDist: Float,
     ): Float {
+        val p = node * 6
+        val box = boxes
         var tMin = 0f
         var tMax = bestDist
 
         if (invDx.isFinite()) {
-            val t0 = (minX[node] - origin.x) * invDx
-            val t1 = (maxX[node] - origin.x) * invDx
+            val t0 = (box[p] - origin.x) * invDx
+            val t1 = (box[p+3] - origin.x) * invDx
             tMin = max(tMin, min(t0, t1))
             tMax = min(tMax, max(t0, t1))
             if (tMax < tMin) return Float.POSITIVE_INFINITY
-        } else if (origin.x < minX[node] || origin.x > maxX[node]) {
+        } else if (origin.x < box[p] || origin.x > box[p+3]) {
             return Float.POSITIVE_INFINITY
         }
 
         if (invDy.isFinite()) {
-            val t0 = (minY[node] - origin.y) * invDy
-            val t1 = (maxY[node] - origin.y) * invDy
+            val t0 = (box[p+1] - origin.y) * invDy
+            val t1 = (box[p+4] - origin.y) * invDy
             tMin = max(tMin, min(t0, t1))
             tMax = min(tMax, max(t0, t1))
             if (tMax < tMin) return Float.POSITIVE_INFINITY
-        } else if (origin.y < minY[node] || origin.y > maxY[node]) {
+        } else if (origin.y < box[p+1] || origin.y > box[p+4]) {
             return Float.POSITIVE_INFINITY
         }
 
         if (invDz.isFinite()) {
-            val t0 = (minZ[node] - origin.z) * invDz
-            val t1 = (maxZ[node] - origin.z) * invDz
+            val t0 = (box[p+2] - origin.z) * invDz
+            val t1 = (box[p+5] - origin.z) * invDz
             tMin = max(tMin, min(t0, t1))
             tMax = min(tMax, max(t0, t1))
             if (tMax < tMin) return Float.POSITIVE_INFINITY
-        } else if (origin.z < minZ[node] || origin.z > maxZ[node]) {
+        } else if (origin.z < box[p+2] || origin.z > box[p+5]) {
             return Float.POSITIVE_INFINITY
         }
 

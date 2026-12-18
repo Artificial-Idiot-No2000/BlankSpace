@@ -1,0 +1,308 @@
+object_id	part_index	part_name	safe_whole_part
+atelier_paving	0	石灰岩底层	lime
+atelier_paving	1	石灰岩地砖 1	lime
+atelier_paving	2	石灰岩地砖 2	lime
+atelier_paving	3	石灰岩地砖 3	lime
+atelier_paving	4	石灰岩地砖 4	lime
+atelier_paving	5	石灰岩地砖 5	lime
+atelier_paving	6	石灰岩地砖 6	lime
+atelier_paving	7	石灰岩地砖 7	lime
+atelier_paving	8	石灰岩地砖 8	lime
+atelier_paving	9	石灰岩地砖 9	lime
+atelier_carpet	0	罗盘镶边	-
+atelier_carpet	1	罗盘星芒	-
+atelier_terrace	0	露台底层	lime
+atelier_terrace	1	露台地砖 1	lime
+atelier_terrace	2	露台地砖 2	lime
+atelier_terrace	3	露台地砖 3	lime
+atelier_terrace	4	露台地砖 4	lime
+atelier_arcade	0	海天主拱	plaster
+atelier_arcade	1	主拱镶边	-
+atelier_arcade	2	西侧小拱	plaster
+atelier_arcade	3	西拱镶边	-
+atelier_arcade	4	东侧小拱	plaster
+atelier_arcade	5	东拱镶边	-
+atelier_arcade	6	拱廊横梁	plaster
+atelier_column_-2.515	0	西柱柱脚	lime
+atelier_column_-2.515	1	西柱柱身	lime
+atelier_column_-2.515	2	西柱铜环	-
+atelier_column_-2.515	3	西侧拱肩	lime
+atelier_column_2.515	0	东柱柱脚	lime
+atelier_column_2.515	1	东柱柱身	lime
+atelier_column_2.515	2	东柱铜环	-
+atelier_column_2.515	3	东侧拱肩	lime
+atelier_threshold	0	海蓝门槛	-
+atelier_west	0	西侧墙面	plaster
+atelier_west	1	西窗窗台	plaster
+atelier_west	2	西窗窗框	-
+atelier_west	3	西窗长窗台	plaster
+atelier_west	4	西窗长窗框	-
+atelier_west	5	西墙饰条	-
+atelier_east	0	东侧墙面	plaster
+atelier_east	1	东窗窗台	plaster
+atelier_east	2	东窗窗框	-
+atelier_east	3	东墙饰条	-
+atelier_rear	0	画廊长墙	-
+atelier_rear	1	门洞	plaster
+atelier_rear	2	门洞镶边	-
+atelier_door	0	门芯	oak
+atelier_door	1	左门扇	oak
+atelier_door	2	左门把手	-
+atelier_door	3	右门扇	oak
+atelier_door	4	右门把手	-
+atelier_door	5	扇形气窗	-
+atelier_roof	0	露天采光顶	plaster
+atelier_rafters	0	雪松主梁	oak
+atelier_rafters	1	横梁 1	oak
+atelier_rafters	2	横梁 2	oak
+atelier_rafters	3	横梁 3	oak
+atelier_rafters	4	横梁 4	oak
+atelier_rafters	5	横梁 5	oak
+atelier_rafters	6	天窗格栅	oak
+atelier_parapet	0	露台前墙	lime
+atelier_parapet	1	露台西墙	lime
+atelier_parapet	2	露台东墙	lime
+atelier_railing	0	露台前栏	-
+atelier_railing	1	露台西栏	-
+atelier_railing	2	露台东栏	-
+atelier_easel	0	画架支腿	-
+atelier_easel	1	画架立杆	-
+atelier_easel	2	画架托槽	-
+atelier_easel	3	画架顶夹	-
+atelier_canvas	0	亚麻画布正面	linen
+atelier_canvas	1	亚麻画布背框	oak
+atelier_canvas	2	画布角夹	-
+atelier_easel_chalk	0	杏橙粉笔	-
+atelier_easel_chalk	1	群青粉笔	-
+atelier_easel_chalk	2	朱红粉笔	-
+atelier_easel_chalk	3	草绿粉笔	-
+atelier_chair	0	画椅木架	-
+atelier_chair	1	画椅坐垫	linen
+atelier_chair	2	画椅靠背木板	oak
+atelier_chair	3	画椅靠背	linen
+atelier_desk	0	工作台桌架	-
+atelier_desk	1	工作台抽屉	-
+atelier_desk	2	工作台桌面	oak
+atelier_brushes	0	青釉笔筒	glaze
+atelier_brushes	1	笔筒纹样	-
+atelier_brushes	2	画笔 1	-
+atelier_brushes	3	画笔 2	-
+atelier_brushes	4	画笔 3	-
+atelier_brushes	5	画笔 4	-
+atelier_brushes	6	画笔 5	-
+atelier_brushes	7	画笔 6	-
+atelier_brushes	8	画笔 7	-
+atelier_brushes	9	画笔 8	-
+atelier_brushes	10	画笔 9	-
+atelier_pigments	0	湖蓝颜料	-
+atelier_pigments	1	群青颜料	-
+atelier_pigments	2	紫罗兰颜料	-
+atelier_pigments	3	玫红颜料	-
+atelier_pigments	4	朱砂颜料	-
+atelier_pigments	5	明黄颜料	-
+atelier_palette	0	木调色盘	oak
+atelier_palette	1	色块 1	-
+atelier_palette	2	色块 2	-
+atelier_palette	3	色块 3	-
+atelier_palette	4	色块 4	-
+atelier_palette	5	色块 5	-
+atelier_palette	6	色块 6	-
+atelier_palette	7	色块 7	-
+atelier_palette	8	色块 8	-
+atelier_palette	9	色块 9	-
+atelier_palette	10	色块 10	-
+atelier_palette	11	调色笔	-
+atelier_books	0	写生簿 1	-
+atelier_books	1	写生簿 2	-
+atelier_books	2	写生簿 3	-
+atelier_sketch	0	素描纸	-
+atelier_citrus	0	蓝边果盘	glaze
+atelier_citrus	1	柠檬 1	-
+atelier_citrus	2	柠檬 2	-
+atelier_citrus	3	柠檬 3	-
+atelier_citrus	4	柠檬 4	-
+atelier_citrus	5	柠檬 5	-
+atelier_pitcher	0	海蓝瓶身	glaze
+atelier_pitcher	1	花瓶纹样和双耳	-
+atelier_bougainvillea	0	三角梅枝干	-
+atelier_bougainvillea	1	三角梅花簇 1	-
+atelier_bougainvillea	2	三角梅花簇 2	-
+atelier_bougainvillea	3	三角梅花簇 3	-
+atelier_bougainvillea	4	三角梅花簇 4	-
+atelier_bougainvillea	5	三角梅花簇 5	-
+atelier_jasminpot	0	赤陶花瓮	glaze
+atelier_jasminpot	1	花瓮纹样	-
+atelier_olive	0	橄榄树花盆	glaze
+atelier_olive	1	花盆纹样	-
+atelier_olive	2	橄榄树枝干	-
+atelier_olive	3	橄榄叶	-
+atelier_oranges	0	金橘树花盆	glaze
+atelier_oranges	1	花盆纹样	-
+atelier_oranges	2	金橘树枝干	-
+atelier_oranges	3	金橘叶	-
+atelier_oranges	4	金橘果实	-
+atelier_agave	0	龙舌兰花盆	glaze
+atelier_agave	1	花盆纹样	-
+atelier_agave	2	龙舌兰叶片	-
+atelier_agave2	0	剑叶花盆	glaze
+atelier_agave2	1	花盆纹样	-
+atelier_agave2	2	剑叶	-
+atelier_curtain	0	海风纱帘	linen
+atelier_curtain	1	纱帘滚边	-
+atelier_curtain	2	帘杆和流苏	-
+atelier_daisies	0	瓶中金盏花	-
+atelier_stand	0	雕塑底座	lime
+atelier_stand	1	雕塑柱身	lime
+atelier_stand	2	雕塑台面	-
+atelier_sculpture	0	潮生白瓷曲面	glaze
+atelier_sculpture	1	潮生金边	-
+atelier_sculpture	2	潮生金球	-
+atelier_sculpture	3	潮生支架	-
+atelier_sofa	0	沙发底座	-
+atelier_sofa	1	沙发扶手	linen
+atelier_sofa	2	沙发坐垫 1	linen
+atelier_sofa	3	沙发靠背 1	linen
+atelier_sofa	4	沙发坐垫 2	linen
+atelier_sofa	5	沙发靠背 2	linen
+atelier_sofa	6	沙发坐垫 3	linen
+atelier_sofa	7	沙发靠背 3	linen
+atelier_sofa	8	抱枕 1	-
+atelier_sofa	9	抱枕 2	-
+atelier_sofa	10	抱枕 3	-
+atelier_rug	0	平织地毯	linen
+atelier_rug	1	地毯纹样	linen
+atelier_table	0	茶几桌腿	-
+atelier_table	1	茶几桌面	-
+atelier_tea	0	茶杯与碟	-
+atelier_tea	1	青瓷茶壶	-
+atelier_lamp	0	落地灯灯座	-
+atelier_lamp	1	落地灯支架	-
+atelier_lamp	2	落地灯灯罩	-
+atelier_cabinet	0	藏书柜柜体	oak
+atelier_cabinet	1	柜柱 1	oak
+atelier_cabinet	2	柜柱 2	oak
+atelier_cabinet	3	柜柱 3	oak
+atelier_cabinet	4	柜柱 4	oak
+atelier_cabinet	5	层板 1	-
+atelier_cabinet	6	层板 2	-
+atelier_cabinet	7	层板 3	-
+atelier_cabinet	8	层板 4	-
+atelier_cabinet	9	层板 5	-
+atelier_cabinet	10	藏书柜顶板	oak
+atelier_cabinet	11	柜门 1	-
+atelier_cabinet	12	柜门 2	-
+atelier_cabinet	13	柜门 3	-
+atelier_cabinet	14	柜门 4	-
+atelier_cabinet	15	柜门 5	-
+atelier_cabinet	16	柜门 6	-
+atelier_volumes	0	艺术书 1	-
+atelier_volumes	1	艺术书 2	-
+atelier_volumes	2	艺术书 3	-
+atelier_volumes	3	艺术书 4	-
+atelier_volumes	4	艺术书 5	-
+atelier_volumes	5	艺术书 6	-
+atelier_volumes	6	艺术书 7	-
+atelier_volumes	7	艺术书 8	-
+atelier_volumes	8	艺术书 9	-
+atelier_volumes	9	艺术书 10	-
+atelier_volumes	10	艺术书 11	-
+atelier_volumes	11	艺术书 12	-
+atelier_volumes	12	艺术书 13	-
+atelier_volumes	13	艺术书 14	-
+atelier_volumes	14	艺术书 15	-
+atelier_volumes	15	艺术书 16	-
+atelier_volumes	16	艺术书 17	-
+atelier_volumes	17	艺术书 18	-
+atelier_volumes	18	艺术书 19	-
+atelier_volumes	19	艺术书 20	-
+atelier_volumes	20	艺术书 21	-
+atelier_volumes	21	艺术书 22	-
+atelier_volumes	22	艺术书 23	-
+atelier_volumes	23	艺术书 24	-
+atelier_volumes	24	艺术书 25	-
+atelier_volumes	25	艺术书 26	-
+atelier_volumes	26	艺术书 27	-
+atelier_volumes	27	艺术书 28	-
+atelier_volumes	28	艺术书 29	-
+atelier_volumes	29	艺术书 30	-
+atelier_volumes	30	艺术书 31	-
+atelier_volumes	31	艺术书 32	-
+atelier_volumes	32	艺术书 33	-
+atelier_volumes	33	艺术书 34	-
+atelier_volumes	34	艺术书 35	-
+atelier_volumes	35	艺术书 36	-
+atelier_volumes	36	艺术书 37	-
+atelier_vases	0	藏柜陶器 1	glaze
+atelier_vases	1	藏柜陶器 2	glaze
+atelier_vases	2	藏柜陶器 3	-
+atelier_vases	3	藏柜陶器 4	glaze
+atelier_vases	4	藏柜陶器 5	glaze
+atelier_vases	5	藏柜陶器 6	glaze
+atelier_vases	6	藏柜陶器 7	glaze
+atelier_prints	0	画册 1	-
+atelier_prints	1	画册 2	-
+atelier_prints	2	画册 3	-
+atelier_ivy	0	常春藤花盆	glaze
+atelier_ivy	1	花盆纹样	-
+atelier_ivy	2	常春藤枝叶	-
+atelier_wall_canvas	0	横幅画布正面	linen
+atelier_wall_canvas	1	横幅画框	-
+atelier_wall_canvas	2	画托和画灯	-
+atelier_mural0	0	落日画框	-
+atelier_mural0	1	落日与天空	-
+atelier_mural0	2	远山	-
+atelier_mural0	3	山脊	-
+atelier_mural0	4	丘陵	-
+atelier_mural0	5	暮色海面	-
+atelier_mural0	6	归舟和海鸟	-
+atelier_mural1	0	月夜画框	-
+atelier_mural1	1	月亮与天空	-
+atelier_mural1	2	海湾	-
+atelier_mural1	3	远浪	-
+atelier_mural1	4	近浪	-
+atelier_mural1	5	月夜海面	-
+atelier_mural1	6	白帆和海鸟	-
+atelier_sconceleft	0	左壁灯支架	-
+atelier_sconceleft	1	左壁灯灯罩	-
+atelier_sconceright	0	右壁灯支架	-
+atelier_sconceright	1	右壁灯灯罩	-
+atelier_rolls	0	藤筐	-
+atelier_rolls	1	藤筐编边	-
+atelier_rolls	2	画纸卷 1	-
+atelier_rolls	3	画纸卷 2	-
+atelier_rolls	4	画纸卷 3	-
+atelier_rolls	5	画纸卷 4	-
+atelier_rolls	6	画纸卷 5	-
+atelier_fern	0	花盆	glaze
+atelier_fern	1	花盆纹样	-
+atelier_fern	2	绿植叶片	-
+atelier_ceiling_lamp	0	吊灯灯座	-
+atelier_ceiling_lamp	1	藤编灯罩	-
+atelier_ceiling_lamp	2	乳白灯球	-
+atelier_base	0	石座上沿	lime
+atelier_base	1	石座镶边	-
+atelier_base	2	石座底板	lime
+atelier_pilasters	0	外廊壁柱 1	-
+atelier_pilasters	1	外廊壁柱 2	-
+atelier_pilasters	2	外廊壁柱 3	-
+atelier_pilasters	3	外廊壁柱 4	-
+atelier_eaves	0	檐口 1	lime
+atelier_eaves	1	檐口 2	lime
+atelier_eaves	2	檐口 3	-
+atelier_eaves	3	檐口 4	-
+atelier_eaves	4	檐口 5	-
+atelier_roof_tiles	0	天窗屋面	-
+atelier_roof_tiles	1	屋面瓦棱	-
+atelier_facing-1	0	西墙嵌饰	-
+atelier_facing-1	1	西墙窗饰	-
+atelier_facing-1	2	西墙长窗饰	-
+atelier_facing1	0	东墙嵌饰	-
+atelier_facing1	1	东墙窗饰	-
+atelier_facing1	2	东墙徽章	-
+atelier_facing1	3	东墙徽章海浪	-
+atelier_rear_face	0	山墙镶边	-
+atelier_rear_face	1	山墙徽章	-
+atelier_rear_face	2	山墙徽章海浪	-
+atelier_rear_face	3	山墙木门	-
+atelier_rear_face	4	山墙左柱	lime
+atelier_rear_face	5	山墙右柱	lime

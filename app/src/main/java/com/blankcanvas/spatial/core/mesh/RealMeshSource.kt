@@ -1,9 +1,14 @@
 package com.blankcanvas.spatial.core.mesh
 
 import android.util.Log
+import com.blankcanvas.spatial.core.scan.PlaneEvidence
+import com.blankcanvas.spatial.core.scan.CrossViewDepth
+import com.blankcanvas.spatial.core.scan.StructuralFit
+import com.blankcanvas.spatial.core.scan.TransientExclusion
 import com.pico.spatial.core.lifecycle.Cancellable
 import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.sense.base.AnchorUpdate
+import com.pico.spatial.sense.base.SemanticLabelType
 import com.pico.spatial.sense.mesh.MeshAnchor
 import com.pico.spatial.sense.mesh.MeshTrackingManager
 import com.pico.spatial.sense.plane.PlaneAnchor
@@ -19,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import kotlin.math.sqrt
 
 /**
@@ -33,7 +39,7 @@ import kotlin.math.sqrt
  * [SpatialMeshChunkData] so both vertex painting and semantic one-click fill work seamlessly
  * on real rooms.
  */
-class RealMeshSource : SpatialMeshSource {
+class RealMeshSource(private val refineOnLock:Boolean = false) : SpatialMeshSource {
 
     override val sourceName: String = "PICO Space Pro Spatial Mesh"
 
@@ -49,12 +55,38 @@ class RealMeshSource : SpatialMeshSource {
     private var meshSubscription: Cancellable? = null
     private var planeSubscription: Cancellable? = null
     private var scope: CoroutineScope? = null
+    private var eventQueue: Channel<() -> Unit>? = null
+    private val sessionGate = ScanSessionGate()
     private var isLocked: Boolean = false
     private var preserveExistingChunks: Boolean = false
     private val stateLock = Any()
     private val trackedMeshIds = HashSet<String>()
     private val trackedPlaneIds = HashSet<String>()
+    private val retainedPlanes=HashMap<String,PinnedPlane>()
     private val lastChunkUpdateMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val placement = LayoutWatch()
+    private val tail = ScanTail<String, MeshAnchor, SpatialMeshChunkData>()
+    private val planeTail = linkedMapOf<String, PlaneAnchor>()
+    private var observed=TransientExclusion()
+    internal var lockedExclusions=TransientExclusion()
+        private set
+    internal var lockedVeto:List<SpatialMeshChunkData> = emptyList()
+        private set
+
+    internal fun pinDetail(id:String,pin:PinnedPlane) {
+        synchronized(stateLock) {
+            trackedPlaneIds.add(id)
+            retainedPlanes[id]=pin
+        }
+    }
+    internal data class FrozenScan(val room:List<SpatialMeshChunkData>,
+        val veto:List<SpatialMeshChunkData>, val allowPair:Boolean, val excluded:TransientExclusion)
+    private var loadMissing: (() -> Unit)? = null
+    internal fun checkCurrentRoom() { loadMissing?.invoke() }
+    private val refine get() = refineOnLock && !preserveExistingChunks
+    internal val canUseDepth get()=refine && _isScanning.value
+    private val previewInterval get() = if (refine) 950L else UPDATE_THROTTLE_MS
+    internal val layoutChangeSeen get() = placement.changed
 
     override fun start() {
         startScanning(clearExisting = true)
@@ -67,8 +99,21 @@ class RealMeshSource : SpatialMeshSource {
     private fun startScanning(clearExisting: Boolean) {
         stopInternal(clearExisting = clearExisting)
         isLocked = false
+        placement.begin(clearExisting)
         preserveExistingChunks = !clearExisting
-        scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val token = sessionGate.begin()
+        val queue = Channel<() -> Unit>(Channel.UNLIMITED)
+        eventQueue = queue
+        scope = CoroutineScope(Dispatchers.Default + SupervisorJob()).also { worker ->
+            // A single consumer preserves SDK callback order for mesh and fallback plane events.
+            worker.launch {
+                for (event in queue) {
+                    try { event() } catch (error: Exception) {
+                        Log.w(TAG, "Spatial anchor conversion failed", error)
+                    }
+                }
+            }
+        }
         _isScanning.value = true
         _statusMessage.value = if (clearExisting) {
             "正在扫描周围真实环境，请缓慢环顾房间..."
@@ -76,17 +121,59 @@ class RealMeshSource : SpatialMeshSource {
             "正在增量补扫未覆盖角落（保留已有涂色）..."
         }
 
+        // A snapshot may return after a live update or removal. Never let it
+        // resurrect an old anchor, even if an SDK worker is still converting it.
+        val seen = HashSet<String>()
         var anyStarted = false
         try {
             meshSubscription = MeshTrackingManager.subscribeAnchorUpdate { update ->
                 if (isLocked) return@subscribeAnchorUpdate
-                val activeScope = scope ?: return@subscribeAnchorUpdate
-                activeScope.launch {
-                    handleMeshAnchorUpdate(update)
+                if (update.event == AnchorUpdate.Event.UNKNOWN) return@subscribeAnchorUpdate
+                sessionGate.publish(token) {
+                    if (refine) {
+                        val id="real_${update.anchor.anchorUUID}"
+                        seen.add(id)
+
+                        if (update.event == AnchorUpdate.Event.REMOVED) tail.forget(id)
+                        else tail.observe(id, update.anchor)
+                    }
+                    queue.trySend { handleMeshAnchorUpdate(update.anchor,update.event, token) }
                 }
             }
             MeshTrackingManager.start()
             anyStarted = true
+            if (refine) {
+                var attempts=0
+                var pending:kotlinx.coroutines.Job?=null
+                var next=android.os.SystemClock.elapsedRealtime()+850L
+                loadMissing=check@{
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    if (now<next || attempts>=3 || pending?.isActive==true ||
+                        synchronized(stateLock) { trackedMeshIds.size>=12 }) return@check
+                    attempts++
+                    next=now+5200L
+                    pending=scope?.launch(Dispatchers.Main.immediate) {
+                        try {
+                            val loaded=kotlinx.coroutines.withTimeoutOrNull(2400L) {
+                                MeshTrackingManager.loadAllAnchors()
+                            } ?: return@launch
+                            var added=0
+                            sessionGate.publish(token) {
+                                for (anchor in loaded) {
+                                    val id="real_${anchor.anchorUUID}"
+                                    if(!seen.add(id)) continue
+
+                                    tail.observe(id,anchor)
+                                    queue.trySend { handleMeshAnchorUpdate(anchor,AnchorUpdate.Event.LOADED,token) }
+                                    added++
+                                }
+                                Log.i("StudioHealth","currentRoom anchors=${loaded.size} new=$added")
+                            }
+                        } catch(cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+                        catch (failure:Exception) { Log.i("StudioHealth","snapshotUnavailable=${failure.javaClass.simpleName}") }
+                    }
+                }
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "MeshTrackingManager failed to start: ${t.message}")
         }
@@ -94,9 +181,17 @@ class RealMeshSource : SpatialMeshSource {
         try {
             planeSubscription = PlaneTrackingManager.subscribeAnchorUpdate { update ->
                 if (isLocked) return@subscribeAnchorUpdate
-                val activeScope = scope ?: return@subscribeAnchorUpdate
-                activeScope.launch {
-                    handlePlaneAnchorUpdate(update)
+                if (update.event == AnchorUpdate.Event.UNKNOWN) return@subscribeAnchorUpdate
+                sessionGate.publish(token) {
+                    if (refine) {
+                        val id="plane_${update.anchor.anchorUUID}"
+                        if(update.event!=AnchorUpdate.Event.REMOVED && update.anchor.semantics==SemanticLabelType.HUMAN)
+                            observed.add(runCatching { personBounds(update.anchor) }.getOrNull())
+                        if (update.event == AnchorUpdate.Event.REMOVED || update.anchor.semantics==SemanticLabelType.HUMAN)
+                            planeTail.remove(id)
+                        else planeTail[id]=update.anchor
+                    }
+                    queue.trySend { handlePlaneAnchorUpdate(update, token) }
                 }
             }
             PlaneTrackingManager.start()
@@ -113,6 +208,12 @@ class RealMeshSource : SpatialMeshSource {
 
     override fun lockSpace() {
         isLocked = true
+        loadMissing=null
+        sessionGate.invalidate()
+        eventQueue?.cancel()
+        eventQueue = null
+        scope?.cancel()
+        scope = null
         _isScanning.value = false
         runCatching { meshSubscription?.cancel() }
         meshSubscription = null
@@ -129,6 +230,13 @@ class RealMeshSource : SpatialMeshSource {
     }
 
     private fun stopInternal(clearExisting: Boolean) {
+        sessionGate.invalidate()
+        loadMissing=null
+        tail.take()
+        planeTail.clear()
+        observed=TransientExclusion()
+        eventQueue?.cancel()
+        eventQueue = null
         _isScanning.value = false
         runCatching { meshSubscription?.cancel() }
         meshSubscription = null
@@ -139,114 +247,277 @@ class RealMeshSource : SpatialMeshSource {
         runCatching { MeshTrackingManager.stop() }
         runCatching { PlaneTrackingManager.stop() }
         if (clearExisting) {
+            lockedVeto=emptyList()
+            lockedExclusions=TransientExclusion()
             synchronized(stateLock) {
                 trackedMeshIds.clear()
                 trackedPlaneIds.clear()
+                retainedPlanes.clear()
             }
             lastChunkUpdateMs.clear()
             _events.tryEmit(SpatialMeshEvent.Cleared)
         }
     }
 
-    private fun handleMeshAnchorUpdate(update: AnchorUpdate<MeshAnchor>) {
-        val anchor = update.anchor
-        val chunkId = "real_${anchor.anchorUUID}"
-        when (update.event) {
-            AnchorUpdate.Event.ADDED,
-            AnchorUpdate.Event.LOADED -> {
-                val skip = synchronized(stateLock) { preserveExistingChunks && trackedMeshIds.contains(chunkId) }
-                if (skip) return
-                val data = convertAnchorToChunkData(chunkId, anchor) ?: return
-                // Prefer full 3D MeshAnchors over fallback PlaneAnchors to avoid Z-fighting overlap
-                val planesToRemove: List<String> = synchronized(stateLock) {
-                    val toRemove = if (trackedPlaneIds.isNotEmpty()) {
-                        trackedPlaneIds.toList().also { trackedPlaneIds.clear() }
-                    } else {
-                        emptyList()
-                    }
-                    trackedMeshIds.add(chunkId)
-                    toRemove
+    /** Freeze on main after invalidating the subscription. No callback or future scan
+     * can mutate the batch while the worker is converting the last observations. */
+    internal fun finalizer(includeDepth:Boolean): (() -> FrozenScan)? {
+        check(isLocked)
+        val meshes=tail.take()
+        val planes=planeTail.toMap()
+        val excluded=observed.copy()
+        planeTail.clear()
+        if (!refine) return null
+        return {
+            var updated=0
+            val chunks=meshes.mapNotNull { (id,slot) ->
+                val anchor=slot.pending ?: return@mapNotNull slot.ready
+                updated++
+                val human=anchor.semantics.contains(SemanticLabelType.HUMAN)
+                if(human) excluded.add(runCatching { personBounds(anchor) }.getOrNull())
+                val converted=runCatching { convertAnchorToChunkData(id,anchor,human) }.getOrNull()
+                converted ?: slot.ready?.takeUnless { human }
+            }
+            val surfaces=planes.mapNotNull { (id,anchor) ->
+                // A bounding box is not evidence of a pane. Use measured polygons.
+                if (chunks.isNotEmpty() && (anchor.semantics!=SemanticLabelType.WINDOW ||
+                        anchor.vertices.size<3 || anchor.indices.size<3)) return@mapNotNull null
+                runCatching { convertPlaneAnchorToChunkData(id,anchor) }.getOrNull()
+            }
+            val references=if (chunks.isEmpty()) emptyList() else planes.values.mapNotNull { anchor ->
+                runCatching { measuredPlane(anchor) }.getOrNull()
+            }
+            val native=if (chunks.isEmpty()) surfaces else StructuralFit.apply(chunks,references) {
+                Log.i("StudioHealth",it)
+            }
+            val result=if (chunks.isEmpty()) native else WindowSurface.repair(native,surfaces) { Log.i("StudioHealth",it) }
+            Log.i("StudioHealth","scan anchors=${meshes.size} trailing=$updated planes=${planes.size} " +
+                "polygons=${surfaces.size} meshes=${chunks.size} locked=${result.size} " +
+                "verts=${result.sumOf { it.vertexCount }} triangles=${result.sumOf { it.triangleCount }}")
+            // These are exclusion masks, never extra geometry. For a detected
+            // opening even an imprecise bound is preferable to silently closing it.
+            val veto=if (chunks.isEmpty()) emptyList() else planes.mapNotNull { (id,anchor) ->
+                when(SemanticCategory.fromPicoSemanticLabel(anchor.semantics)) {
+                    SemanticCategory.DOOR,SemanticCategory.WINDOW,SemanticCategory.OPENING ->
+                        runCatching { convertPlaneAnchorToChunkData(id,anchor) }.getOrNull()
+                    else -> null
                 }
-                planesToRemove.forEach { _events.tryEmit(SpatialMeshEvent.ChunkRemoved(it)) }
-                lastChunkUpdateMs[chunkId] = System.currentTimeMillis()
-                _events.tryEmit(SpatialMeshEvent.ChunkAdded(data))
-                updateScanStatus(data.displayName)
             }
-            AnchorUpdate.Event.UPDATED -> {
-                // During incremental rescan, keep already-known chunks untouched so existing paint is preserved
-                val skip = synchronized(stateLock) { preserveExistingChunks && trackedMeshIds.contains(chunkId) }
-                if (skip) return
-                // Throttle frequent SLAM updates per chunk to prevent main-thread hitching
-                val now = System.currentTimeMillis()
-                val prev = lastChunkUpdateMs[chunkId] ?: 0L
-                if (now - prev < UPDATE_THROTTLE_MS) return
-                lastChunkUpdateMs[chunkId] = now
-
-                val data = convertAnchorToChunkData(chunkId, anchor) ?: return
-                val existed = synchronized(stateLock) {
-                    val had = trackedMeshIds.contains(chunkId)
-                    trackedMeshIds.add(chunkId)
-                    had
-                }
-                _events.tryEmit(
-                    if (existed) SpatialMeshEvent.ChunkUpdated(data)
-                    else SpatialMeshEvent.ChunkAdded(data),
-                )
-            }
-            AnchorUpdate.Event.REMOVED -> {
-                if (preserveExistingChunks) return
-                synchronized(stateLock) { trackedMeshIds.remove(chunkId) }
-                lastChunkUpdateMs.remove(chunkId)
-                _events.tryEmit(SpatialMeshEvent.ChunkRemoved(chunkId))
-            }
-            AnchorUpdate.Event.UNKNOWN -> Unit
+            Log.i("StudioHealth","depthGuards regions=${excluded.count} reliable=${excluded.reliable} openings=${veto.size}")
+            FrozenScan(result,veto,includeDepth && excluded.reliable,excluded)
         }
     }
 
-    private fun handlePlaneAnchorUpdate(update: AnchorUpdate<PlaneAnchor>) {
+    internal fun preparePins(final:List<SpatialMeshChunkData>) =
+        final.filterNot { it.id.startsWith("real_") }
+            .associate { it.id to PinnedPlane(it,CrossViewDepth.isDepth(it.id)) }
+
+    internal fun acceptLock(final:List<SpatialMeshChunkData>,pins:Map<String,PinnedPlane>,
+                            veto:List<SpatialMeshChunkData> = emptyList(),excluded:TransientExclusion=TransientExclusion()) {
+        lockedVeto=veto
+        lockedExclusions=excluded
+        synchronized(stateLock) {
+            trackedMeshIds.clear()
+            trackedPlaneIds.clear()
+            retainedPlanes.clear()
+            for (m in final) {
+                if (m.id.startsWith("real_")) {
+                    trackedMeshIds.add(m.id)
+                    placement.remember(m.id,m.positions)
+                }
+            }
+            trackedPlaneIds.addAll(pins.keys)
+            retainedPlanes.putAll(pins)
+        }
+        _statusMessage.value = "真实空间已锁定（已白模化 ${trackedMeshIds.size+pins.size} 块环境网格）"
+    }
+
+    private fun handleMeshAnchorUpdate(anchor: MeshAnchor, event: AnchorUpdate.Event, token: Long) {
+        val chunkId = "real_${anchor.anchorUUID}"
+        val shouldConvert = sessionGate.publish(token) {
+            // Check session validity before beginning expensive geometry conversion.
+        }
+        if (!shouldConvert) return
+        val hasPerson = event != AnchorUpdate.Event.REMOVED &&
+            event != AnchorUpdate.Event.UNKNOWN && anchor.semantics.contains(SemanticLabelType.HUMAN)
+        if (synchronized(stateLock) { preserveExistingChunks && trackedMeshIds.contains(chunkId) }) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val removed = event == AnchorUpdate.Event.REMOVED
+            var check = false
+            sessionGate.publish(token) {
+                if (removed || hasPerson) placement.observe(chunkId, null, now)
+                else check = placement.due(chunkId, now)
+            }
+            if (check) {
+                val sample = sampleAnchor(anchor)
+                sessionGate.publish(token) { placement.observe(chunkId, sample, now) }
+            }
+            return
+        }
+        if (!hasPerson && event == AnchorUpdate.Event.UPDATED &&
+            android.os.SystemClock.elapsedRealtime() - (lastChunkUpdateMs[chunkId] ?: -5000L) < previewInterval) return
+        val converted = if (event == AnchorUpdate.Event.REMOVED || event == AnchorUpdate.Event.UNKNOWN) null
+            else convertAnchorToChunkData(chunkId, anchor, hasPerson)?.let { mesh ->
+                val planes=synchronized(stateLock) { if(preserveExistingChunks) retainedPlanes.values.toList() else emptyList() }
+                PinnedPlane.trim(mesh,planes)
+            }
+        val exclusion=if(hasPerson && refine) runCatching { personBounds(anchor) }.getOrNull() else null
+        sessionGate.publish(token) {
+            if (hasPerson && refine) observed.add(exclusion)
+            if (refine && event != AnchorUpdate.Event.REMOVED && (converted!=null || hasPerson))
+                tail.complete(chunkId,anchor,converted)
+            if (hasPerson && converted == null) {
+                if (!preserveExistingChunks && synchronized(stateLock) { trackedMeshIds.remove(chunkId) }) {
+                    placement.forget(chunkId)
+                    lastChunkUpdateMs.remove(chunkId)
+                    _events.tryEmit(SpatialMeshEvent.ChunkRemoved(chunkId))
+                }
+                return@publish
+            }
+            when (event) {
+                AnchorUpdate.Event.ADDED,
+                AnchorUpdate.Event.LOADED -> {
+                    val skip = synchronized(stateLock) { preserveExistingChunks && trackedMeshIds.contains(chunkId) }
+                    if (skip) return@publish
+                    val data = converted ?: return@publish
+                    // Prefer full 3D MeshAnchors over fallback PlaneAnchors to avoid Z-fighting overlap
+                    val planesToRemove: List<String> = synchronized(stateLock) {
+                        val toRemove = if (!preserveExistingChunks && trackedPlaneIds.isNotEmpty()) {
+                            trackedPlaneIds.toList().also { trackedPlaneIds.clear();retainedPlanes.clear() }
+                        } else {
+                            emptyList()
+                        }
+                        trackedMeshIds.add(chunkId)
+                        toRemove
+                    }
+                    planesToRemove.forEach { _events.tryEmit(SpatialMeshEvent.ChunkRemoved(it)) }
+                placement.remember(chunkId, data.positions)
+                    lastChunkUpdateMs[chunkId] = android.os.SystemClock.elapsedRealtime()
+                    _events.tryEmit(SpatialMeshEvent.ChunkAdded(data))
+                    updateScanStatus(data.displayName)
+                }
+                AnchorUpdate.Event.UPDATED -> {
+                    // During incremental rescan, keep already-known chunks untouched so existing paint is preserved
+                    val skip = synchronized(stateLock) { preserveExistingChunks && trackedMeshIds.contains(chunkId) }
+                    if (skip) return@publish
+                    lastChunkUpdateMs[chunkId] = android.os.SystemClock.elapsedRealtime()
+
+                    val data = converted ?: return@publish
+                    val replaced=synchronized(stateLock) {
+                        if(preserveExistingChunks) emptyList() else trackedPlaneIds.toList().also {
+                            trackedPlaneIds.clear()
+                            retainedPlanes.clear()
+                        }
+                    }
+                    replaced.forEach { _events.tryEmit(SpatialMeshEvent.ChunkRemoved(it)) }
+                placement.remember(chunkId, data.positions)
+                    val existed = synchronized(stateLock) {
+                        val had = trackedMeshIds.contains(chunkId)
+                        trackedMeshIds.add(chunkId)
+                        had
+                    }
+                    _events.tryEmit(
+                        if (existed) SpatialMeshEvent.ChunkUpdated(data)
+                        else SpatialMeshEvent.ChunkAdded(data),
+                    )
+                }
+                AnchorUpdate.Event.REMOVED -> {
+                    if (preserveExistingChunks) return@publish
+                    synchronized(stateLock) { trackedMeshIds.remove(chunkId) }
+                    lastChunkUpdateMs.remove(chunkId)
+                placement.forget(chunkId)
+                    _events.tryEmit(SpatialMeshEvent.ChunkRemoved(chunkId))
+                }
+                AnchorUpdate.Event.UNKNOWN -> Unit
+        }
+        }
+    }
+
+    private fun handlePlaneAnchorUpdate(update: AnchorUpdate<PlaneAnchor>, token: Long) {
         // Once full 3D MeshAnchors are streaming, skip duplicate PlaneAnchors
         if (synchronized(stateLock) { trackedMeshIds.isNotEmpty() }) return
         val anchor = update.anchor
         val chunkId = "plane_${anchor.anchorUUID}"
-        when (update.event) {
-            AnchorUpdate.Event.ADDED,
-            AnchorUpdate.Event.LOADED -> {
-                val data = convertPlaneAnchorToChunkData(chunkId, anchor) ?: return
-                val added = synchronized(stateLock) {
-                    if (trackedMeshIds.isNotEmpty()) false
-                    else {
-                        trackedPlaneIds.add(chunkId)
-                        true
-                    }
-                }
-                if (!added) return
-                _events.tryEmit(SpatialMeshEvent.ChunkAdded(data))
-                updateScanStatus(data.displayName)
-            }
-            AnchorUpdate.Event.UPDATED -> {
-                val data = convertPlaneAnchorToChunkData(chunkId, anchor) ?: return
+        if (synchronized(stateLock) { preserveExistingChunks && chunkId in trackedPlaneIds }) return
+        val converted = if (update.event == AnchorUpdate.Event.REMOVED || update.event == AnchorUpdate.Event.UNKNOWN) null
+            else if (anchor.semantics == SemanticLabelType.HUMAN) {
+            sessionGate.publish(token) {
                 val existed = synchronized(stateLock) {
-                    if (trackedMeshIds.isNotEmpty()) return
-                    val had = trackedPlaneIds.contains(chunkId)
-                    trackedPlaneIds.add(chunkId)
-                    had
+                    retainedPlanes.remove(chunkId)
+                    trackedPlaneIds.remove(chunkId)
                 }
-                _events.tryEmit(
-                    if (existed) SpatialMeshEvent.ChunkUpdated(data)
-                    else SpatialMeshEvent.ChunkAdded(data),
-                )
+                if (existed) _events.tryEmit(SpatialMeshEvent.ChunkRemoved(chunkId))
             }
-            AnchorUpdate.Event.REMOVED -> {
-                synchronized(stateLock) { trackedPlaneIds.remove(chunkId) }
-                _events.tryEmit(SpatialMeshEvent.ChunkRemoved(chunkId))
+            return
+        } else convertPlaneAnchorToChunkData(chunkId, anchor)?.let { plane ->
+            val retained=synchronized(stateLock) {
+                if(preserveExistingChunks) retainedPlanes.filterKeys { CrossViewDepth.isDepth(it) }.values.toList() else emptyList()
             }
-            AnchorUpdate.Event.UNKNOWN -> Unit
+            if(retained.isEmpty()) plane else PinnedPlane.trim(plane,retained)
+        }
+        val coverage=converted?.let(::PinnedPlane)
+        sessionGate.publish(token) {
+            when (update.event) {
+                AnchorUpdate.Event.ADDED,
+                AnchorUpdate.Event.LOADED -> {
+                    val data = converted ?: return@publish
+                    val added = synchronized(stateLock) {
+                        if (trackedMeshIds.isNotEmpty()) false
+                        else {
+                            trackedPlaneIds.add(chunkId)
+                            retainedPlanes[chunkId]=checkNotNull(coverage)
+                            true
+                        }
+                    }
+                    if (!added) return@publish
+                    _events.tryEmit(SpatialMeshEvent.ChunkAdded(data))
+                    updateScanStatus(data.displayName)
+                }
+                AnchorUpdate.Event.UPDATED -> {
+                    val data = converted ?: return@publish
+                    val existed = synchronized(stateLock) {
+                        if (trackedMeshIds.isNotEmpty()) return@publish
+                        val had = trackedPlaneIds.contains(chunkId)
+                        trackedPlaneIds.add(chunkId)
+                        retainedPlanes[chunkId]=checkNotNull(coverage)
+                        had
+                    }
+                    _events.tryEmit(
+                        if (existed) SpatialMeshEvent.ChunkUpdated(data)
+                        else SpatialMeshEvent.ChunkAdded(data),
+                    )
+                }
+                AnchorUpdate.Event.REMOVED -> {
+                    synchronized(stateLock) { trackedPlaneIds.remove(chunkId);retainedPlanes.remove(chunkId) }
+                    _events.tryEmit(SpatialMeshEvent.ChunkRemoved(chunkId))
+                }
+                AnchorUpdate.Event.UNKNOWN -> Unit
+        }
         }
     }
 
     private fun updateScanStatus(latestLabel: String) {
         val total = synchronized(stateLock) { trackedMeshIds.size + trackedPlaneIds.size }
         _statusMessage.value = "环境扫描白模化：已识别 [$latestLabel]（共 $total 块）"
+    }
+
+    private fun measuredPlane(anchor: PlaneAnchor):PlaneEvidence? {
+        val category=SemanticCategory.fromPicoSemanticLabel(anchor.semantics)
+        if (category!=SemanticCategory.WALL && category!=SemanticCategory.CEILING &&
+            category!=SemanticCategory.FLOOR && category!=SemanticCategory.TABLE) return null
+        if (anchor.vertices.size !in 3..2048 || anchor.indices.size !in 3..3072) return null
+        return PlaneEvidence.measured(category, planePoints(anchor), anchor.indices.toIntArray())
+    }
+
+    private fun planePoints(anchor:PlaneAnchor):List<Vec3f> {
+        val transform=anchor.transform
+        val pos=transform.position
+        val q=transform.rotation.toQuat()
+        val scale=transform.scale
+        return anchor.vertices.map { v ->
+            val p=q.rotateVector(Vector3(v.x*scale.x,v.y*scale.y,v.z*scale.z))
+            Vec3f(p.x+pos.x,p.y+pos.y,p.z+pos.z)
+        }
     }
 
     private fun convertPlaneAnchorToChunkData(chunkId: String, anchor: PlaneAnchor): SpatialMeshChunkData? {
@@ -259,14 +530,8 @@ class RealMeshSource : SpatialMeshSource {
         val rawVerts = anchor.vertices
         val rawIndices = anchor.indices
         if (rawVerts.size >= 3 && rawIndices.size >= 3) {
-            val worldVerts = rawVerts.map { local ->
-                val rotated = anchorRot.rotateVector(local)
-                Vec3f(
-                    rotated.x + anchorPos.x,
-                    rotated.y + anchorPos.y,
-                    rotated.z + anchorPos.z,
-                )
-            }
+            val worldVerts = planePoints(anchor)
+            if (worldVerts.any { !it.x.isFinite() || !it.y.isFinite() || !it.z.isFinite() }) return null
             var t = 0
             while (t + 2 < rawIndices.size) {
                 val i0 = rawIndices[t]
@@ -285,6 +550,7 @@ class RealMeshSource : SpatialMeshSource {
             }
         } else {
             val size = anchor.boundingBoxSize
+            if (!size.x.isFinite() || !size.y.isFinite() || size.x !in .01f..24f || size.y !in .01f..24f) return null
             val w = size.x.coerceAtLeast(0.25f)
             val h = size.y.coerceAtLeast(0.25f)
             val right = anchorRot.rotateVector(Vector3(w, 0f, 0f))
@@ -325,15 +591,70 @@ class RealMeshSource : SpatialMeshSource {
             contourEdges = borderContours,
             hasExtractedContours = true,
             sourceGroupId = built.sourceGroupId,
+            regions = built.regions,
         )
     }
 
-    private fun convertAnchorToChunkData(chunkId: String, anchor: MeshAnchor): SpatialMeshChunkData? {
+    private fun personBounds(anchor:MeshAnchor):TransientExclusion.Box? {
+        val raw=anchor.vertices
+        val labels=anchor.semantics
+        if (labels.size!=raw.size) return null
+        val t=anchor.transform
+        val p=t.position;val s=t.scale;val q=t.quaternion
+        val bounds=TransientExclusion.Bounds()
+        for(i in raw.indices) if(labels[i]==SemanticLabelType.HUMAN) {
+            val v=raw[i]
+            val r=q.rotateVector(Vector3(v.x*s.x,v.y*s.y,v.z*s.z))
+            bounds.include(r.x+p.x,r.y+p.y,r.z+p.z)
+        }
+        return bounds.box()
+    }
+
+    private fun personBounds(anchor:PlaneAnchor):TransientExclusion.Box? {
+        val bounds=TransientExclusion.Bounds()
+        if(anchor.vertices.size in 3..2048) {
+            for(p in planePoints(anchor)) bounds.include(p.x,p.y,p.z)
+        } else {
+            val size=anchor.boundingBoxSize
+            if(size.x !in .01f..4f || size.y !in .01f..4f) return null
+            val p=anchor.transform.position
+            val radius=.5f*kotlin.math.sqrt(size.x*size.x+size.y*size.y)
+            bounds.include(p.x-radius,p.y-radius,p.z-radius)
+            bounds.include(p.x+radius,p.y+radius,p.z+radius)
+        }
+        return bounds.box()
+    }
+
+    private fun sampleAnchor(anchor: MeshAnchor): FloatArray? {
+        val raw = anchor.vertices
+        if (raw.size < 3) return null
+        val transform = anchor.transform
+        val p = transform.position
+        val s = transform.scale
+        val q = transform.quaternion
+        val count = LayoutWatch.COUNT
+        val out = FloatArray(count * 3)
+        for (i in 0 until count) {
+            val v = raw[(i.toLong() * (raw.size - 1) / (count - 1)).toInt()]
+            val r = q.rotateVector(Vector3(v.x*s.x,v.y*s.y,v.z*s.z))
+            out[i*3] = r.x+p.x
+            out[i*3+1] = r.y+p.y
+            out[i*3+2] = r.z+p.z
+        }
+        return out
+    }
+
+    private fun convertAnchorToChunkData(chunkId: String, anchor: MeshAnchor, hasPerson: Boolean): SpatialMeshChunkData? {
         val rawVerts = anchor.vertices
         val rawIndices = anchor.indices
         if (rawVerts.isEmpty() || rawIndices.size < 3) return null
 
-        val vertCount = rawVerts.size
+        val rawSemantics = anchor.semantics
+        val people = if (hasPerson) BooleanArray(rawVerts.size) {
+            rawSemantics.getOrNull(it) == SemanticLabelType.HUMAN
+        } else null
+        val cleaned = ScanSurface.clean(rawVerts.size, rawIndices, people) ?: return null
+        val vertCount = cleaned.original?.size ?: rawVerts.size
         val positions = FloatArray(vertCount * 3)
         val transform = anchor.transform
         val anchorPos = transform.position
@@ -341,7 +662,7 @@ class RealMeshSource : SpatialMeshSource {
         val anchorScale = transform.scale
 
         for (i in 0 until vertCount) {
-            val local = rawVerts[i]
+            val local = rawVerts[cleaned.original?.get(i) ?: i]
             val scaled = Vector3(
                 local.x * anchorScale.x,
                 local.y * anchorScale.y,
@@ -353,17 +674,17 @@ class RealMeshSource : SpatialMeshSource {
                 rotated.y + anchorPos.y,
                 rotated.z + anchorPos.z,
             )
+            if (!world.x.isFinite() || !world.y.isFinite() || !world.z.isFinite()) return null
             val base = i * 3
             positions[base] = world.x
             positions[base + 1] = world.y
             positions[base + 2] = world.z
         }
 
-        val rawIndicesArr = IntArray(rawIndices.size) { rawIndices[it] }
-        val rawSemantics = anchor.semantics
+        val rawIndicesArr = cleaned.indices
         val categoryCounts = IntArray(SemanticCategory.entries.size)
         val rawVertexSemantics = Array(vertCount) { idx ->
-            val label = if (idx < rawSemantics.size) rawSemantics[idx] else null
+            val label = rawSemantics.getOrNull(cleaned.original?.get(idx) ?: idx)
             val cat = SemanticCategory.fromPicoSemanticLabel(label)
             categoryCounts[cat.ordinal]++
             cat
@@ -401,119 +722,12 @@ class RealMeshSource : SpatialMeshSource {
         private const val TAG = "RealMeshSource"
         // Throttle per-chunk SLAM UPDATED events to prevent redundant full-room rebuild storms during scan
         private const val UPDATE_THROTTLE_MS = 4_000L
-        // cos(42 degrees) ~= 0.7431: keeps crisp 90°/60° architectural corners while preventing
-        // wavy cloth/curtains from turning into cluttered black scribble.
-        private const val CREASE_COS_THRESHOLD = 0.7431f
-        // Ignore micro-fragment noise edges shorter than 3.5cm on real SLAM meshes
-        private const val MIN_CONTOUR_EDGE_LEN_SQ = 0.035f * 0.035f
-
-        /**
-         * Extracts clean architectural contour edges from an arbitrary scanned triangle mesh:
-         * - Open boundary edges (belonging to only 1 triangle)
-         * - Sharp dihedral crease edges (adjacent face normals angle > 26°)
-         * - Semantic boundary edges (endpoints have different semantic labels, e.g. desk vs wall)
-         * Coplanar interior diagonals are filtered out so flat walls/tables stay crisp pure white.
-         */
+        /** Preserve open borders, semantic transitions and the original 42° crease filter. */
         fun extractFeatureContourEdges(
             positions: FloatArray,
             indices: IntArray,
             vertexSemantics: Array<SemanticCategory>? = null,
-        ): IntArray {
-            if (indices.size < 3) return IntArray(0)
-
-            // Quantize vertex positions to 2mm grid so duplicated vertices along UV/normal seams match
-            val vertCount = positions.size / 3
-            val spatialKeys = LongArray(vertCount) { v ->
-                val b = v * 3
-                val qx = Math.round(positions[b] * 500f).toLong() + 1_000_000L
-                val qy = Math.round(positions[b + 1] * 500f).toLong() + 1_000_000L
-                val qz = Math.round(positions[b + 2] * 500f).toLong() + 1_000_000L
-                (qx shl 42) or ((qy and 0x1FFFFFL) shl 21) or (qz and 0x1FFFFFL)
-            }
-
-            class EdgeRecord(
-                val v0: Int,
-                val v1: Int,
-                var nx: Float,
-                var ny: Float,
-                var nz: Float,
-                var count: Int = 1,
-                var isCrease: Boolean = false,
-            )
-
-            val edgeMap = HashMap<Long, EdgeRecord>(indices.size)
-            var t = 0
-            while (t + 2 < indices.size) {
-                val i0 = indices[t]
-                val i1 = indices[t + 1]
-                val i2 = indices[t + 2]
-                t += 3
-                if (i0 !in 0 until vertCount || i1 !in 0 until vertCount || i2 !in 0 until vertCount) continue
-
-                val p0 = i0 * 3
-                val p1 = i1 * 3
-                val p2 = i2 * 3
-                val ax = positions[p1] - positions[p0]
-                val ay = positions[p1 + 1] - positions[p0 + 1]
-                val az = positions[p1 + 2] - positions[p0 + 2]
-                val bx = positions[p2] - positions[p0]
-                val by = positions[p2 + 1] - positions[p0 + 1]
-                val bz = positions[p2 + 2] - positions[p0 + 2]
-                var fnx = ay * bz - az * by
-                var fny = az * bx - ax * bz
-                var fnz = ax * by - ay * bx
-                val len = sqrt(fnx * fnx + fny * fny + fnz * fnz)
-                if (len < 1e-6f) continue
-                fnx /= len
-                fny /= len
-                fnz /= len
-
-                val triEdges = intArrayOf(i0, i1, i1, i2, i2, i0)
-                var e = 0
-                while (e < 6) {
-                    val u = triEdges[e]
-                    val v = triEdges[e + 1]
-                    e += 2
-                    val ku = spatialKeys[u]
-                    val kv = spatialKeys[v]
-                    val key = if (ku <= kv) {
-                        ku * 1_000_003L xor kv
-                    } else {
-                        kv * 1_000_003L xor ku
-                    }
-                    val rec = edgeMap[key]
-                    if (rec == null) {
-                        val isSemanticEdge = vertexSemantics != null &&
-                            u < vertexSemantics.size && v < vertexSemantics.size &&
-                            vertexSemantics[u] != vertexSemantics[v]
-                        edgeMap[key] = EdgeRecord(u, v, fnx, fny, fnz, count = 1, isCrease = isSemanticEdge)
-                    } else {
-                        rec.count++
-                        val dot = rec.nx * fnx + rec.ny * fny + rec.nz * fnz
-                        if (dot < CREASE_COS_THRESHOLD) {
-                            rec.isCrease = true
-                        }
-                    }
-                }
-            }
-
-            val result = ArrayList<Int>(edgeMap.size / 2)
-            for (rec in edgeMap.values) {
-                if (rec.count == 1 || rec.isCrease) {
-                    val a = rec.v0 * 3
-                    val b = rec.v1 * 3
-                    val dx = positions[b] - positions[a]
-                    val dy = positions[b + 1] - positions[a + 1]
-                    val dz = positions[b + 2] - positions[a + 2]
-                    val lenSq = dx * dx + dy * dy + dz * dz
-                    if (lenSq >= MIN_CONTOUR_EDGE_LEN_SQ) {
-                        result.add(rec.v0)
-                        result.add(rec.v1)
-                    }
-                }
-            }
-            return result.toIntArray()
-        }
+        ): IntArray = FeatureContours.extract(positions,indices,vertexSemantics)
 
         fun computeSmoothNormals(positions: FloatArray, indices: IntArray): FloatArray {
             val normals = FloatArray(positions.size)
@@ -522,7 +736,7 @@ class RealMeshSource : SpatialMeshSource {
                 val i0 = indices[t] * 3
                 val i1 = indices[t + 1] * 3
                 val i2 = indices[t + 2] * 3
-                if (i0 + 2 < positions.size && i1 + 2 < positions.size && i2 + 2 < positions.size) {
+                if (i0 in 0..positions.size-3 && i1 in 0..positions.size-3 && i2 in 0..positions.size-3) {
                     val ax = positions[i1] - positions[i0]
                     val ay = positions[i1 + 1] - positions[i0 + 1]
                     val az = positions[i1 + 2] - positions[i0 + 2]

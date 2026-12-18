@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 class MockRoomMeshSource(
     private val customJsonProvider: (() -> String?)? = null,
     private val progressiveScanDelayMs: Long = 220L,
+    private val atelierProvider: (() -> List<SpatialMeshChunkData>)? = null,
 ) : SpatialMeshSource {
 
     override val sourceName: String = "Simulator Studio Room"
@@ -51,32 +52,51 @@ class MockRoomMeshSource(
         _isScanning.value = true
         _events.tryEmit(SpatialMeshEvent.Cleared)
 
-        val chunks = customJsonProvider?.invoke()?.let { json ->
+        fun loadChunks() = customJsonProvider?.invoke()?.let { json ->
             runCatching { CustomRoomLoader.parseRoomJson(json) }.getOrNull()
         }?.takeIf { it.isNotEmpty() } ?: buildDefaultStudioRoom()
 
+        if (atelierProvider != null) {
+            _statusMessage.value = "正在打开海滨画室…"
+            scanJob = scanScope.launch {
+                // Suspend on a slow consumer. Dropping one chunk changes the saved room identity.
+                val chunks = try {
+                    atelierProvider.invoke().also { check(it.isNotEmpty()) }
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (error: Exception) {
+                    _statusMessage.value = "海滨画室无法载入，已切换到练习房间"
+                    buildDefaultStudioRoom()
+                }
+                for (chunk in chunks) _events.emit(SpatialMeshEvent.ChunkAdded(chunk))
+                _isScanning.value = false
+                _events.emit(SpatialMeshEvent.RoomReady)
+            }
+            return
+        }
+
         if (progressiveScanDelayMs <= 0L) {
+            val chunks = loadChunks()
             chunks.forEach { chunk -> _events.tryEmit(SpatialMeshEvent.ChunkAdded(chunk)) }
             _isScanning.value = false
             _statusMessage.value = "白界重构完成（已识别 ${chunks.size} 块环境白模）"
+            _events.tryEmit(SpatialMeshEvent.RoomReady)
             return
         }
 
         // Progressive spatial-radar reconstruction: scan objects near-to-far so the user
         // clearly sees the room being scanned and converted into white-outline meshes.
-        val orderedChunks = chunks.sortedBy { scanOrderPriority(it.primaryCategory) }
-        _statusMessage.value = "空间雷达扫描中：正在探测周围物体轮廓..."
+        _statusMessage.value = "正在载入房间…"
 
         scanJob = scanScope.launch {
+            val orderedChunks = loadChunks().sortedBy { scanOrderPriority(it.primaryCategory) }
             orderedChunks.forEachIndexed { idx, chunk ->
                 delay(progressiveScanDelayMs)
                 _events.emit(SpatialMeshEvent.ChunkAdded(chunk))
-                _statusMessage.value =
-                    "扫描重构中 (${idx + 1}/${orderedChunks.size})：识别 [${chunk.displayName} · ${chunk.primaryCategory.displayNameZh}]"
+                _statusMessage.value = "载入房间 ${idx + 1} / ${orderedChunks.size}"
             }
-            delay(250L)
             _isScanning.value = false
-            _statusMessage.value = "白界重构完成（共白模化 ${orderedChunks.size} 块环境物体 · 拿起喷涂枪开始创作）"
+            _statusMessage.value = "正在准备画布…"
+            _events.emit(SpatialMeshEvent.RoomReady)
         }
     }
 
@@ -95,8 +115,11 @@ class MockRoomMeshSource(
     override fun lockSpace() {
         scanJob?.cancel()
         _isScanning.value = false
-        _statusMessage.value = "空间白模已锁定 · 60 FPS 喷涂模式"
+        _statusMessage.value = "房间已就绪"
     }
+
+    // Built-in rooms already contain every surface. Restarting would clear the user's drawing.
+    override fun resumeScan() = Unit
 
     override fun stop() {
         scanJob?.cancel()
@@ -105,6 +128,26 @@ class MockRoomMeshSource(
     }
 
     companion object {
+        /** This authored prop is one object with independent, selectable box parts.
+         * No such assumption is made about the contents of a scanned mesh anchor. */
+        internal fun studioChair(): SpatialMeshChunkData {
+            val model = SubdividedMeshBuilder(SemanticCategory.CHAIR).apply {
+                val chairZ = -1.04f
+                val step = 0.08f
+                // Seat cushion
+                addBox(Vec3f(0.18f, 0.45f, chairZ), Vec3f(0.48f, 0.06f, 0.46f), step)
+                // Backrest
+                addBox(Vec3f(0.18f, 0.72f, chairZ + 0.20f), Vec3f(0.48f, 0.48f, 0.06f), step)
+                // Legs
+                val legSize = Vec3f(0.045f, 0.42f, 0.045f)
+                addBox(Vec3f(-0.02f, 0.21f, chairZ - 0.18f), legSize, 0.14f, skipBottom = true)
+                addBox(Vec3f(0.38f, 0.21f, chairZ - 0.18f), legSize, 0.14f, skipBottom = true)
+                addBox(Vec3f(-0.02f, 0.21f, chairZ + 0.18f), legSize, 0.14f, skipBottom = true)
+                addBox(Vec3f(0.38f, 0.21f, chairZ + 0.18f), legSize, 0.14f, skipBottom = true)
+            }.build("mock_chair", "设计师座椅")
+            return SurfaceAnalysis.prepare(model).also { checkNotNull(it.regions).source.objects.fill(0) }
+        }
+
         /**
          * Builds the full studio room with 0.08m–0.12m mesh subdivision so vertex painting
          * produces crisp circular brush strokes and accurate geometric area stats.
@@ -193,20 +236,7 @@ class MockRoomMeshSource(
             }.build("mock_desk", "白界书桌")
 
             // 8. Studio Chair (CHAIR)
-            chunks += SubdividedMeshBuilder(SemanticCategory.CHAIR).apply {
-                val chairZ = -1.04f
-                val step = 0.08f
-                // Seat cushion
-                addBox(Vec3f(0.18f, 0.45f, chairZ), Vec3f(0.48f, 0.06f, 0.46f), step)
-                // Backrest
-                addBox(Vec3f(0.18f, 0.72f, chairZ + 0.20f), Vec3f(0.48f, 0.48f, 0.06f), step)
-                // Legs
-                val legSize = Vec3f(0.045f, 0.42f, 0.045f)
-                addBox(Vec3f(-0.02f, 0.21f, chairZ - 0.18f), legSize, 0.14f, skipBottom = true)
-                addBox(Vec3f(0.38f, 0.21f, chairZ - 0.18f), legSize, 0.14f, skipBottom = true)
-                addBox(Vec3f(-0.02f, 0.21f, chairZ + 0.18f), legSize, 0.14f, skipBottom = true)
-                addBox(Vec3f(0.38f, 0.21f, chairZ + 0.18f), legSize, 0.14f, skipBottom = true)
-            }.build("mock_chair", "设计师座椅")
+            chunks += studioChair()
 
             // 9. Modern Sofa (SOFA) along Left Wall
             chunks += SubdividedMeshBuilder(SemanticCategory.SOFA).apply {

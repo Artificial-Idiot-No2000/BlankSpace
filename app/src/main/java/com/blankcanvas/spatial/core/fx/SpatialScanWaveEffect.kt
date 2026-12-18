@@ -55,6 +55,8 @@ class SpatialScanWaveEffect {
     private val beacons = ArrayList<SectorBeacon>(ScanGuideTracker.SECTOR_COUNT)
 
     private var initialized = false
+    private var scanVisible = false
+    private val scanner = Entity()
     private var sweepPhase = 0f
     private var clockSec = 0f
     private var lockWaveProgress = -1f
@@ -132,7 +134,7 @@ class SpatialScanWaveEffect {
                 components.set(TransformComponent())
             }.also { bRoot.addChild(it) }
 
-            rootEntity.addChild(bRoot)
+            scanner.addChild(bRoot)
             beacons.add(SectorBeacon(i, angleRad, bRoot, bRing, bCore, bRingMat, bCoreMat))
         }
 
@@ -153,7 +155,7 @@ class SpatialScanWaveEffect {
                 setScaleVector(Vector3(0.001f, 0.001f, 0.001f))
             },
         )
-    }.also { rootEntity.addChild(it) }
+    }.also { scanner.addChild(it) }
 
     fun triggerPulse(userOrigin: Vec3f) {
         origin = Vec3f(userOrigin.x, 0.12f, userOrigin.z)
@@ -168,6 +170,8 @@ class SpatialScanWaveEffect {
     fun triggerLockCompleteWave(userOrigin: Vec3f) {
         origin = Vec3f(userOrigin.x, 0.18f, userOrigin.z)
         lockWaveProgress = 0f
+        hideEntity(ringEntity)
+        hideEntity(secondaryRingEntity)
         for (b in beacons) {
             b.confirmProgress = -1f
             hideEntity(b.root)
@@ -180,9 +184,13 @@ class SpatialScanWaveEffect {
         userOrigin: Vec3f? = null,
         sectorCoverage: List<Boolean> = emptyList(),
     ) {
-        if (!initialized) return
+        if (!initialized || (!isScanning && !scanVisible && lockWaveProgress < 0f)) return
         val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
         clockSec += dt
+        if (!scanVisible) {
+            rootEntity.addChild(scanner)
+            scanVisible = true
+        }
         if (userOrigin != null) {
             origin = Vec3f(
                 origin.x + (userOrigin.x - origin.x) * (dt * 4f).coerceAtMost(1f),
@@ -208,14 +216,13 @@ class SpatialScanWaveEffect {
                     setScaleVector(Vector3(radius, 1f, radius))
                 }
             }
-        } else {
-            hideEntity(lockRingEntity)
         }
 
         if (!isScanning) {
-            hideEntity(ringEntity)
-            hideEntity(secondaryRingEntity)
-            for (b in beacons) hideEntity(b.root)
+            if (lockWaveProgress < 0f) {
+                rootEntity.removeChild(scanner)
+                scanVisible = false
+            }
             return
         }
 
@@ -318,6 +325,9 @@ class SpatialScanWaveEffect {
         primaryMaterial = null
         secondaryMaterial = null
         lockMaterial = null
+        if (scanVisible) rootEntity.removeChild(scanner)
+        scanVisible = false
+        lockWaveProgress = -1f
         initialized = false
     }
 

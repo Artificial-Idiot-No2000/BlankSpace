@@ -2,20 +2,27 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Optional, direct two-person LAN scores. No discovery or cloud service. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Required on physical PICO Space Pro devices for real-time Spatial Mesh scanning -->
     <uses-permission android:name="com.picovr.permission.SPATIAL_DATA" />
+    <!-- Optional for joint-driven painting. Controllers and scanning do not require this. -->
+    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
 
     <application
         android:name=".platform.SpatialApplication"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_spatial_launcher"
-        android:label="@string/app_name"
+        android:label="${studioLabel}"
         android:roundIcon="@mipmap/ic_spatial_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.SpatialApp"
         tools:targetApi="31">
 
+        <activity android:name=".platform.StudioPickerActivity"
+            android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity
             android:name=".platform.LaunchActivity"
             android:exported="true"

@@ -53,81 +53,80 @@ object SpatialTileSplitter {
 
         if (buckets.size <= 1) return listOf(chunk)
 
-        // Pre-index original contour line segments by vertex so each tile keeps its exact architectural lines
-        val contourEdgePairs = HashMap<Long, Boolean>(chunk.contourEdges.size)
-        var e = 0
-        while (e + 1 < chunk.contourEdges.size) {
-            val a = chunk.contourEdges[e]
-            val b = chunk.contourEdges[e + 1]
-            contourEdgePairs[packEdge(a, b)] = true
-            e += 2
+        // Index outlines once by their lower original endpoint. A small tile should not
+        // allocate a map and boxed floats for every corner of every triangle.
+        val contour=chunk.contourEdges
+        val heads=IntArray(chunk.vertexCount) { -1 }
+        val links=IntArray(contour.size/2)
+        val emitted=IntArray(links.size) { -1 }
+        for (e in links.indices) {
+            val lo=minOf(contour[e*2],contour[e*2+1])
+            if (lo !in heads.indices) continue
+            links[e]=heads[lo]
+            heads[lo]=e
         }
 
-        val tiles = ArrayList<SpatialMeshChunkData>(buckets.size)
-        var tileIdx = 0
-        for ((_, triStarts) in buckets) {
-            val remap = HashMap<Int, Int>(triStarts.size * 2)
-            val tilePos = ArrayList<Float>(triStarts.size * 6)
-            val tileNorm = ArrayList<Float>(triStarts.size * 6)
-            val tileSem = ArrayList<SemanticCategory>(triStarts.size * 2)
-            val tileIndices = IntArray(triStarts.size * 3)
-            val tileOutline = ArrayList<Int>(triStarts.size * 2)
-            val emittedOutline = HashSet<Long>()
-
-            fun remapVert(oldIdx: Int): Int {
-                remap[oldIdx]?.let { return it }
-                val newIdx = tileSem.size
-                remap[oldIdx] = newIdx
-                val p = oldIdx * 3
-                tilePos.add(pos[p]); tilePos.add(pos[p + 1]); tilePos.add(pos[p + 2])
-                if (p + 2 < norm.size) {
-                    tileNorm.add(norm[p]); tileNorm.add(norm[p + 1]); tileNorm.add(norm[p + 2])
-                } else {
-                    tileNorm.add(0f); tileNorm.add(1f); tileNorm.add(0f)
+        val regions=SurfaceAnalysis.index(chunk)
+        val tiles=ArrayList<SpatialMeshChunkData>(buckets.size)
+        val remap=IntArray(chunk.vertexCount) { -1 }
+        val original=IntArray(chunk.vertexCount)
+        for (triStarts in buckets.values) {
+            val tileIdx=tiles.size
+            val tileIndices=IntArray(triStarts.size*3)
+            val outline=IntArray(minOf(contour.size,triStarts.size*6))
+            var vertices=0
+            var edges=0
+            var dst=0
+            for (start in triStarts) {
+                for (j in 0..2) {
+                    val src=idx[start+j]
+                    if (remap[src]<0) {
+                        original[vertices]=src
+                        remap[src]=vertices++
+                    }
+                    tileIndices[dst++]=remap[src]
                 }
-                tileSem.add(sem[oldIdx])
-                return newIdx
-            }
-
-            fun maybeEmitOutline(oldA: Int, oldB: Int, newA: Int, newB: Int) {
-                val origKey = packEdge(oldA, oldB)
-                if (contourEdgePairs.containsKey(origKey) && emittedOutline.add(origKey)) {
-                    tileOutline.add(newA)
-                    tileOutline.add(newB)
+                if (links.isEmpty()) continue
+                for (j in 0..2) {
+                    val a=idx[start+j]; val b=idx[start+(j+1)%3]
+                    val hi=maxOf(a,b)
+                    var e=heads[minOf(a,b)]
+                    while (e>=0) {
+                        if (maxOf(contour[2*e],contour[2*e+1])==hi) {
+                            if (emitted[e]!=tileIdx) {
+                                emitted[e]=tileIdx
+                                outline[edges++]=remap[a]; outline[edges++]=remap[b]
+                            }
+                            break
+                        }
+                        e=links[e]
+                    }
                 }
             }
-
-            var outI = 0
-            for (triStart in triStarts) {
-                val o0 = idx[triStart]
-                val o1 = idx[triStart + 1]
-                val o2 = idx[triStart + 2]
-                val n0 = remapVert(o0)
-                val n1 = remapVert(o1)
-                val n2 = remapVert(o2)
-                tileIndices[outI++] = n0
-                tileIndices[outI++] = n1
-                tileIndices[outI++] = n2
-                maybeEmitOutline(o0, o1, n0, n1)
-                maybeEmitOutline(o1, o2, n1, n2)
-                maybeEmitOutline(o2, o0, n2, n0)
+            val tilePos=FloatArray(vertices*3)
+            val tileNorm=FloatArray(vertices*3)
+            val tileSem=Array(vertices) { i ->
+                val v=original[i]
+                val a=v*3
+                val b=i*3
+                pos.copyInto(tilePos,b,a,a+3)
+                if (a+2<norm.size) norm.copyInto(tileNorm,b,a,a+3) else tileNorm[b+1]=1f
+                remap[v]=-1
+                sem[v]
             }
-
-            tiles.add(
-                SpatialMeshChunkData(
-                    id = "${chunk.id}_t$tileIdx",
-                    displayName = chunk.displayName,
-                    positions = tilePos.toFloatArray(),
-                    normals = tileNorm.toFloatArray(),
-                    indices = tileIndices,
-                    vertexSemantics = tileSem.toTypedArray(),
-                    primaryCategory = chunk.primaryCategory,
-                    contourEdges = tileOutline.toIntArray(),
-                    hasExtractedContours = true,
-                    sourceGroupId = chunk.sourceGroupId,
-                ),
-            )
-            tileIdx++
+            tiles.add(SpatialMeshChunkData(
+                id = "${chunk.id}_t$tileIdx",
+                displayName = chunk.displayName,
+                positions = tilePos,
+                normals = tileNorm,
+                indices = tileIndices,
+                vertexSemantics = tileSem,
+                primaryCategory = chunk.primaryCategory,
+                contourEdges = outline.copyOf(edges),
+                hasExtractedContours = true,
+                sourceGroupId = chunk.sourceGroupId,
+                regions = regions.tile(triStarts),
+            ))
         }
         return tiles
     }
@@ -140,11 +139,6 @@ object SpatialTileSplitter {
         return (px shl 42) or (py shl 21) or pz
     }
 
-    private fun packEdge(a: Int, b: Int): Long {
-        val lo = minOf(a, b).toLong()
-        val hi = maxOf(a, b).toLong()
-        return (lo shl 32) or (hi and 0xFFFFFFFFL)
-    }
 }
 
 /**
@@ -268,6 +262,12 @@ class GazeScanSimulator(
         }
         lastEmitMs = nowMs
         revealed
+    }
+
+    /** Read-only references for change detection. A tile hidden by the gaze tutorial
+     * is still part of the scan. Never reveal it or make it paintable here. */
+    internal fun stagedPositions(): List<FloatArray> = synchronized(lock) {
+        staged.values.map { it.data.positions }
     }
 
     /** Releases all remaining staged tiles (e.g. if user toggles gaze-sim off mid-scan). */

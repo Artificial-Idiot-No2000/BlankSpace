@@ -12,11 +12,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import com.blankcanvas.spatial.core.paint.SavePhase
+import com.blankcanvas.spatial.core.HandSession
+import com.blankcanvas.spatial.core.HandFrames
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -32,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,9 +45,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.alpha
+import com.blankcanvas.spatial.core.paint.CanvasTool
+import com.blankcanvas.spatial.core.paint.BoardTask
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,20 +61,29 @@ import com.blankcanvas.spatial.WINDOW_RESULT_ID
 import com.blankcanvas.spatial.WINDOW_RESULT_TAG
 import com.blankcanvas.spatial.WINDOW_TOOLBOX_ID
 import com.blankcanvas.spatial.WINDOW_TOOLBOX_TAG
+import com.blankcanvas.spatial.core.QuickAction
+import com.blankcanvas.spatial.core.DockPlane
+import com.blankcanvas.spatial.core.palette.SpatialPalette3D
+import com.pico.spatial.ui.platform.HandController
+import com.pico.spatial.ui.platform.HandControllerHapticType
+import com.pico.spatial.ui.platform.LocalHandControllerHaptic
 import com.blankcanvas.spatial.core.BlankCanvasCoordinator
+import com.blankcanvas.spatial.core.scan.FocusStage
+import com.blankcanvas.spatial.core.scan.FocusState
+import com.blankcanvas.spatial.core.scan.DetailMode
 import com.blankcanvas.spatial.core.BlankCanvasFrameSystem
 import com.blankcanvas.spatial.core.SpatialWindowCommand
+import com.blankcanvas.spatial.core.paint.BrushSizeRange
 import com.blankcanvas.spatial.core.battle.AppMode
 import com.blankcanvas.spatial.core.battle.BattlePhase
 import com.blankcanvas.spatial.core.gun.GunHoldSource
 import com.blankcanvas.spatial.core.mesh.MeshSourceMode
 import com.blankcanvas.spatial.core.mesh.ScanGuideState
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
+import com.blankcanvas.spatial.core.mesh.SemanticHudGroup
 import com.blankcanvas.spatial.core.mesh.Vec3f
-import com.blankcanvas.spatial.ui.theme.CloudCrystalTokens
-import com.blankcanvas.spatial.ui.theme.TerritoryTugBar
-import com.blankcanvas.spatial.ui.theme.pressAndHoldRepeat
-import com.blankcanvas.spatial.ui.theme.registerSpatialUiSurface
+import com.blankcanvas.spatial.core.PanelContact
+import com.blankcanvas.spatial.ui.theme.*
 import com.pico.spatial.core.container.SpatialViewContent
 import com.pico.spatial.core.ecs.AnchorComponent
 import com.pico.spatial.core.ecs.AnchorEntity
@@ -79,22 +95,37 @@ import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.tracking.controller.ControllerActionData
 import com.pico.spatial.tracking.controller.ControllerTrackingProvider
+import com.pico.spatial.tracking.controller.ControllerTrackingData
 import com.pico.spatial.tracking.hand.HandTrackingProvider
+import com.pico.spatial.tracking.hand.HandTrackingData
+import com.pico.spatial.ui.foundation.content.AttachmentPanelStyle
+import com.pico.spatial.ui.platform.MaterialHighlight
+import com.blankcanvas.spatial.core.gun.HandTool
+import com.blankcanvas.spatial.core.gun.HandBarrel
+import com.blankcanvas.spatial.core.gun.ControllerTriggerGate
+import com.blankcanvas.spatial.core.paint.PaintSpace
 import com.pico.spatial.tracking.hmd.HMDTrackingProvider
+import com.pico.spatial.tracking.hmd.HMDTrackingData
+import com.pico.spatial.tracking.DataProvider
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.foundation.dsl.registerSystem
 import com.pico.spatial.ui.foundation.dsl.unregisterSystem
 import com.pico.spatial.ui.foundation.gesture.TargetEntity
 import com.pico.spatial.ui.foundation.gesture.detectSpatialPointerEvent
-import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
 import com.pico.spatial.ui.foundation.material.backgroundMaterial
 import com.pico.spatial.ui.platform.Material
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 private const val TAG = "BlankCanvasStage"
+private const val DRAW_DOCK_Y = -0.32f
+private const val PANEL_DOCK_Y = -0.39f
+private const val WRIST = "blankcanvas_wrist"
+private const val OBJECT_MENU="blankcanvas_surface_actions"
+private const val WHEEL = "blankcanvas_wheel"
 private const val ATTACHMENT_RETICLE = "blankcanvas_aim_reticle"
 private const val ATTACHMENT_BATTLE_HUD = "blankcanvas_battle_hud"
 
@@ -110,34 +141,106 @@ private const val ATTACHMENT_BATTLE_HUD = "blankcanvas_battle_hud"
 @Composable
 fun BlankCanvasStage() {
     val context = LocalContext.current
-    val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val spatialNavigator = LocalSpatialNavigator.current
+    // AEMU pays for creating an extra compositor window on every summon. Reuse the same
+    // head-anchored panel as the welcome screen and radial dial. Headsets retain movable windows.
+    val inStage=BlankCanvasCoordinator.simulatedHardware
+    var inlineTools by remember { mutableStateOf(false) }
+    var inlineResult by remember { mutableStateOf(false) }
 
+    val tour by BlankCanvasCoordinator.tour.state.collectAsState()
+    val systemPanel by BlankCanvasCoordinator.permissionPanelOpen.collectAsState()
+    val roomAccess by BlankCanvasCoordinator.roomAccess.state.collectAsState()
     val appMode by BlankCanvasCoordinator.appMode.collectAsState()
     val selectedColor by BlankCanvasCoordinator.selectedColor.collectAsState()
     val battleState by BlankCanvasCoordinator.battleState.collectAsState()
-    val areaStats by BlankCanvasCoordinator.areaStats.collectAsState()
+    // Timer ticks must not recompose the entire SpatialView or invalidate the input dock.
+    val battlePhase by remember { derivedStateOf { battleState.phase } }
+    val battleTeam by remember { derivedStateOf { battleState.teamPreset } }
     val statusBanner by BlankCanvasCoordinator.statusBanner.collectAsState()
-    val gunHoldSource by BlankCanvasCoordinator.gunHoldSource.collectAsState()
-    val isScanning by BlankCanvasCoordinator.isScanning.collectAsState()
+    val brushType by BlankCanvasCoordinator.brushType.collectAsState()
+    val radius by BlankCanvasCoordinator.brushRadiusMeters.collectAsState()
+    val semanticFill by BlankCanvasCoordinator.semanticFillEnabled.collectAsState()
+    val wholeFill by BlankCanvasCoordinator.wholeObjectFill.collectAsState()
+    val canRedo by BlankCanvasCoordinator.canRedo.collectAsState()
     val isSpaceLocked by BlankCanvasCoordinator.isSpaceLocked.collectAsState()
+    var showStatus by remember { mutableStateOf(false) }
+    val heldBy by BlankCanvasCoordinator.gunHoldSource.collectAsState()
+    LaunchedEffect(statusBanner, isSpaceLocked) {
+        showStatus = true
+        delay(3200L)
+        showStatus = false
+    }
+    val isScanning by BlankCanvasCoordinator.isScanning.collectAsState()
     val scanGuideState by BlankCanvasCoordinator.scanGuideState.collectAsState()
+    val assembly by BlankCanvasCoordinator.assembly.collectAsState()
+    val focus by BlankCanvasCoordinator.focus.collectAsState()
+    var choosingItem by remember(focus.stage) { mutableStateOf(false) }
+    val fusing by BlankCanvasCoordinator.fusing.collectAsState()
+    val toolOptions by BlankCanvasCoordinator.tools.collectAsState()
+    val recovery by BlankCanvasCoordinator.recovery.collectAsState()
     val welcomeToastText by BlankCanvasCoordinator.welcomeToastText.collectAsState()
     val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
     val canUndo by BlankCanvasCoordinator.canUndo.collectAsState()
     val isPalette3DVisible by BlankCanvasCoordinator.isPalette3DVisible.collectAsState()
 
-    // Tracks last SpatialView pointer press timestamp to deduplicate tap-on-release double painting
-    val lastSpatialPointerPressMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var spatialViewContent by remember { mutableStateOf<SpatialViewContent?>(null) }
 
     val hmdProvider = remember { HMDTrackingProvider() }
     val controllerProvider = remember { ControllerTrackingProvider() }
     val handProvider = remember { HandTrackingProvider() }
+    val handFrames = remember { HandFrames<HandTrackingData> { android.os.SystemClock.uptimeMillis() } }
+    val controllerFrames = remember { HandFrames<ControllerTrackingData> { android.os.SystemClock.uptimeMillis() } }
+    val controllerGate = remember { ControllerTriggerGate() }
+    val fingers = remember { TrackedFingers() }
+    val diorama = remember { DioramaPreview() }
+    val inDiorama by BlankCanvasCoordinator.diorama.collectAsState()
+    var handTool by remember { mutableStateOf(HandTool.GUN) }
+    var choosingHandTool by remember { mutableStateOf(false) }
+    val handsAllowed by BlankCanvasCoordinator.handsAllowed.collectAsState()
+    val session = BlankCanvasCoordinator.handSession
+    val handStatus by session.status.collectAsState()
+    val handAttempt by session.restart.collectAsState()
+    var resumed by remember(lifecycleOwner) { mutableStateOf(lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED) }
+    LaunchedEffect(handProvider, handsAllowed, resumed, handAttempt) {
+        if (handsAllowed && resumed) session.track(handProvider, handFrames)
+    }
     val latestControllerAction = remember { java.util.concurrent.atomic.AtomicReference<ControllerActionData?>(null) }
     val prevMenuButtonPressed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val prevUndoButtonPressed = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val surfaceMenu = remember { java.util.concurrent.atomic.AtomicReference<Entity?>(null) }
+    val boardTask by BlankCanvasCoordinator.boards.task.collectAsState()
+    val armed by BlankCanvasCoordinator.contextArmed.collectAsState()
+    val atObject by BlankCanvasCoordinator.contextHit.collectAsState()
+    val console by BlankCanvasCoordinator.console.collectAsState()
+    val focusing by BlankCanvasCoordinator.focusing.collectAsState()
+    val fade by androidx.compose.animation.core.animateFloatAsState(if(focusing) .12f else 1f,
+        animationSpec=androidx.compose.animation.core.tween(if(focusing) 240 else 140),label="dock")
+    val wristEntity = remember { java.util.concurrent.atomic.AtomicReference<Entity?>(null) }
+    val controls by BlankCanvasCoordinator.controls.collectAsState()
+    val wheel by BlankCanvasCoordinator.wheelOpen.collectAsState()
+    val openTools by BlankCanvasCoordinator.toolboxShown.collectAsState()
+    val openResult by BlankCanvasCoordinator.resultShown.collectAsState()
+    val canChooseHandTool = !inDiorama && !inStage && handStatus == HandSession.Status.READY && handsAllowed &&
+        isSpaceLocked && appMode == AppMode.CREATIVE && !openTools && !openResult && !controls.hideDock &&
+        !isPalette3DVisible && !console && !armed && atObject == null && !semanticFill &&
+        !tour.opening && !focus.active && boardTask == null && toolOptions.tool == CanvasTool.BRUSH
+    LaunchedEffect(canChooseHandTool) {
+        if (!canChooseHandTool) choosingHandTool = false
+    }
+    val haptic = LocalHandControllerHaptic.current
+    DisposableEffect(haptic) {
+        BlankCanvasCoordinator.feedback = {
+            val source = BlankCanvasCoordinator.gunHoldSource.value
+            if (source == GunHoldSource.CONTROLLER_RIGHT || source == GunHoldSource.CONTROLLER_LEFT) {
+                runCatching { haptic.feedback(HandControllerHapticType.Press,
+                    if (source == GunHoldSource.CONTROLLER_LEFT) HandController.Left else HandController.Right) }
+            }
+        }
+        onDispose { BlankCanvasCoordinator.feedback = null }
+    }
+    val dockEntity = remember { java.util.concurrent.atomic.AtomicReference<Entity?>(null) }
     val headAnchor = remember {
         AnchorEntity(AnchorTarget.createCameraTarget()).apply {
             setName("BlankCanvasHeadAnchor")
@@ -152,6 +255,13 @@ fun BlankCanvasStage() {
     }
     // Maps OpenXR World Space (fromEntity = null: MeshAnchor, HMD, Hand, Controller)
     // 1:1 into SpatialView's 3D Stage space via Entity.convertPositionFrom / convertRotationFrom.
+    // An identity sibling tracks Stage space without relying on the SDK's internal origin.
+    val stageOrigin = remember {
+        Entity().apply {
+            setName("BlankCanvasStageReference")
+            components.set(TransformComponent())
+        }
+    }
     val worldRootEntity = remember {
         Entity().apply {
             setName("BlankCanvasOpenXRWorldRoot")
@@ -162,43 +272,69 @@ fun BlankCanvasStage() {
     val lastAlignedWorldRot = remember { java.util.concurrent.atomic.AtomicReference<Quat?>(null) }
     val lastAlignedWorldScale = remember { java.util.concurrent.atomic.AtomicReference<Vector3?>(null) }
 
+    val buttonScope = androidx.compose.runtime.rememberCoroutineScope()
     // Open Toolbox + HUD multi-window workspace & manage lifecycle
     DisposableEffect(lifecycleOwner) {
         BlankCanvasCoordinator.attachContext(context)
+        BlankCanvasCoordinator.beginWelcome()
         registerSystem<BlankCanvasFrameSystem>()
         val actionListener = object : ControllerTrackingProvider.ControllerActionListener {
             override fun onControllerAction(actionData: ControllerActionData) {
+                if (!BlankCanvasCoordinator.studioActive) return
                 latestControllerAction.set(actionData)
                 val menuPressed = (actionData.right?.bButtonPressed == true) ||
                     (actionData.left?.yButtonPressed == true)
                 val wasMenuPressed = prevMenuButtonPressed.getAndSet(menuPressed)
-                if (menuPressed && !wasMenuPressed) {
-                    BlankCanvasCoordinator.toggleToolboxWindow()
-                }
-
                 // A / X button -> Instant Undo without opening Toolbox
                 val undoPressed = (actionData.right?.aButtonPressed == true) ||
                     (actionData.left?.xButtonPressed == true)
                 val wasUndoPressed = prevUndoButtonPressed.getAndSet(undoPressed)
-                if (undoPressed && !wasUndoPressed) {
-                    BlankCanvasCoordinator.undoLastStroke()
+                val toggleMenu = menuPressed && !wasMenuPressed
+                val stepBack = undoPressed && !wasUndoPressed
+                if (toggleMenu || stepBack) {
+                    // The tracking callback may be delivered outside the scene's main thread.
+                    buttonScope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+                        if (BlankCanvasCoordinator.diorama.value) {
+                            if (toggleMenu) BlankCanvasCoordinator.exitDiorama()
+                            else if (stepBack) diorama.adjust(DioramaPreview.Step.RESET)
+                            return@launch
+                        }
+                        if (toggleMenu) BlankCanvasCoordinator.toggleToolboxWindow()
+                        if (stepBack) BlankCanvasCoordinator.undoLastStroke()
+                    }
                 }
 
-                // Hold Grip -> Temporary Eraser mode
-                val gripHeld = (actionData.right?.let { it.gripPressed || it.gripValue > 0.45f } == true) ||
-                    (actionData.left?.let { it.gripPressed || it.gripValue > 0.45f } == true)
-                BlankCanvasCoordinator.setTemporaryEraserHeld(gripHeld)
+                // Grip roles and handedness are resolved together on the scene thread.
             }
         }
+        // A new tracking observation is a stronger freshness signal than rereading
+        // the previous pose from a render callback after a long frame.
+        val poseListener = object : DataProvider.DataListener<HMDTrackingData> {
+            override fun onProvideData(data: HMDTrackingData) {
+                if (!BlankCanvasCoordinator.samplingDepth || !BlankCanvasCoordinator.studioActive) return
+                val hmd=data.hmdPose ?: return
+                val p=hmd.position
+                val f=hmd.rotation.rotateVector(Vector3(0f,0f,-1f))
+                val u=hmd.rotation.rotateVector(Vector3(0f,1f,0f))
+                val sample=com.blankcanvas.spatial.core.scan.DepthPose(
+                    android.os.SystemClock.elapsedRealtime(),Vec3f(p.x,p.y,p.z),
+                    Vec3f(f.x,f.y,f.z),Vec3f(u.x,u.y,u.z))
+                if (sample.valid() && BlankCanvasCoordinator.samplingDepth && BlankCanvasCoordinator.studioActive)
+                    BlankCanvasCoordinator.depthPose=sample
+            }
+        }
+        if (!BlankCanvasCoordinator.simulatedHardware) runCatching { hmdProvider.addListener(poseListener) }
         runCatching { hmdProvider.start() }
         runCatching {
             controllerProvider.addControllerActionListener(actionListener)
+            if (!inStage) controllerFrames.subscribe(controllerProvider)
             controllerProvider.start()
         }
-        runCatching { handProvider.start() }
+
 
         val openMainPanels = {
-            if (BlankCanvasCoordinator.isToolboxMounted) {
+            if (!inStage && BlankCanvasCoordinator.isToolboxMounted) {
                 runCatching {
                     spatialNavigator.openWindowContainer(
                         id = WINDOW_TOOLBOX_ID,
@@ -212,8 +348,29 @@ fun BlankCanvasStage() {
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> openMainPanels()
+                Lifecycle.Event.ON_RESUME -> {
+                    resumed = true
+                    BlankCanvasCoordinator.onStudioActive(true)
+                    if (!inStage) BlankCanvasCoordinator.notifyUiInteraction(320L)
+                    openMainPanels()
+                }
                 Lifecycle.Event.ON_PAUSE -> {
+                    resumed = false
+                    BlankCanvasCoordinator.onStudioActive(false)
+                    BlankCanvasCoordinator.checkpoint()
+                    fingers.clear()
+                    diorama.release()
+                    controllerGate.sample(null, null)
+                    choosingHandTool = false
+                    // Debounce menu and undo if the player held a button through the system UI.
+                    if (!inStage) {
+                        prevMenuButtonPressed.set(true)
+                        prevUndoButtonPressed.set(true)
+                    }
+                    BlankCanvasCoordinator.resetControllerState()
+                    BlankCanvasCoordinator.clearActiveSpatialPointerHold()
+                    BlankCanvasCoordinator.setTemporaryEraserHeld(false)
+                    latestControllerAction.set(null)
                     runCatching {
                         spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                         spatialNavigator.closeWindowContainer(WINDOW_RESULT_ID, WINDOW_RESULT_TAG)
@@ -225,15 +382,19 @@ fun BlankCanvasStage() {
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
+            BlankCanvasCoordinator.onStudioActive(false)
             BlankCanvasCoordinator.framePoseSync = null
             lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { unregisterSystem<BlankCanvasFrameSystem>() }
+            if (!BlankCanvasCoordinator.simulatedHardware) runCatching { hmdProvider.removeListener(poseListener) }
             runCatching { hmdProvider.stop() }
+            runCatching { controllerFrames.unsubscribe(controllerProvider) }
             runCatching {
                 controllerProvider.removeControllerActionListener(actionListener)
                 controllerProvider.stop()
             }
-            runCatching { handProvider.stop() }
+
+            dockEntity.set(null)
             BlankCanvasCoordinator.cleanupStage()
         }
     }
@@ -241,6 +402,25 @@ fun BlankCanvasStage() {
     // Listen for cross-window open/close commands (e.g. Battle finished -> open Result window)
     LaunchedEffect(spatialNavigator) {
         BlankCanvasCoordinator.windowCommands.collect { command ->
+            Log.i("BlankCanvasPerf","window event=${command.javaClass.simpleName} embedded=$inStage")
+            if(inStage) {
+                when(command) {
+                    is SpatialWindowCommand.OpenResultWindow -> {
+                        inlineTools=false
+                        inlineResult=true
+                        BlankCanvasCoordinator.setSpatialPalette3DVisible(false)
+                    }
+                    SpatialWindowCommand.CloseResultWindow -> inlineResult=false
+                    SpatialWindowCommand.CloseToolboxWindow -> inlineTools=false
+                    SpatialWindowCommand.ToggleToolboxWindow,SpatialWindowCommand.OpenToolboxWindow -> {
+                        inlineResult=false
+                        inlineTools=command==SpatialWindowCommand.OpenToolboxWindow || !inlineTools
+                        if(inlineTools) BlankCanvasCoordinator.setSpatialPalette3DVisible(false)
+                    }
+                }
+                BlankCanvasCoordinator.notifyUiInteraction(240L)
+                return@collect
+            }
             when (command) {
                 is SpatialWindowCommand.OpenResultWindow -> {
                     runCatching {
@@ -340,10 +520,72 @@ fun BlankCanvasStage() {
     // Frame-locked VSync pose synchronization (runs directly inside BlankCanvasFrameSystem.update()
     // so worldRootEntity is NEVER dirtied redundantly and gun/HMD poses have zero 16ms coroutine judder).
     DisposableEffect(hmdProvider, controllerProvider, handProvider) {
+        var dockY = DRAW_DOCK_Y
+        var dockZ=0f
+        var dockPitch=0f
+        var anchored:Vec3f?=null
+        var wristPoint: Vec3f? = null
+        var reportAfter = 0L
+        // The compositor's gaze hover can be elsewhere while a hand barrel crosses the dock.
+        // Reject only a ray that actually reaches it, preserving a nearer board or wall.
+        val crossesDock: (HandBarrel) -> Boolean = check@{ pose ->
+            val dock = dockEntity.get() ?: return@check false
+            if (BlankCanvasCoordinator.appMode.value != AppMode.CREATIVE) return@check false
+            fun local(p: Vec3f): Vec3f {
+                val v = dock.convertPositionFrom(Vector3(p.x,p.y,p.z), worldRootEntity)
+                return Vec3f(v.x,v.y,v.z)
+            }
+            val options = BlankCanvasCoordinator.tools.value
+            val length = when {
+                pose.tool.reach > 0f -> pose.tool.reach + .024f
+                options.space == PaintSpace.AIR -> options.reach
+                else -> 2f
+            }
+            val o = pose.origin
+            val w = if (BlankCanvasCoordinator.controls.value.hideDock) .036f else .27f
+            val t = DockPlane.fraction(local(o), local(o + pose.direction*length), w, .025f)
+            t > 0f && (options.space == PaintSpace.AIR ||
+                BlankCanvasCoordinator.handSurfaceDistance(o, pose.direction, t*length) == null)
+        }
         BlankCanvasCoordinator.framePoseSync = {
             runCatching {
-                spatialViewContent?.let { content ->
-                    val stageOrigin = content.localSpatialCoordinateSpace.origin
+                // The system window handle intercepts rays just below an open panel.
+                // Shift the whole dock once on each transition, retaining the canvas targets.
+                val panel = BlankCanvasCoordinator.isToolboxMounted || BlankCanvasCoordinator.isResultMounted
+                val prefs = BlankCanvasCoordinator.controls.value
+                val targetY = when {
+                    BlankCanvasCoordinator.diorama.value -> DRAW_DOCK_Y
+                    panel -> PANEL_DOCK_Y
+                    prefs.dockLow -> DRAW_DOCK_Y - .055f + prefs.dockHeight
+                    else -> DRAW_DOCK_Y + prefs.dockHeight
+                }.coerceAtLeast(-.408f)
+                val targetZ=if(panel) 0f else prefs.dockDepth
+                val pitch=if(panel) 0f else prefs.dockPitch
+                if (targetY!=dockY || targetZ!=dockZ || pitch!=dockPitch) {
+                    dockEntity.get()?.components?.get(TransformComponent::class.java)?.apply {
+                        position=Vector3(0f,targetY,targetZ)
+                        setQuaternion(Quat(Vector3(1f,0f,0f),pitch))
+                        dockY=targetY;dockZ=targetZ;dockPitch=pitch
+                    }
+                }
+                val frozen=BlankCanvasCoordinator.contextHit.value?.position
+                if(frozen!=anchored) {
+                    surfaceMenu.get()?.components?.get(TransformComponent::class.java)?.apply {
+                        if(frozen==null) position=Vector3(0f,-100f,0f) else {
+                            val eye=BlankCanvasCoordinator.latestEyeOrigin
+                            val axis=(frozen-eye).normalized()
+                            val distance=((frozen-eye).length()*.8f).coerceIn(.48f,.92f)
+                            val lateral=axis.cross(Vec3f.UP).normalized()*(if(prefs.left) .12f else -.12f)
+                            val at=eye+(axis+lateral+Vec3f.UP*(if(axis.y>.23f) -.16f else .16f))*distance
+                            position=Vector3(at.x,at.y,at.z)
+                            setQuaternion(SpatialPalette3D.lookRotationZ((eye-at).normalized()))
+                            setScaleVector(Vector3(distance,distance,distance))
+                        }
+                        anchored=frozen
+                    }
+                }
+
+                if (spatialViewContent != null) {
                     val worldOriginPos = stageOrigin.convertPositionFrom(Vector3(0f, 0f, 0f), null)
                     val worldOriginRot = stageOrigin.convertRotationFrom(Quat.identity(), null)
                     val worldOriginScale = stageOrigin.convertScaleFrom(Vector3(1f, 1f, 1f), null)
@@ -382,25 +624,84 @@ fun BlankCanvasStage() {
                     BlankCanvasCoordinator.latestEyeOrigin = Vec3f(eye.x, eye.y, eye.z)
                     val fwd = hmdPose.rotation.rotateVector(Vector3(0f, 0f, -1f))
                     BlankCanvasCoordinator.latestEyeForward = Vec3f(fwd.x, fwd.y, fwd.z).normalized()
+
                 }
 
-                val ctrlData = controllerProvider.latestData
+                val ctrlData = if (inStage) controllerProvider.latestData else controllerFrames.fresh(180L)?.value
                 val ctrlAction = latestControllerAction.get()
-                val rightCtrl = ctrlData?.right
-                val leftCtrl = ctrlData?.left
+                val availableRight = ctrlData?.right?.takeIf { isValidPose(it.position) }
+                val leftCtrl = ctrlData?.left?.takeIf { isValidPose(it.position) }
+                val rightCtrl = availableRight.takeUnless { prefs.left && leftCtrl != null }
+                val sample = if (!inStage && BlankCanvasCoordinator.handsAllowed.value && session.ready)
+                    handFrames.fresh() else null
+                if (BlankCanvasCoordinator.diorama.value) {
+                    if (wristPoint != null) {
+                        wristEntity.get()?.components?.get(TransformComponent::class.java)?.position = Vector3(0f,-100f,0f)
+                        BlankCanvasCoordinator.setUiSurfaceHovered(WRIST,false)
+                        wristPoint = null
+                    }
+                    fingers.clear()
+                    controllerGate.sample(null,null)
+                    val gripL = leftCtrl?.position?.takeIf {
+                        ctrlAction?.left?.let { a -> a.gripPressed || a.gripValue > .45f } == true
+                    }?.let { Vec3f(it.x,it.y,it.z) }
+                    val gripR = availableRight?.position?.takeIf {
+                        ctrlAction?.right?.let { a -> a.gripPressed || a.gripValue > .45f } == true
+                    }?.let { Vec3f(it.x,it.y,it.z) }
+                    diorama.frame(sample, gripL, gripR)
+                    return@runCatching
+                }
+                diorama.restore()
+                fingers.track(sample.takeUnless { choosingHandTool }, handTool, crossesDock)
+                val hasGun = fingers.active
+                val usingLeft = rightCtrl == null && (leftCtrl != null || prefs.left)
+                val connected = rightCtrl != null || leftCtrl != null
+                val primary = if (hasGun || !connected && !inStage) null
+                    else if (usingLeft) ctrlAction?.left else ctrlAction?.right
+                val secondary = if (hasGun) null else if (usingLeft) ctrlAction?.right else ctrlAction?.left
+                val pressed = primary?.let { it.triggerPressed || it.triggerValue > .35f }
+                val triggerHeld = if (inStage) pressed == true else
+                    controllerGate.sample(usingLeft.takeIf { connected && !hasGun }, pressed)
+                if (!inStage && !hasGun && pressed == null && BlankCanvasCoordinator.wasTriggerHeld)
+                    BlankCanvasCoordinator.noTrackedGun()
+                val spare = if (usingLeft) availableRight?.position else leftCtrl?.position
+                val palmMenu = fingers.wrist(sample, freeLeft = !prefs.left,
+                    enabled = prefs.wrist && !panel && !choosingHandTool && !connected)
+                val offhand = spare?.let { Vec3f(it.x,it.y,it.z) } ?: palmMenu
+                val grip = secondary?.let { it.gripPressed || it.gripValue > .45f } == true && spare != null
+                val primaryPosition=(if(usingLeft) leftCtrl else availableRight)?.position?.let { Vec3f(it.x,it.y,it.z) }
+                val twoHand= !hasGun && BlankCanvasCoordinator.secondHand(grip,primaryPosition,offhand)
+                BlankCanvasCoordinator.handleSticks(primary?.thumbstickPressed == true,primary?.thumbstickValue?.x ?: 0f,
+                    primary?.thumbstickValue?.y ?: 0f,grip && !twoHand,offhand)
+                BlankCanvasCoordinator.setTemporaryEraserHeld(primary?.let { it.gripPressed || it.gripValue>.45f } == true &&
+                    BlankCanvasCoordinator.appMode.value == AppMode.CREATIVE && !BlankCanvasCoordinator.isPalette3DVisible.value)
 
-                val handData = handProvider.latestData
-                val rightAim = handData?.rightAim
-                val leftAim = handData?.leftAim
-
-                when {
-                    rightCtrl != null && isValidPose(rightCtrl.position) -> {
-                        val triggerHeld = ctrlAction?.right?.let {
-                            it.triggerPressed || it.triggerValue > 0.35f
-                        } ?: false
-                        ctrlAction?.right?.thumbstickValue?.y?.let { stickY ->
-                            BlankCanvasCoordinator.adjustBrushRadiusByThumbstick(stickY, 0.016f)
+                val eyeNow = BlankCanvasCoordinator.latestEyeOrigin
+                val showWrist = !hasGun && !BlankCanvasCoordinator.motion.blocked && !BlankCanvasCoordinator.focusing.value && !BlankCanvasCoordinator.viewer.open && prefs.wrist && offhand != null && !grip && !panel &&
+                    BlankCanvasCoordinator.isSpaceLocked.value && !BlankCanvasCoordinator.isPalette3DVisible.value &&
+                    BlankCanvasCoordinator.appMode.value==AppMode.CREATIVE && offhand.y > eyeNow.y - (if(wristPoint==null) .32f else .39f) &&
+                    (offhand-eyeNow).lengthSquared() in .035f..1.6f
+                if (showWrist) {
+                    val target = offhand + Vec3f(0f,.105f,0f)
+                    val prior = wristPoint
+                    val next = if (prior == null) target else prior + (target-prior)*.35f
+                    if (prior==null || prior.distanceSquaredTo(next)>.000004f) {
+                        wristEntity.get()?.components?.get(TransformComponent::class.java)?.apply {
+                            position = Vector3(next.x,next.y,next.z)
+                            setQuaternion(SpatialPalette3D.lookRotationZ((eyeNow-next).normalized()))
+                            wristPoint = next
                         }
+                    }
+                } else if (wristPoint != null) {
+                    wristEntity.get()?.components?.get(TransformComponent::class.java)?.position = Vector3(0f,-100f,0f)
+                    BlankCanvasCoordinator.setUiSurfaceHovered(WRIST,false)
+                    wristPoint = null
+                }
+                when {
+                    hasGun -> {
+                        fingers.draw()
+                    }
+                    rightCtrl != null && isValidPose(rightCtrl.position) -> {
                         BlankCanvasCoordinator.updateGunTrackingPose(
                             position = Vec3f(rightCtrl.position.x, rightCtrl.position.y, rightCtrl.position.z),
                             rotation = rightCtrl.rotation,
@@ -409,12 +710,6 @@ fun BlankCanvasStage() {
                         )
                     }
                     leftCtrl != null && isValidPose(leftCtrl.position) -> {
-                        val triggerHeld = ctrlAction?.left?.let {
-                            it.triggerPressed || it.triggerValue > 0.35f
-                        } ?: false
-                        ctrlAction?.left?.thumbstickValue?.y?.let { stickY ->
-                            BlankCanvasCoordinator.adjustBrushRadiusByThumbstick(stickY, 0.016f)
-                        }
                         BlankCanvasCoordinator.updateGunTrackingPose(
                             position = Vec3f(leftCtrl.position.x, leftCtrl.position.y, leftCtrl.position.z),
                             rotation = leftCtrl.rotation,
@@ -422,31 +717,8 @@ fun BlankCanvasStage() {
                             isTriggerHeld = triggerHeld,
                         )
                     }
-                    rightAim != null && rightAim.isReady && isValidPose(rightAim.aimPose.position) -> {
-                        val pinchHeld = (handData.rightPinch?.pinchValue ?: 0f) > 0.65f
-                        BlankCanvasCoordinator.updateGunTrackingPose(
-                            position = Vec3f(
-                                rightAim.aimPose.position.x,
-                                rightAim.aimPose.position.y,
-                                rightAim.aimPose.position.z,
-                            ),
-                            rotation = rightAim.aimPose.rotation,
-                            source = GunHoldSource.HAND_RIGHT,
-                            isTriggerHeld = pinchHeld,
-                        )
-                    }
-                    leftAim != null && leftAim.isReady && isValidPose(leftAim.aimPose.position) -> {
-                        val pinchHeld = (handData.leftPinch?.pinchValue ?: 0f) > 0.65f
-                        BlankCanvasCoordinator.updateGunTrackingPose(
-                            position = Vec3f(
-                                leftAim.aimPose.position.x,
-                                leftAim.aimPose.position.y,
-                                leftAim.aimPose.position.z,
-                            ),
-                            rotation = leftAim.aimPose.rotation,
-                            source = GunHoldSource.HAND_LEFT,
-                            isTriggerHeld = pinchHeld,
-                        )
+                    !BlankCanvasCoordinator.simulatedHardware -> {
+                        BlankCanvasCoordinator.noTrackedGun()
                     }
                     else -> {
                         // First-person right-hand hold anchored smoothly to HMD pose for emulator
@@ -457,12 +729,13 @@ fun BlankCanvasStage() {
                             val right = rot.rotateVector(Vector3(1f, 0f, 0f))
                             val up = rot.rotateVector(Vector3(0f, 1f, 0f))
                             val fwd = rot.rotateVector(Vector3(0f, 0f, -1f))
+                            val lateral = if(prefs.left) -.21f else .21f
                             val gunPos = Vec3f(
-                                pos.x + right.x * 0.21f - up.x * 0.17f + fwd.x * 0.36f,
-                                pos.y + right.y * 0.21f - up.y * 0.17f + fwd.y * 0.36f,
-                                pos.z + right.z * 0.21f - up.z * 0.17f + fwd.z * 0.36f,
+                                pos.x + right.x * lateral - up.x * 0.17f + fwd.x * 0.36f,
+                                pos.y + right.y * lateral - up.y * 0.17f + fwd.y * 0.36f,
+                                pos.z + right.z * lateral - up.z * 0.17f + fwd.z * 0.36f,
                             )
-                            val convergeYaw = Quat(Vector3(0f, 1f, 0f), 0.06f)
+                            val convergeYaw = Quat(Vector3(0f, 1f, 0f), if(prefs.left) -.06f else .06f)
                             BlankCanvasCoordinator.updateGunTrackingPose(
                                 position = gunPos,
                                 rotation = (rot * convergeYaw).normalize(),
@@ -472,144 +745,233 @@ fun BlankCanvasStage() {
                         }
                     }
                 }
+            }.onFailure { error ->
+                fingers.clear()
+                controllerGate.sample(null, null)
+                if (BlankCanvasCoordinator.diorama.value) {
+                    BlankCanvasCoordinator.exitDiorama()
+                    runCatching { diorama.restore() }
+                    BlankCanvasCoordinator.showWelcomeToast("暂时无法查看沙盘，已返回画室")
+                }
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now >= reportAfter) {
+                    reportAfter = now + 5000L
+                    Log.w("StudioHealth", "poseSync failed type=${error.javaClass.simpleName} at=${error.stackTrace.firstOrNull()}")
+                }
+                BlankCanvasCoordinator.noTrackedGun()
             }
         }
         onDispose {
+            runCatching { diorama.restore() }
+            BlankCanvasCoordinator.onStudioActive(false)
             BlankCanvasCoordinator.framePoseSync = null
         }
     }
 
-    val activeIndicatorColor = remember(appMode, selectedColor, battleState.teamPreset) {
+    val activeIndicatorColor = remember(appMode, selectedColor, battleTeam) {
         val argb = if (appMode == AppMode.BATTLE) {
-            battleState.teamPreset.playerArgb
+            battleTeam.playerArgb
         } else {
             selectedColor.argb
         }
         Color(argb)
     }
 
+    fun stageHit(point: Vec3f): Vec3f? {
+        val content = spatialViewContent ?: return null
+        return runCatching {
+            val stage = content.convertPosition(
+                Vector3(point.x, point.y, point.z),
+                ViewCoordinateSpace.Global,
+                content.localSpatialCoordinateSpace,
+            )
+            val world = worldRootEntity.convertPositionFrom(stage, stageOrigin)
+            Vec3f(world.x, world.y, world.z)
+        }.getOrNull()
+    }
+    val motion = remember(context) { StrokeMotion() }
     SpatialView(
         modifier = Modifier
             .fillMaxSize()
-            // Continuous press-and-drag spray painting via controller/hand/mouse ray
+            // A nested tap detector consumes the initial down before drag tracking starts.
+            // Handle taps, holds and drags as a single pointer sequence.
+            .observeMotion(motion, ::stageHit)
             .pointerInput(context) {
-                detectSpatialPointerEvent(
-                    context = context,
-                    targetedToEntity = TargetEntity.any(),
-                ) { pointers ->
-                    if (!BlankCanvasCoordinator.isSpaceLocked.value || BlankCanvasCoordinator.isUiPointerActive()) {
-                        BlankCanvasCoordinator.clearActiveSpatialPointerHold()
-                        return@detectSpatialPointerEvent false
-                    }
-                    var consumed = false
-                    var anyPressed = false
-                    val nowMs = java.lang.System.currentTimeMillis()
-                    for (pointer in pointers) {
-                        if (!pointer.pressed) continue
-                        val target = pointer.targetedEntity
-                        val isValidPaintTarget = target == null ||
-                            BlankCanvasCoordinator.renderer.isCanvasEntity(target) ||
-                            BlankCanvasCoordinator.aiSpiritSystem.resolveSpiritId(target) != null
-                        if (!isValidPaintTarget) continue
-
-                        anyPressed = true
-                        lastSpatialPointerPressMs.set(nowMs)
-                        BlankCanvasCoordinator.markSpatialPointerConsumed(nowMs)
-
-                        val content = spatialViewContent
-                        val hitWorld = if (content != null) {
-                            runCatching {
-                                val p3 = pointer.position3D
-                                val stageOrigin = content.localSpatialCoordinateSpace.origin
-                                val inStage = content.convertPosition(
-                                    Vector3(p3.x, p3.y, p3.z),
-                                    ViewCoordinateSpace.Global,
-                                    content.localSpatialCoordinateSpace,
-                                )
-                                val inOpenXRWorld = worldRootEntity.convertPositionFrom(inStage, stageOrigin)
-                                Vec3f(inOpenXRWorld.x, inOpenXRWorld.y, inOpenXRWorld.z)
-                            }.getOrNull()
-                        } else {
-                            null
-                        }
-
-                        if (hitWorld != null) {
-                            BlankCanvasCoordinator.updateActiveSpatialPointerHold(
-                                hitPos = hitWorld,
-                                targetEntity = target,
-                                nowMs = nowMs,
-                            )
-                            BlankCanvasCoordinator.handleSurfaceInteraction(
-                                hitPosition = hitWorld,
-                                targetEntity = target,
-                            )
-                            consumed = true
-                        } else {
-                            BlankCanvasCoordinator.sprayAlongRay()
-                            consumed = true
-                        }
-                    }
-                    if (!anyPressed && lastSpatialPointerPressMs.get() > 0L) {
-                        BlankCanvasCoordinator.clearActiveSpatialPointerHold()
-                        BlankCanvasCoordinator.breakFineStrokeChain()
-                    }
-                    consumed
+                var activePointer: androidx.compose.ui.input.pointer.PointerId? = null
+                var keyPointer: androidx.compose.ui.input.pointer.PointerId? = null
+                var previousHit: Vec3f? = null
+                var tentative: Vec3f? = null
+                var project = false
+                fun toWorld(point: Vec3f): Vec3f? {
+                    val aim = stageHit(point) ?: return null
+                    return if (project) BlankCanvasCoordinator.projectPointer(aim) else aim
                 }
-            }
-            // Crisp single-tap interaction (deduplicated against detectSpatialPointerEvent to prevent double dots)
-            .pointerInput(context, density) {
-                detectSpatialTapGesture(
-                    context = context,
-                    targetedToEntity = TargetEntity.any(),
-                ) { tap ->
-                    val nowMs = java.lang.System.currentTimeMillis()
-                    if (!BlankCanvasCoordinator.isSpaceLocked.value || BlankCanvasCoordinator.isUiPointerActive(nowMs)) {
-                        return@detectSpatialTapGesture
-                    }
-                    if (nowMs - lastSpatialPointerPressMs.get() < 220L) {
-                        // Already painted cleanly on press by detectSpatialPointerEvent; avoid duplicate stroke!
-                        return@detectSpatialTapGesture
-                    }
-                    val target = tap.targetEntity
-                    val isValidPaintTarget = target == null ||
-                        BlankCanvasCoordinator.renderer.isCanvasEntity(target) ||
-                        BlankCanvasCoordinator.aiSpiritSystem.resolveSpiritId(target) != null
-                    if (!isValidPaintTarget) return@detectSpatialTapGesture
-
-                    BlankCanvasCoordinator.markSpatialPointerConsumed(nowMs)
-                    val content = spatialViewContent
-                    val hitWorld = if (content != null) {
-                        runCatching {
-                            val p3 = tap.position
-                            val stageOrigin = content.localSpatialCoordinateSpace.origin
-                            val inStage = content.convertPosition(
-                                Vector3(p3.x, p3.y, p3.z),
-                                ViewCoordinateSpace.Global,
-                                content.localSpatialCoordinateSpace,
-                            )
-                            val inOpenXRWorld = worldRootEntity.convertPositionFrom(inStage, stageOrigin)
-                            Vec3f(inOpenXRWorld.x, inOpenXRWorld.y, inOpenXRWorld.z)
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-
-                    if (hitWorld != null) {
-                        BlankCanvasCoordinator.handleSurfaceInteraction(
-                            hitPosition = hitWorld,
-                            targetEntity = target,
-                        )
-                    } else {
-                        BlankCanvasCoordinator.sprayAlongRay()
-                    }
+                fun contact(hit: Vec3f, target: Entity?, nowMs: Long) {
+                    BlankCanvasCoordinator.updateActiveSpatialPointerHold(hit, target, nowMs)
+                    BlankCanvasCoordinator.handleSurfaceInteraction(hitPosition = hit, targetEntity = target)
+                }
+                // A cursor down can reach SpatialView before Compose delivers Enter to the dock.
+                // Work in the attachment's own frame, including the user's height and tilt.
+                // Test only the start of a simulated press. Do not add work to ordinary drag samples.
+                fun throughDock(hit: Vec3f): Boolean {
+                    val dock = dockEntity.get() ?: return false
+                    if (BlankCanvasCoordinator.appMode.value != AppMode.CREATIVE ||
+                        BlankCanvasCoordinator.controls.value.hideDock ||
+                        BlankCanvasCoordinator.isResultMounted || BlankCanvasCoordinator.viewer.open) return false
+                    return runCatching {
+                        fun local(p: Vec3f): Vec3f {
+                            val v = dock.convertPositionFrom(Vector3(p.x,p.y,p.z), worldRootEntity)
+                            return Vec3f(v.x,v.y,v.z)
+                        }
+                        val from = local(BlankCanvasCoordinator.latestEyeOrigin)
+                        val to = local(hit)
+                        // The SDK can report an empty visual bound for a Compose-only attachment.
+                        // In that case keep the safety area just inside the 592 x 56 dp row.
+                        val extent = runCatching { dock.getVisualBounds(dock,false,false).halfExtent }.getOrNull()
+                        val w = extent?.x?.takeIf { it in .15f.. .34f } ?: .233f
+                        val h = extent?.y?.takeIf { it in .015f.. .044f } ?: .021f
+                        DockPlane.covers(from, to, w, h)
+                    }.getOrDefault(false)
+                }
+                fun finishStroke() {
+                    if (activePointer == null) return
+                    activePointer = null
+                    previousHit = null
+                    tentative = null
+                    BlankCanvasCoordinator.clearActiveSpatialPointerHold()
                     BlankCanvasCoordinator.breakFineStrokeChain()
+                }
+                try {
+                    detectSpatialPointerEvent(
+                        context = context,
+                        targetedToEntity = TargetEntity.any(),
+                    ) { pointers ->
+                        // Pinches on physical pigment keys are UI events. Consume
+                        // their entire sequence including off-key drags and UP.
+                        val heldKey = keyPointer
+                        if (heldKey != null) {
+                            if (pointers.none { it.pointerId == heldKey && it.pressed }) keyPointer = null
+                            return@detectSpatialPointerEvent true
+                        }
+                        if (activePointer == null && BlankCanvasCoordinator.isPalette3DVisible.value) {
+                            for (pointer in pointers) {
+                                if (!pointer.pressed) continue
+                                val key = BlankCanvasCoordinator.spatialPalette3D.keyFor(pointer.targetedEntity)
+                                    ?: continue
+                                keyPointer = pointer.pointerId
+                                BlankCanvasCoordinator.selectPaletteKey(key)
+                                return@detectSpatialPointerEvent true
+                            }
+                        }
+                        // System pinch positions may be gaze-selected. On a headset only a
+                        // tracked muzzle can commit paint. Compose controls retain their own taps.
+                        if (!BlankCanvasCoordinator.simulatedHardware && !BlankCanvasCoordinator.viewer.open)
+                            return@detectSpatialPointerEvent false
+                        if (BlankCanvasCoordinator.diorama.value || !BlankCanvasCoordinator.isSpaceLocked.value ||
+                            BlankCanvasCoordinator.motion.blocked || BlankCanvasCoordinator.isUiPointerActive()) {
+                            finishStroke()
+                            return@detectSpatialPointerEvent false
+                        }
+                        var consumed = false
+                        var anyPressed = false
+                        val nowMs = java.lang.System.currentTimeMillis()
+                        for (pointer in pointers) {
+                            // Keep each gesture on one pointer. PICO can put its last position on UP.
+                            if (activePointer != null && activePointer != pointer.pointerId) continue
+                            if (!pointer.pressed && activePointer == null) continue
+                            val target = pointer.targetedEntity
+                            val isValidPaintTarget = target == null ||
+                                BlankCanvasCoordinator.renderer.isCanvasEntity(target) ||
+                                BlankCanvasCoordinator.aiSpiritSystem.resolveSpiritId(target) != null
+                            if (!isValidPaintTarget) continue
+
+                            val viewHit = runCatching {
+                                val p = pointer.position3D
+                                Vec3f(p.x, p.y, p.z)
+                            }.getOrNull()
+                            project=BlankCanvasCoordinator.isSpatialEmulator &&
+                                (target==null || BlankCanvasCoordinator.renderer.isCanvasEntity(target))
+                            val hitWorld = viewHit?.let(::toWorld)
+                            val starting = activePointer == null
+                            if (pointer.pressed) {
+                                if (project && activePointer == null && hitWorld != null && throughDock(hitWorld)) {
+                                    BlankCanvasCoordinator.notifyUiInteraction(320L)
+                                    continue
+                                }
+                                anyPressed = true
+                                activePointer = pointer.pointerId
+                                BlankCanvasCoordinator.markSpatialPointerConsumed(nowMs)
+                            }
+                            // An emulated press immediately after using a panel may still
+                            // point at the dismissed button. Wait for one confirming sample
+                            // only on that ray. No provisional paint, undo step or hold job.
+                            if (project && starting) {
+                                val panel = BlankCanvasCoordinator.takePanelContact()
+                                if (panel != null && hitWorld != null && panel.overlaps(
+                                        BlankCanvasCoordinator.latestEyeOrigin, hitWorld,
+                                        panel.viewPoint?.let(::stageHit), BlankCanvasCoordinator.latestAimDirection,
+                                    )) {
+                                    tentative = hitWorld
+                                    previousHit = viewHit
+                                    consumed = true
+                                    continue
+                                }
+                            }
+                            val before = previousHit
+                            val first = tentative
+                            if (first != null) {
+                                tentative = null
+                                val measured = motion.firstMeasured(pointer.pointerId, pointer.uptimeMillis, ::toWorld)
+                                val confirmed = PanelContact.confirm(BlankCanvasCoordinator.latestEyeOrigin,
+                                    first, measured ?: hitWorld)
+                                Log.i("BlankCanvasPerf", "panelStartConfirmed=$confirmed history=${measured != null}")
+                                val seed = if (confirmed) first else measured ?: hitWorld
+                                if (!project || seed == null || throughDock(seed)) {
+                                    finishStroke()
+                                    consumed = true
+                                    continue
+                                }
+                                contact(seed, target, nowMs)
+                                if (seed === hitWorld) {
+                                    previousHit = viewHit
+                                    consumed = true
+                                    continue
+                                }
+                            }
+                            if (viewHit != null && hitWorld != null && before != null &&
+                                BlankCanvasCoordinator.canReplayMotion(target)) {
+                                motion.replay(pointer.pointerId, pointer.uptimeMillis, before, viewHit, ::toWorld)
+                            }
+                            previousHit = if (pointer.pressed && hitWorld != null) viewHit else null
+                            if (!pointer.pressed) {
+                                if (hitWorld != null) BlankCanvasCoordinator.samplePointerRelease(hitWorld, target)
+                                consumed = true
+                                continue
+                            }
+                            if (hitWorld != null) {
+                                contact(hitWorld, target, nowMs)
+                                consumed = true
+                            } else if(project) {
+                                BlankCanvasCoordinator.clearActiveSpatialPointerHold()
+                                BlankCanvasCoordinator.breakFineStrokeChain()
+                                consumed = true
+                            } else {
+                                BlankCanvasCoordinator.sprayAlongRay()
+                                consumed = true
+                            }
+                        }
+                        if (!anyPressed) finishStroke()
+                        consumed
+                    }
+                } finally {
+                    finishStroke()
                 }
             },
         initial = { content, attachments ->
+            content.addEntity(stageOrigin)
             spatialViewContent = content
             Log.i(TAG, "Mounting BlankCanvas 3D world entities into Full Space Stage")
             runCatching {
-                val stageOrigin = content.localSpatialCoordinateSpace.origin
                 val worldOriginPos = stageOrigin.convertPositionFrom(Vector3(0f, 0f, 0f), null)
                 val worldOriginRot = stageOrigin.convertRotationFrom(Quat.identity(), null)
                 val worldOriginScale = stageOrigin.convertScaleFrom(Vector3(1f, 1f, 1f), null)
@@ -625,7 +987,11 @@ fun BlankCanvasStage() {
             }
             worldRootEntity.addChild(BlankCanvasCoordinator.renderer.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.surfaceCanvas.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.guide.root)
+            worldRootEntity.addChild(BlankCanvasCoordinator.viewer.root)
             worldRootEntity.addChild(BlankCanvasCoordinator.aiSpiritSystem.rootEntity)
+            worldRootEntity.addChild(BlankCanvasCoordinator.targetArt.root)
+            worldRootEntity.addChild(BlankCanvasCoordinator.matchEffects.root)
             worldRootEntity.addChild(BlankCanvasCoordinator.splashFx.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.scanWaveFx.rootEntity)
             worldRootEntity.addChild(BlankCanvasCoordinator.worldAtmosphereFx.rootEntity)
@@ -635,12 +1001,33 @@ fun BlankCanvasStage() {
             content.addEntity(worldRootEntity)
             content.addEntity(headAnchor)
 
+            attachments.entity(OBJECT_MENU)?.apply {
+                setName(OBJECT_MENU)
+                components[TransformComponent::class.java]?.position=Vector3(0f,-100f,0f)
+                worldRootEntity.addChild(this)
+                surfaceMenu.set(this)
+            }
+            attachments.entity(WRIST)?.apply {
+                setName(WRIST)
+                components[TransformComponent::class.java]?.apply {
+                    position = Vector3(0f,-100f,0f)
+                    setScaleVector(Vector3(.61f,.61f,.61f))
+                }
+                worldRootEntity.addChild(this)
+                wristEntity.set(this)
+            }
+            attachments.entity(WHEEL)?.apply {
+                setName(WHEEL)
+                components[TransformComponent::class.java]?.position = Vector3(0f,0f,-.05f)
+                headAnchor.addChild(this)
+            }
             attachments.entity(ATTACHMENT_RETICLE)?.apply {
                 setName(ATTACHMENT_RETICLE)
                 components[TransformComponent::class.java]?.apply {
-                    position = Vector3(0f, -0.27f, 0f)
+                    position = Vector3(0f, DRAW_DOCK_Y, 0f)
                 }
                 headAnchor.addChild(this)
+                dockEntity.set(this)
             }
 
             attachments.entity(ATTACHMENT_BATTLE_HUD)?.apply {
@@ -654,120 +1041,87 @@ fun BlankCanvasStage() {
             BlankCanvasCoordinator.initializeStageScene()
         },
         attachments = {
-            // 1. Pinned Top Slot: Battle HUD during active match, OR Scan Guide Banner while scanning
-            AttachmentPanel(id = ATTACHMENT_BATTLE_HUD) {
-                if (appMode == AppMode.BATTLE && battleState.phase == BattlePhase.ACTIVE) {
-                    val playerColor = Color(battleState.teamPreset.playerArgb)
-                    val aiColor = Color(battleState.teamPreset.aiArgb)
-                    val isUrgent = battleState.remainingSeconds <= 15f
-
-                    Column(
-                        modifier = Modifier
-                            .registerSpatialUiSurface("hud_top_banner")
-                            .width(420.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(CloudCrystalTokens.WindowBackdrop)
-                            .border(
-                                width = 1.5.dp,
-                                color = if (isUrgent) CloudCrystalTokens.AccentMagenta else CloudCrystalTokens.WindowBorder,
-                                shape = RoundedCornerShape(20.dp),
-                            )
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        val totalTurf = areaStats.playerAreaSqm + areaStats.aiAreaSqm
-                        val playerShare = if (totalTurf > 0.001f) areaStats.playerAreaSqm / totalTurf * 100f else 50f
-                        val aiShare = if (totalTurf > 0.001f) 100f - playerShare else 50f
-
-                        Row(
-                            modifier = Modifier.width(388.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "我方 ${"%.0f".format(playerShare)}% (${"%.1f".format(areaStats.playerAreaSqm)}m²)",
-                                color = playerColor,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (isUrgent) CloudCrystalTokens.AccentMagenta
-                                        else Color(0xFF1E293B),
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 3.dp),
-                            ) {
-                                Text(
-                                    text = battleState.formattedTimer,
-                                    color = Color.White,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Black,
-                                )
-                            }
-                            Text(
-                                text = "AI ${"%.0f".format(aiShare)}% (${"%.1f".format(areaStats.aiAreaSqm)}m²)",
-                                color = aiColor,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                        }
-
-                        TerritoryTugBar(
-                            playerPercent = areaStats.playerPercent,
-                            aiPercent = areaStats.aiPercent,
-                            playerColor = playerColor,
-                            aiColor = aiColor,
-                            height = 12.dp,
-                            relativeShareMode = true,
-                        )
-
-                        if (battleState.spirits.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier.width(388.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                battleState.spirits.forEach { spirit ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Text(
-                                            text = if (spirit.isStunned) {
-                                                "${spirit.label} 眩晕 ${"%.1f".format(spirit.stunRemainingSec)}s"
-                                            } else {
-                                                spirit.label
-                                            },
-                                            color = if (spirit.isStunned) playerColor else CloudCrystalTokens.TextSecondary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        if (!spirit.isStunned) {
-                                            repeat(spirit.maxHitsToBurst) { pip ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(7.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            if (pip < spirit.hitCount) CloudCrystalTokens.AccentGold
-                                                            else Color(0x44FFFFFF),
-                                                        ),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            AttachmentPanel(id=OBJECT_MENU, style=roundedPanel(22)) { ObjectMenu() }
+            AttachmentPanel(id = WRIST, style = roundedPanel(30)) {
+                if (controls.wrist && !tour.opening) Column(Modifier.registerSpatialUiSurface(WRIST)
+                    .background(StudioGlass, RoundedCornerShape(30.dp)).padding(7.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+                        IconKey(Glyph.Undo,canUndo) { BlankCanvasCoordinator.quickAction(QuickAction.UNDO) }
+                        IconKey(Glyph.Redo,canRedo) { BlankCanvasCoordinator.quickAction(QuickAction.REDO) }
+                        StudioKey("色盘",active=true) { BlankCanvasCoordinator.quickAction(QuickAction.PALETTE) }
+                        StudioKey("保存") { BlankCanvasCoordinator.quickAction(QuickAction.SAVE) }
                     }
+                    if (!inStage && handsAllowed) Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                        StudioKey("画笔") { BlankCanvasCoordinator.quickAction(QuickAction.BRUSH) }
+                        StudioKey("取色") { BlankCanvasCoordinator.quickAction(QuickAction.PICK) }
+                        StudioKey("橡皮") { BlankCanvasCoordinator.quickAction(QuickAction.ERASER) }
+                        StudioKey("菜单") { BlankCanvasCoordinator.quickAction(QuickAction.TOOLS) }
+                    }
+                }
+            }
+            AttachmentPanel(id = WHEEL, style = roundedPanel(if (tour.opening) 40 else 28)) {
+                when {
+                    systemPanel -> Unit
+                    tour.opening -> FirstLight(tour)
+                focus.stage==FocusStage.AIM || focus.stage==FocusStage.CAPTURE -> {
+                    Box(Modifier.size(32.dp).border(2.dp,Ice,CircleShape),contentAlignment=Alignment.Center) {
+                        Box(Modifier.size(5.dp).background(Pearl,CircleShape))
+                    }
+                }
+                    inlineResult -> com.blankcanvas.spatial.ui.ResultWindowContent(Modifier.size(656.dp,532.dp))
+                    inlineTools -> com.blankcanvas.spatial.ui.ToolboxWindowContent(Modifier.size(656.dp,532.dp),inStage=true)
+                    console -> TipConsole()
+                    wheel -> ShortcutWheel()
+                }
+            }
+            // 1. Pinned Top Slot: Battle HUD during active match, OR Scan Guide Banner while scanning
+            AttachmentPanel(id = ATTACHMENT_BATTLE_HUD, style = roundedPanel(if (assembly > 0) 18 else 22)) {
+                if (tour.opening) return@AttachmentPanel
+                if (inDiorama) {
+                    Row(Modifier.registerSpatialUiSurface("diorama_top").background(StudioGlass, RoundedCornerShape(18.dp))
+                        .padding(horizontal=16.dp,vertical=10.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                            Label("海滨画室沙盘  ·  只读", 17, color=Ice, bold=true)
+                            Label("双手捏合或按住两侧握持键，转动或拉开双手",15)
+                        }
+                        StudioKey("退出沙盘") { BlankCanvasCoordinator.exitDiorama() }
+                    }
+                    return@AttachmentPanel
+                }
+                // The embedded window shares this sightline. Keep the recovery choice intact
+                // and show it once the window closes, instead of clipping its action buttons.
+                if ((inlineTools || inlineResult) && !focus.active && !fusing) return@AttachmentPanel
+                if (appMode == AppMode.BATTLE && battlePhase == BattlePhase.ACTIVE) {
+                    com.blankcanvas.spatial.ui.MatchHud()
+                } else if (assembly > 0) {
+                    RebuildBanner(assembly, fusing, focus)
+                } else if (focus.active) {
+                    FocusBanner(focus, choosingItem, welcomeToastText)
+                } else if (isScanning && !isSpaceLocked && !BlankCanvasCoordinator.tracksRealRoom) {
+                    Label("正在载入房间…", 17, Modifier.background(StudioGlass, RoundedCornerShape(18.dp)).padding(16.dp))
                 } else if (isScanning && !isSpaceLocked) {
-                    GuidedScanCompassBanner(
+                    // The movable toolbox has its own lock action. Restore the scan panel on close.
+                    if (!openTools && !openResult) GuidedScanCompassBanner(
                         guide = scanGuideState,
+                        notice = welcomeToastText,
                         onLockSpace = { BlankCanvasCoordinator.lockCurrentSpace() },
-                        onSwitchMockRoom = { BlankCanvasCoordinator.selectMeshSourceMode(MeshSourceMode.MOCK_ROOM) },
+                        onSwitchAtelier = { BlankCanvasCoordinator.selectMeshSourceMode(MeshSourceMode.ATELIER) },
                     )
+                } else if (recovery != null && isSpaceLocked && !canUndo && appMode == AppMode.CREATIVE) {
+                    Row(Modifier.registerSpatialUiSurface("recovery").background(StudioGlass, RoundedCornerShape(22.dp))
+                        .padding(10.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Label("找到本房间草稿", 16, color = Pearl)
+                        StudioKey("恢复", active = true) { recovery?.let { BlankCanvasCoordinator.loadWork(it) } }
+                        StudioKey("稍后") { BlankCanvasCoordinator.dismissRecovery() }
+                    }
+                } else if (tour.lesson != null && openTools) {
+                    // A mounted toolbox occupies the top of the view. The lesson moves to the dock.
+                } else if (tour.lesson != null && isSpaceLocked && appMode==AppMode.CREATIVE) {
+                    TourControls(tour,true)
                 } else if (welcomeToastText != null) {
                     // Gentle 4.5s post-lock welcome pill confirming pure white world is ready for painting
                     Row(
@@ -795,127 +1149,292 @@ fun BlankCanvasStage() {
                 }
             }
 
-            // 2. Pinned Bottom Dock: active color + fixed-width status + fixed-slot press-and-hold Undo + 3D Palette + Menu
-            AttachmentPanel(id = ATTACHMENT_RETICLE) {
+            // Keep actions in fixed slots even while the status changes or a repeat gesture is held.
+            AttachmentPanel(id = ATTACHMENT_RETICLE, style = roundedPanel(21)) {
+                if (systemPanel) return@AttachmentPanel
+                if (tour.opening) {
+                    if (!inStage && (!tour.quick || roomAccess != com.blankcanvas.spatial.core.RoomAccess.State.GRANTED)) {
+                        Row(Modifier.registerSpatialUiSurface("welcome_access")
+                            .background(StudioGlass, RoundedCornerShape(21.dp)).padding(8.dp),
+                            verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                            HandAccessKeys(explain=true)
+                            if (roomAccess != com.blankcanvas.spatial.core.RoomAccess.State.GRANTED)
+                                StudioKey("扫描设置") { com.blankcanvas.spatial.platform.LaunchActivity.handSettings() }
+                        }
+                    }
+                    return@AttachmentPanel
+                }
+                if (inDiorama) {
+                    Row(Modifier.registerSpatialUiSurface("diorama")
+                        .background(StudioGlass, RoundedCornerShape(21.dp)).padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        if (!inStage) HandAccessKeys()
+                        StudioKey("左转") { diorama.adjust(DioramaPreview.Step.LEFT) }
+                        StudioKey("右转") { diorama.adjust(DioramaPreview.Step.RIGHT) }
+                        StudioKey("缩小") { diorama.adjust(DioramaPreview.Step.MINUS) }
+                        StudioKey("放大") { diorama.adjust(DioramaPreview.Step.PLUS) }
+                        StudioKey("复位") { diorama.adjust(DioramaPreview.Step.RESET) }
+                        StudioKey("回到创作", active=true) { BlankCanvasCoordinator.exitDiorama() }
+                    }
+                    return@AttachmentPanel
+                }
+                if(focus.active) {
+                    FocusActions(focus, choosingItem) { choosingItem = it }
+                    return@AttachmentPanel
+                }
+                if(assembly>0) return@AttachmentPanel
+                val motion = BlankCanvasCoordinator.motion
+                val interruption by motion.interrupted.collectAsState()
+                val choosing by motion.selecting.collectAsState()
+                val preparing by motion.preparing.collectAsState()
+                val caption by motion.caption.collectAsState()
+                if (interruption != null || choosing || preparing || caption != null) {
+                    Row(Modifier.registerSpatialUiSurface("motion_bar")
+                        .background(StudioGlass, RoundedCornerShape(22.dp)).padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        when {
+                            interruption != null -> {
+                                Label(interruption!!.message + " · 已暂停", 16, color = Pearl)
+                                StudioKey("已确认周围", active = true) { motion.acknowledge() }
+                            }
+                            choosing || preparing -> {
+                                Label(if (preparing) "正在准备预览" else "点选画过的家具", 16, color = Pearl)
+                                StudioKey("取消") {
+                                    motion.cancelPreparation()
+                                    BlankCanvasCoordinator.closeContext()
+                                }
+                            }
+                            else -> {
+                                Label(caption.orEmpty(), 16, color = Pearl)
+                                if (motion.demo) StudioKey("模拟遮挡") { motion.demonstratePause() }
+                                StudioKey("退出预览", active = true) { BlankCanvasCoordinator.closeExhibition() }
+                            }
+                        }
+                    }
+                    return@AttachmentPanel
+                }
+                if (inlineResult || openResult) return@AttachmentPanel
+                if (!inStage && !isSpaceLocked && !openTools && BlankCanvasCoordinator.tracksRealRoom &&
+                    tour.lesson == null) {
+                    Row(Modifier.registerSpatialUiSurface("scan_controls")
+                        .background(StudioGlass, RoundedCornerShape(21.dp)).padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HandAccessKeys(explain=true)
+                        StudioKey("海滨画室") {
+                            BlankCanvasCoordinator.selectMeshSourceMode(MeshSourceMode.ATELIER)
+                        }
+                        StudioKey("菜单") { BlankCanvasCoordinator.openDockMenu(battlePhase) }
+                    }
+                    return@AttachmentPanel
+                }
+                if (boardTask==BoardTask.PANE) {
+                    val step by BlankCanvasCoordinator.boards.paneStep.collectAsState()
+                    Row(Modifier.registerSpatialUiSurface("pane_controls")
+                        .clip(RoundedCornerShape(21.dp)).background(StudioGlass).padding(10.dp),
+                        verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                        Label(when(step) {
+                            0 -> "瞄准窗框一角 · 开火标记"
+                            1 -> "标记窗框对角"
+                            else -> "检查绿框，避开门洞"
+                        },16,color=Pearl)
+                        if (!inStage) HandAccessKeys()
+                        if(step==2) StudioKey("确认补面",active=true) { BlankCanvasCoordinator.boards.confirmPane() }
+                        if(step>0) StudioKey("重选") { BlankCanvasCoordinator.boards.restartPane() }
+                        StudioKey("取消") { BlankCanvasCoordinator.boards.cancel() }
+                    }
+                    return@AttachmentPanel
+                }
+                val dockPhase = battlePhase
+                if (tour.lesson != null && openTools && isSpaceLocked) {
+                    TourControls(tour,true,true)
+                    return@AttachmentPanel
+                }
+                if (tour.lesson != null && !isSpaceLocked && assembly == 0) {
+                    if (inStage || handsAllowed && handStatus == HandSession.Status.READY) TourControls(tour,false)
+                    else Column(horizontalAlignment=Alignment.CenterHorizontally,
+                        verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                        TourControls(tour,false)
+                        Row(Modifier.registerSpatialUiSurface("lesson_access")
+                            .background(StudioGlass, RoundedCornerShape(21.dp)).padding(8.dp),
+                            verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(9.dp)) { HandAccessKeys(explain=true) }
+                    }
+                    return@AttachmentPanel
+                }
+                val view by BlankCanvasCoordinator.viewer.state.collectAsState()
+                if (view!=null) {
+                    com.blankcanvas.spatial.ui.ExhibitControls(view!!)
+                    return@AttachmentPanel
+                }
+                if (battlePhase==BattlePhase.ACTIVE) {
+                    if (!inlineTools && !inlineResult) com.blankcanvas.spatial.ui.MatchDock()
+                    return@AttachmentPanel
+                }
+                val creative = appMode == AppMode.CREATIVE
+                if (creative && !inStage && handsAllowed && isSpaceLocked && isPalette3DVisible && !openTools) {
+                    HandPaletteControls()
+                    return@AttachmentPanel
+                }
+                if (controls.hideDock && creative && isSpaceLocked && tour.lesson==null) {
+                    StudioKey("展开",Modifier.registerSpatialUiSurface("dock_reopen").width(78.dp)) {
+                        BlankCanvasCoordinator.setControls(controls.copy(hideDock=false))
+                    }
+                    return@AttachmentPanel
+                }
+                val group = RoundedCornerShape(21.dp)
+                if (choosingHandTool && canChooseHandTool) {
+                    Row(Modifier.registerSpatialUiSurface("hand_tools").background(StudioGlass, group).padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Label("徒手画笔", 15, Modifier.padding(horizontal=8.dp))
+                        HandTool.entries.forEach { tool ->
+                            StudioKey(tool.title, Modifier.width(72.dp), active = handTool == tool) {
+                                handTool = tool
+                                choosingHandTool = false
+                                BlankCanvasCoordinator.notifyUiInteraction()
+                                BlankCanvasCoordinator.showWelcomeToast(when {
+                                    tool == HandTool.GUN -> "比八瞄准 · 压拇指画，抬起停笔"
+                                    tool == HandTool.MIXED -> "近处用指尖轻触 · 远处比八压拇指"
+                                    toolOptions.space == PaintSpace.AIR -> "比八压下拇指，在" + tool.title + "处画空中线"
+                                    else -> "伸食指，收拢后三指 · 让" + tool.title + "靠近画面，轻触落笔"
+                                })
+                            }
+                        }
+                        StudioKey("返回") { choosingHandTool = false }
+                    }
+                    return@AttachmentPanel
+                }
                 Row(
-                    modifier = Modifier
-                        .registerSpatialUiSurface("hud_bottom_dock")
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(CloudCrystalTokens.WindowBackdrop)
-                        .border(1.dp, CloudCrystalTokens.WindowBorder, RoundedCornerShape(24.dp))
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    Modifier.registerSpatialUiSurface("hud_bottom_dock").alpha(fade).clip(group)
+                        .background(StudioGlass),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(activeIndicatorColor),
-                    )
-                    // Fixed width prevents Undo & action buttons from EVER shifting horizontally (BUG-021)
-                    Text(
-                        text = "${gunHoldSource.labelZh} · $statusBanner",
-                        color = CloudCrystalTokens.TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(228.dp),
-                    )
-                    if (appMode == AppMode.CREATIVE) {
-                        val undoEnabled = canUndo && isSpaceLocked
-                        Box(
-                            modifier = Modifier
-                                .width(54.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (undoEnabled) Color(0xE61E3A5F)
-                                    else Color(0x661E293B),
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (undoEnabled) CloudCrystalTokens.AccentCyan else CloudCrystalTokens.CardBorder.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                                .pressAndHoldRepeat(enabled = undoEnabled) {
-                                    BlankCanvasCoordinator.undoLastStroke()
-                                }
-                                .padding(vertical = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "撤销",
-                                color = if (undoEnabled) CloudCrystalTokens.TextPrimary else CloudCrystalTokens.TextSecondary.copy(alpha = 0.55f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
+                    Row(
+                        Modifier.width(211.dp).height(56.dp).background(StudioGlass, group).padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(Modifier.size(39.dp).studioTarget(CircleShape,creative && isSpaceLocked)
+                            .clickable(enabled=creative && isSpaceLocked) { BlankCanvasCoordinator.toggleConsole() },
+                            contentAlignment=Alignment.Center) {
+                            SpatialPigmentOrb(activeIndicatorColor,isEraser=creative && selectedColor.isEraser,orbSize=34.dp)
+                            if(creative && isSpaceLocked) Box(Modifier.align(Alignment.BottomEnd)
+                                .size(13.dp).background(Pearl,CircleShape),contentAlignment=Alignment.Center) {
+                                Box(Modifier.size(6.dp).background(Color(0xff1a3455),CircleShape))
+                            }
                         }
-                        Box(
-                            modifier = Modifier
-                                .width(60.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    when {
-                                        isPalette3DVisible -> CloudCrystalTokens.AccentCyan
-                                        isSpaceLocked -> CloudCrystalTokens.UnselectedPillFill
-                                        else -> Color(0x661E293B)
-                                    },
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isPalette3DVisible) Color.White else CloudCrystalTokens.CardBorder,
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                                .clickable(enabled = isSpaceLocked) {
-                                    BlankCanvasCoordinator.toggleSpatialPalette3D()
+                        val targetName by BlankCanvasCoordinator.pointedPart.collectAsState()
+                        val handsHint = !inStage && handStatus != HandSession.Status.READY &&
+                            heldBy == GunHoldSource.HMD_ASSIST && creative && isSpaceLocked &&
+                            boardTask == null && !armed && atObject == null && !console && !isPalette3DVisible
+                        val hint = when {
+                            !isSpaceLocked && !BlankCanvasCoordinator.tracksRealRoom -> "正在载入房间"
+                            !isSpaceLocked -> "环顾房间，扫描空间"
+                            handsHint -> if (!handsAllowed) "捏合点按 · 徒手需授权" else handStatus.label
+                            boardTask!=null -> "按住拖动 · 松开确认"
+                            armed -> targetName?.let { "点选 · $it" } ?: "点物件 · 再点这里取消"
+                            atObject!=null -> "物件操作 · 点此取消"
+                            console -> "调节笔尖 · 点此收起"
+                            showStatus -> statusBanner
+                            canChooseHandTool && handTool != HandTool.GUN &&
+                                heldBy == GunHoldSource.HMD_ASSIST -> when {
+                                    handTool == HandTool.MIXED -> "近触 · 远处压拇指"
+                                    toolOptions.space == PaintSpace.AIR -> "比八压拇指 · 空中画"
+                                    else -> "伸食指 · 轻触落笔"
                                 }
-                                .padding(vertical = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "3D色盘",
-                                color = when {
-                                    isPalette3DVisible -> CloudCrystalTokens.TextOnAccent
-                                    isSpaceLocked -> CloudCrystalTokens.TextPrimary
-                                    else -> CloudCrystalTokens.TextSecondary.copy(alpha = 0.55f)
-                                },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
+                            isPalette3DVisible -> if (selectedColor.isEraser) "橡皮擦" else selectedColor.nameZh
+                            !creative -> when (battlePhase) {
+                                BattlePhase.ACTIVE -> "连击精灵 3 次可眩晕"
+                                BattlePhase.FINISHED -> "对局已结束"
+                                BattlePhase.IDLE -> "从菜单开始对战"
+                            }
+                            semanticFill -> {
+                                val action = if (selectedColor.isEraser) "擦色" else "填色"
+                                val scope = if (wholeFill) "整件" else "部件"
+                                "${targetName ?: selectedColor.nameZh} · $scope$action"
+                            }
+                            selectedColor.isEraser -> "橡皮擦  " + BrushSizeRange.formatLabel(radius)
+                            !toolOptions.writable -> "图层 ${toolOptions.layer+1} 暂不可画"
+                            toolOptions.tool != com.blankcanvas.spatial.core.paint.CanvasTool.BRUSH ->
+                                "${toolOptions.tool.title}  ·  ${toolOptions.space.title}"
+                            toolOptions.space != com.blankcanvas.spatial.core.paint.PaintSpace.SURFACE ->
+                                "${toolOptions.space.title}  ·  ${(toolOptions.reach*100).toInt()} cm"
+                            toolOptions.materialBrush -> "${toolOptions.coat.title}笔  ·  ${BrushSizeRange.formatLabel(radius)}"
+                            toolOptions.finish != com.blankcanvas.spatial.core.paint.InkFinish.INK ->
+                                "${toolOptions.finish.title}  ·  ${BrushSizeRange.formatLabel(radius)}"
+                            !BlankCanvasCoordinator.simulatedHardware && heldBy==GunHoldSource.HMD_ASSIST ->
+                                "比八持枪 · 压拇指画"
+                            else -> brushType.labelZh + "  " + BrushSizeRange.formatLabel(radius)
+                        }
+                        val status by BlankCanvasCoordinator.library.saveStatus.collectAsState()
+                        val save = if (creative && isSpaceLocked) remember(status) { status.label() } else ""
+                        val failed = status.phase==SavePhase.FAILED
+                        Column(if (failed) Modifier.fillMaxHeight().clickable {
+                            BlankCanvasCoordinator.library.retrySave()
+                        } else Modifier, verticalArrangement=Arrangement.Center) {
+                            Text(text=hint,color=if(handsHint && !failed) Ice else Pearl,fontSize=14.sp,fontWeight=FontWeight.Medium,
+                                maxLines=if (save.isEmpty()) 2 else 1,overflow=TextOverflow.Ellipsis)
+                            if (save.isNotEmpty()) Text(save,fontSize=12.sp,maxLines=1,
+                                color=if (failed) Color(0xFFFFAF86) else Color(0xFF98E8D7))
                         }
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                if (canvasOpacityMode.alpha < 0.99f) CloudCrystalTokens.AccentEmerald
-                                else CloudCrystalTokens.UnselectedPillFill,
-                            )
-                            .border(1.dp, CloudCrystalTokens.CardBorder, RoundedCornerShape(14.dp))
-                            .clickable { BlankCanvasCoordinator.cycleCanvasOpacityMode() }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = canvasOpacityMode.shortLabelZh,
-                            color = if (canvasOpacityMode.alpha < 0.99f) CloudCrystalTokens.TextOnAccent else CloudCrystalTokens.TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                    if (creative) {
+                        val undo = canUndo && isSpaceLocked
+                        val redo = canRedo && isSpaceLocked
+                        Row(Modifier.background(StudioGlass, group).padding(6.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.width(54.dp).height(44.dp).studioTarget(CircleShape, undo)
+                                .pressAndHoldRepeat(undo, "撤销") { BlankCanvasCoordinator.undoLastStroke() },
+                                contentAlignment = Alignment.Center) {
+                                Mark(Glyph.Undo, if (undo) Pearl else Mist.copy(.42f))
+                            }
+                            Box(Modifier.width(54.dp).height(44.dp).studioTarget(CircleShape, redo)
+                                .pressAndHoldRepeat(redo, "重做") { BlankCanvasCoordinator.redoLastStroke() },
+                                contentAlignment = Alignment.Center) {
+                                Mark(Glyph.Redo, if (redo) Pearl else Mist.copy(.42f))
+                            }
+                            StudioKey(if (isPalette3DVisible) "收起" else "色盘", Modifier.width(68.dp),
+                                active = isPalette3DVisible, enabled = isSpaceLocked) {
+                                BlankCanvasCoordinator.toggleSpatialPalette3D()
+                            }
+                        }
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(CloudCrystalTokens.AccentCyan)
-                            .clickable { BlankCanvasCoordinator.openToolboxWindow() }
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = "打开菜单",
-                            color = CloudCrystalTokens.TextOnAccent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                        )
+                    Row(Modifier.background(StudioGlass, group).padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        val tool=toolOptions.tool
+                        if (!inStage && !openTools) HandAccessKeys()
+                        if (canChooseHandTool) StudioKey(handTool.title + "  ›", Modifier.width(68.dp)) {
+                            choosingHandTool = true
+                        }
+                        val local by motion.contours.enabled.collectAsState()
+                        when {
+                            creative && boardTask!=null -> StudioKey("取消",Modifier.width(92.dp)) { BlankCanvasCoordinator.boards.cancel() }
+                            creative && semanticFill -> StudioKey("退出填色",Modifier.width(92.dp),true) {
+                                BlankCanvasCoordinator.setSemanticFillEnabled(false)
+                            }
+                            creative && tool.transform -> StudioKey(if(tool==CanvasTool.COPY) "改为移动" else "改为复制",Modifier.width(92.dp)) {
+                                BlankCanvasCoordinator.chooseTool(if(tool==CanvasTool.COPY) CanvasTool.MOVE else CanvasTool.COPY)
+                            }
+                            creative && toolOptions.constrain -> StudioKey("解锁表面",Modifier.width(92.dp)) {
+                                BlankCanvasCoordinator.changeTools(toolOptions.copy(constrain=false))
+                            }
+                            creative && (tool!=CanvasTool.BRUSH || selectedColor.isEraser) -> StudioKey("自由笔",Modifier.width(92.dp)) {
+                                BlankCanvasCoordinator.chooseTool(CanvasTool.BRUSH)
+                            }
+                            local -> StudioKey(if (motion.contours.simulated) "停止演示" else "停止试验",
+                                Modifier.width(92.dp), active = true) { motion.setContours(false) }
+                            else -> StudioKey(canvasOpacityMode.shortLabelZh,Modifier.width(92.dp),
+                                active=canvasOpacityMode.alpha<.99f) { BlankCanvasCoordinator.cycleCanvasOpacityMode() }
+                        }
+                        StudioKey("菜单", Modifier.width(68.dp), active = true) {
+                            BlankCanvasCoordinator.openDockMenu(dockPhase)
+                        }
                     }
                 }
             }
@@ -923,167 +1442,315 @@ fun BlankCanvasStage() {
     )
 }
 
+// Compose clipping affects pixels only. The compositor must also clip the panel's
+// depth silhouette, otherwise see-through rooms acquire fully clear square corners.
+private fun roundedPanel(radius: Int) = AttachmentPanelStyle(
+    backgroundMaterial = if (BlankCanvasCoordinator.simulatedHardware)
+        com.pico.spatial.ui.platform.Material.None else com.pico.spatial.ui.platform.Material.Thin,
+    cornerRadius = radius.dp,
+    highlight = MaterialHighlight.Hidden,
+)
+
 private fun isValidPose(v: Vector3): Boolean =
     v.x.isFinite() && v.y.isFinite() && v.z.isFinite() &&
         (kotlin.math.abs(v.x) > 1e-4f || kotlin.math.abs(v.y) > 1e-4f || kotlin.math.abs(v.z) > 1e-4f)
 
-/**
- * Flagship real-device spatial scan onboarding banner featuring:
- * - Animated 8-sector 360° compass ring tracking both scanned mesh coverage and live head gaze
- * - Smooth animated progress bar & contextual directional guidance ("turn right / look up")
- * - Semantic milestone pills (墙面 / 地面 / 天花板 / 家具) lighting up as real surfaces lock in
- * - Pulsing readiness CTA button + graceful Mock Room fallback when SLAM takes >7.5s
- */
+@Composable
+private fun RebuildBanner(assembly: Int, fusing: Boolean, focus: FocusState) {
+    val pc = BlankCanvasCoordinator.pcPending.collectAsState().value
+    val stereo = BlankCanvasCoordinator.stereoProgress.collectAsState().value
+    var switching by remember { mutableStateOf(false) }
+    var skipping by remember { mutableStateOf(false) }
+    if (pc != null && !switching) {
+        val code = pcRebuildCode(pc)
+        Row(
+            Modifier.registerSpatialUiSurface("pc_wait").width(548.dp)
+                .background(StudioGlass, RoundedCornerShape(18.dp)).padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (code == null) {
+                    Label("正在准备电脑重建", 18, color = Ice, bold = true)
+                    Label(stereo ?: pc, 15)
+                    Label("已在电脑预备则自动接收，手动模式请等编号", 14, color = Mist)
+                } else {
+                    Label("编号   $code", 23, color = Ice, bold = true)
+                    if(pc.startsWith("电脑已预备")) {
+                        Label("已通知电脑，保持 USB 连接即可", 16)
+                        Label("这次无需输入编号，等待回传", 15)
+                    } else {
+                        Label("接好 USB，在电脑上双击「开始电脑重建」", 16)
+                        Label("输入上方 8 位编号并回车", 15)
+                    }
+                    Label("约 4 分钟没收到结果，会自动改用本机", 13, color = Mist)
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (stereo != null) StudioKey("跳过 AI", Modifier.width(110.dp)) {
+                    BlankCanvasCoordinator.skipFocusStereo()
+                }
+                StudioKey("改用本机", Modifier.width(110.dp)) {
+                    switching = true
+                    BlankCanvasCoordinator.cancelPcWait()
+                }
+            }
+        }
+        return
+    }
+
+    val solving = focus.stage == FocusStage.SOLVE
+    val allowSkipAi = if (solving) focus.canSkipStereo else fusing && stereo != null && pc == null
+    val title = when {
+        switching && pc != null -> "正在切换到本机"
+        solving -> if (focus.item) "正在提取桌上物件" else "正在修补墙面和家具"
+        focus.stage == FocusStage.COMMIT -> "正在加入画布"
+        skipping -> "正在准备画布"
+        fusing -> "本机正在整理房间表面"
+        else -> "准备画布"
+    }
+    Row(
+        Modifier.registerSpatialUiSurface("scan_assembly").background(StudioGlass, RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.width(338.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Label(title, 17, Modifier.weight(1f), bold = true)
+                Label("$assembly%", 16, color = Ice)
+            }
+            Box(Modifier.fillMaxWidth().height(6.dp).background(Mist.copy(.24f), CircleShape)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth((assembly / 100f).coerceIn(0f, 1f)).background(Ice, CircleShape))
+            }
+            if (solving || fusing) {
+                val status = when {
+                    solving -> focus.message.ifBlank { "完成后先预览，原画暂不变" }
+                    skipping -> "已请求跳过精扫"
+                    stereo != null -> stereo
+                    else -> "完成后自动进入画布"
+                }
+                Label(status, 14, color = Mist)
+            }
+        }
+        if (!skipping && (allowSkipAi || fusing && !focus.active && pc == null)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (allowSkipAi) StudioKey("跳过 AI，保留深度", Modifier.width(156.dp)) {
+                    BlankCanvasCoordinator.skipFocusStereo()
+                }
+                if (fusing && !focus.active && pc == null) StudioKey("跳过精扫", Modifier.width(156.dp)) {
+                    skipping = true
+                    BlankCanvasCoordinator.useNativeNow()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FocusBanner(state: FocusState, choosingItem: Boolean, notice: String?) {
+    val hint by BlankCanvasCoordinator.depthHint.collectAsState()
+    val subject = if (state.item) "桌上物件" else "墙面和家具"
+    val title = when (state.stage) {
+        FocusStage.AIM -> if (choosingItem) "桌上物件  ·  选择扫描方式" else "局部精扫  ·  想补哪里？"
+        FocusStage.CAPTURE -> hint.captureTitle()
+        FocusStage.PREVIEW -> "$subject  ·  青色是预览，确认后加入画布"
+        FocusStage.EMPTY -> if (state.item) "未识别出物件轮廓  ·  原画未变" else "未找到可修补的表面  ·  原画未变"
+        else -> return
+    }
+    val detail = when (state.stage) {
+        FocusStage.AIM -> if (choosingItem) "距静止物件约半米，斜向下看，四周留出桌面"
+            else state.message.ifBlank { "对准静止物体，预览后再决定是否加入画布" }
+        FocusStage.CAPTURE -> hint.capturePrompt()
+        else -> state.message
+    }
+    val note = when (state.stage) {
+        FocusStage.AIM -> if (choosingItem) "AI 双目需开启相机，图像只在头显内存中处理"
+            else "想画桌上的小物件，选「桌上物件」单独扫轮廓"
+        FocusStage.CAPTURE -> hint.cameraNote(notice)
+        else -> state.captureReport
+    }
+    Column(Modifier.width(516.dp).background(StudioGlass, RoundedCornerShape(22.dp))
+        .padding(horizontal = 16.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Label(title, 18, color = Ice, bold = true)
+        if (detail.isNotBlank()) Label(detail, 15)
+        if (note.isNotBlank()) Label(note, 14, color = Mist)
+    }
+}
+
+@Composable
+private fun FocusActions(state: FocusState, choosingItem: Boolean, chooseItem: (Boolean) -> Unit) {
+    if (state.stage == FocusStage.COMMIT) return
+    val hint by BlankCanvasCoordinator.depthHint.collectAsState()
+    Row(Modifier.registerSpatialUiSurface("focus_actions").background(StudioGlass, RoundedCornerShape(21.dp))
+        .padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        StudioKey(if (state.stage == FocusStage.SOLVE) "取消并返回原画" else "返回原画") {
+            BlankCanvasCoordinator.cancelFocus()
+        }
+        when (state.stage) {
+            FocusStage.AIM -> if (choosingItem) {
+                StudioKey("上一步") { chooseItem(false) }
+                StudioKey("开启 AI 双目") {
+                    BlankCanvasCoordinator.startFocusCapture(item = true, ai = true)
+                }
+                StudioKey("仅用深度", active = true) { BlankCanvasCoordinator.startFocusCapture(item = true) }
+            } else {
+                StudioKey("修补墙面和家具") { BlankCanvasCoordinator.startFocusCapture(item = false) }
+                StudioKey("桌上物件", active = true) { chooseItem(true) }
+            }
+            FocusStage.CAPTURE -> {
+                if (hint.unavailable) {
+                    StudioKey("重试深度", active = !hint.ready) { BlankCanvasCoordinator.startFocusCapture() }
+                } else {
+                    StereoControl(hint.stereo, state.item)
+                }
+                val noPair = state.item && hint.stereo && hint.stats.stereoFrames == 0
+                if (!hint.unavailable || hint.ready) {
+                    StudioKey(if (noPair) "仅用深度预览" else "生成预览", active = true, enabled = hint.ready) {
+                        BlankCanvasCoordinator.previewFocus()
+                    }
+                }
+            }
+            FocusStage.EMPTY, FocusStage.PREVIEW -> {
+                val empty = state.stage == FocusStage.EMPTY
+                if (state.item) {
+                    StudioKey("AI 双目重扫") { BlankCanvasCoordinator.startFocusCapture(item = true, ai = true) }
+                    StudioKey("仅用深度重扫", active = empty) { BlankCanvasCoordinator.startFocusCapture(item = true) }
+                } else {
+                    StudioKey("重新取景", active = empty && !state.canExtend) {
+                        BlankCanvasCoordinator.startFocusCapture(item = false)
+                    }
+                    if (state.canExtend && BlankCanvasCoordinator.canRetryItems) {
+                        StudioKey("试提取物件") { BlankCanvasCoordinator.retryItems() }
+                    } else {
+                        StudioKey("改扫桌上物件") { BlankCanvasCoordinator.startFocusCapture(item = true) }
+                    }
+                    if (state.canExtend) StudioKey("补拍视角", active = empty) {
+                        BlankCanvasCoordinator.startFocusCapture(extend = true)
+                    }
+                }
+                if (!empty) StudioKey("确认加入", active = true) { BlankCanvasCoordinator.applyFocus() }
+            }
+            else -> Unit
+        }
+    }
+}
+
+@Composable
+private fun StereoControl(on: Boolean, ai: Boolean, modifier: Modifier = Modifier) {
+    val name = if (ai) "AI 双目" else "双目测点"
+    StudioKey((if (on) "关闭" else "开启") + name, modifier) { BlankCanvasCoordinator.toggleStereo() }
+}
+
 @Composable
 private fun GuidedScanCompassBanner(
     guide: ScanGuideState,
+    notice: String?,
     onLockSpace: () -> Unit,
-    onSwitchMockRoom: () -> Unit,
+    onSwitchAtelier: () -> Unit,
 ) {
-    // Keep continuous 60fps pulsing in native 3D ECS (SpatialScanWaveEffect) instead of
-    // infinite Compose recompositions on AttachmentPanel (which throttles SurfaceComposerClient IPC).
-    val animatedProgress by animateFloatAsState(
-        targetValue = guide.progress.coerceIn(0f, 1f),
+    val depth by BlankCanvasCoordinator.depthHint.collectAsState()
+    val precision = BlankCanvasCoordinator.canUseDepth
+    val hasRoom = guide.chunkCount > 0
+    val canLock = hasRoom && (!depth.enabled || depth.ready)
+    val walking = depth.enabled && depth.mode == DetailMode.WALK
+    val canUsePc = precision && walking && canLock
+    var explainPc by remember(depth.serial, canUsePc) { mutableStateOf(false) }
+    val ready = if (depth.enabled) canLock else guide.isReadyToLock
+    val tint = if (ready) CloudCrystalTokens.AccentEmerald else CloudCrystalTokens.AccentCyan
+    val fallback = !depth.enabled && guide.showFallbackHint
+    // Keep the compass tied to actual room coverage. The bar measures the
+    // minimum usable viewpoints when precision capture is active.
+    val progress by animateFloatAsState(
+        targetValue = when {
+            walking -> minOf(depth.count / 5f, depth.translated / 2f, 1f)
+            depth.enabled -> minOf(depth.translated / 2f, 1f)
+            else -> guide.progress.coerceIn(0f, 1f)
+        },
         animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
         label = "scanProgress",
     )
-
-    val borderColor = if (guide.isReadyToLock) {
-        CloudCrystalTokens.AccentEmerald
-    } else {
-        CloudCrystalTokens.AccentCyan
-    }
-
-    val hasWall = SemanticCategory.WALL in guide.discoveredCategories
-    val hasFloor = guide.scannedFloor || SemanticCategory.FLOOR in guide.discoveredCategories
-    val hasCeiling = guide.scannedCeiling || SemanticCategory.CEILING in guide.discoveredCategories
-    val hasFurniture = guide.discoveredCategories.any {
-        it in setOf(
-            SemanticCategory.TABLE,
-            SemanticCategory.SOFA,
-            SemanticCategory.CHAIR,
-            SemanticCategory.CABINET,
-            SemanticCategory.LAMP,
-            SemanticCategory.OTHER,
-        )
-    }
-
-    Row(
-        modifier = Modifier
-            .registerSpatialUiSurface("hud_top_banner")
-            .width(548.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(CloudCrystalTokens.WindowBackdrop)
-            .border(1.5.dp, borderColor, RoundedCornerShape(22.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    Column(
+        Modifier.registerSpatialUiSurface("hud_top_banner").width(548.dp)
+            .background(StudioGlass, RoundedCornerShape(22.dp))
+            .border(1.dp, tint.copy(.54f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        // 1. Live 360° 8-Sector Scan Compass Ring
-        ScanCompassRing(
-            sectorCoverage = guide.sectorCoverage,
-            activeSectorIndex = guide.activeSectorIndex,
-            progress = animatedProgress,
-            isReady = guide.isReadyToLock,
-        )
-
-        // 2. Headline + Smooth Progress Bar + Contextual Hint + Semantic Badges
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Text(
-                text = guide.headlineZh,
-                color = CloudCrystalTokens.TextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-
-            // Smooth animated progress track
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFF1E293B)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(animatedProgress.coerceIn(0.04f, 1f))
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(
-                            if (guide.isReadyToLock) CloudCrystalTokens.AccentEmerald
-                            else CloudCrystalTokens.AccentCyan,
-                        ),
-                )
+        if (explainPc && canUsePc) {
+            Label("电脑重建  ·  需要 USB 线和电脑工具", 18, color = Ice, bold = true)
+            Label(if (depth.stereo && depth.stats.stereoFrames > 0)
+                "头显先验证 AI 双目，再显示 8 位编号" else "头显准备好扫描数据后，会显示 8 位编号", 15)
+            Label("已在电脑同意接收一次，可免输编号。只传深度和位姿", 14, color = Mist)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StudioKey("继续取景", Modifier.weight(1f)) { explainPc = false }
+                StudioKey("本机重建", Modifier.weight(1f), action = onLockSpace)
+                StudioKey("准备电脑重建", Modifier.weight(1.2f), active = true) {
+                    BlankCanvasCoordinator.lockSpaceOnPc()
+                }
             }
-
-            Text(
-                text = guide.hintZh,
-                color = CloudCrystalTokens.TextSecondary,
-                fontSize = 11.sp,
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ScanMilestoneChip("墙面", hasWall)
-                ScanMilestoneChip("地面", hasFloor)
-                ScanMilestoneChip("天花板", hasCeiling)
-                ScanMilestoneChip("空间物品", hasFurniture)
+            return@Column
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            ScanCompassRing(guide.sectorCoverage, guide.activeSectorIndex, guide.progress, guide.isReadyToLock)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val title = when {
+                    depth.enabled -> depth.captureTitle()
+                    fallback -> "还没扫到房间"
+                    guide.planesOnly -> "系统扫描  ·  目前只看到平面"
+                    guide.isReadyToLock -> "系统扫描  ·  可以进入画布"
+                    else -> "系统扫描  ·  缓慢环顾房间"
+                }
+                val prompt = when {
+                    depth.enabled -> depth.capturePrompt(hasRoom)
+                    fallback -> "看向光线充足的墙面，或免扫描进入海滨画室"
+                    !hasRoom -> "扫过墙角和地面，看到网格就能快速进入"
+                    guide.planesOnly -> "想画家具，请再看一看边缘"
+                    guide.isReadyToLock && precision -> "想多扫些家具细节，试试行走精扫"
+                    else -> guide.hintZh.substringBefore("。")
+                }
+                Label(title, 17, color = tint, bold = true)
+                Box(Modifier.fillMaxWidth().height(4.dp).background(Mist.copy(.22f), CircleShape)) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(tint, CircleShape))
+                }
+                Label(prompt, 15)
+                if (depth.enabled) {
+                    val note = depth.cameraNote(notice)
+                    if (note.isNotBlank()) Label(note, 14, color = Mist)
+                } else {
+                    val seen = guide.discoveredCategories
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ScanMilestoneChip("墙面", SemanticCategory.WALL in seen)
+                        ScanMilestoneChip("地面", guide.scannedFloor || SemanticCategory.FLOOR in seen)
+                        ScanMilestoneChip("天花板", guide.scannedCeiling || SemanticCategory.CEILING in seen)
+                        ScanMilestoneChip("空间物品", seen.any {
+                            it.hudGroup == SemanticHudGroup.FURNITURE || it == SemanticCategory.TABLE
+                        })
+                    }
+                }
             }
         }
-
-        // 3. Action Column: Ready CTA + Optional Fallback
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val ctaBg = if (guide.isReadyToLock) {
-                CloudCrystalTokens.AccentEmerald
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (depth.enabled) {
+                StudioKey("退回系统扫描", Modifier.weight(1.1f), active = depth.unavailable && !depth.ready) {
+                    BlankCanvasCoordinator.toggleDepth()
+                }
+                if (!depth.unavailable) StereoControl(depth.stereo, walking, Modifier.weight(1.1f))
+                if (walking && precision) StudioKey("电脑重建…", Modifier.weight(1f), enabled = canUsePc) {
+                    explainPc = true
+                }
+                StudioKey("本机重建", Modifier.weight(1f), active = true, tint = tint,
+                    enabled = canLock, action = onLockSpace)
+            } else if (fallback) {
+                StudioKey("海滨画室 · 免扫描", Modifier.weight(1f), active = true, action = onSwitchAtelier)
             } else {
-                CloudCrystalTokens.UnselectedPillFill
-            }
-            val ctaTextColor = if (guide.isReadyToLock) {
-                CloudCrystalTokens.TextOnAccent
-            } else {
-                CloudCrystalTokens.TextPrimary
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(ctaBg)
-                    .border(
-                        width = if (guide.isReadyToLock) 1.5.dp else 1.dp,
-                        color = if (guide.isReadyToLock) Color.White else CloudCrystalTokens.CardBorder,
-                        shape = RoundedCornerShape(14.dp),
-                    )
-                    .clickable(onClick = onLockSpace)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (guide.isReadyToLock) "进入创作空间" else "直接锁定",
-                    color = ctaTextColor,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                )
-            }
-
-            if (guide.showFallbackHint) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(CloudCrystalTokens.DarkPillFill)
-                        .border(1.dp, CloudCrystalTokens.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                        .clickable(onClick = onSwitchMockRoom)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = "演练房间",
-                        color = CloudCrystalTokens.AccentCyan,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                StudioKey(if (guide.planesOnly) "只画平面" else "快速进入", Modifier.weight(1f),
+                    active = canLock, enabled = canLock, tint = tint, action = onLockSpace)
+                if (precision) {
+                    StudioKey("行走精扫 · 推荐", Modifier.weight(1.2f), active = !canLock) {
+                        BlankCanvasCoordinator.toggleDepth(walk = true)
+                    }
+                    StudioKey("原地深度精扫", Modifier.weight(1f)) { BlankCanvasCoordinator.toggleDepth() }
                 }
             }
         }

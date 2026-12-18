@@ -5,6 +5,7 @@ import com.blankcanvas.spatial.core.paint.PaintableChunk
 import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.CollisionComponent
 import com.pico.spatial.core.ecs.DirectionalLightComponent
+import com.pico.spatial.core.ecs.DrawOrderGroup
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.InteractableComponent
 import com.pico.spatial.core.ecs.ModelComponent
@@ -33,6 +34,7 @@ import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
 import java.nio.ByteOrder
+import java.nio.ByteBuffer
 
 enum class CanvasOpacityMode(
     val shortLabelZh: String,
@@ -41,7 +43,7 @@ enum class CanvasOpacityMode(
 ) {
     IMMERSIVE("沉浸100%", "沉浸白界 (100%)", 1.0f),
     LIGHT_PASSTHROUGH("轻透视80%", "轻透视 (80%)", 0.80f),
-    SAFETY_PASSTHROUGH("安全55%", "安全透视 (55%)", 0.55f),
+    SAFETY_PASSTHROUGH("透视55%", "画布不透明度 55%", 0.55f),
 }
 
 /**
@@ -84,6 +86,7 @@ class WhiteOutlineRenderer {
         val mesh: MeshResource,
         val chunkIndices: IntArray,
         val localVertexIndices: IntArray,
+        var background: ByteArray?=null,
     )
 
     private data class BakedBatch(
@@ -105,11 +108,187 @@ class WhiteOutlineRenderer {
         var toyStudsMesh: MeshResource? = null,
     )
 
+    private val previewIndex = ScanPreviewIndex()
+    private data class ScanPage(val entity: ModelEntity, val stream: DynamicColorMesh)
+    private val previewPages = mutableMapOf<Int, ScanPage>()
+    private var previewXyz: FloatArray? = null
+    private var previewColors: ByteArray? = null
+    private var previewUploads = 0
+    private val previewMaterial by lazy {
+        UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setCullingMode(MaterialCullingMode.NONE)
+            setApplyToneMapping(false)
+            applyAlphaToMaterial(this, WorldVisualStyle.SCAN_VEIL_ALPHA)
+            toGlobal()
+        }
+    }
+    private var nextPreviewRetry = 0L
+    private var lastPreviewUpload = 0L
+
+    /** Coalesce repeated tracker changes. Only the temporary, non-interactive view is shared. */
+    fun stageScanChunk(chunk: PaintableChunk) {
+        if (renderedChunks.containsKey(chunk.id)) removeChunk(chunk.id)
+        previewIndex.put(chunk.data)
+    }
+
+    fun uploadScanPage() {
+        val page = previewIndex.pending ?: return
+        if (!scanningPreviewActive) return
+        val now = System.nanoTime()
+        if (now < nextPreviewRetry) return
+        if (page >= previewIndex.pageCount) {
+            releaseScanPage(page)
+            previewIndex.uploaded(page)
+            return
+        }
+
+        // Collapse bursts of updates while still showing progress on a long scan.
+        if (now - lastPreviewUpload < 45_000_000L) return
+        lastPreviewUpload = now
+        val size = previewIndex.pageSize
+        val xyz = previewXyz ?: FloatArray(size*9).also { previewXyz = it }
+        val colors = previewColors ?: ByteArray(size*12).also { previewColors = it }
+        try {
+            previewIndex.write(page, xyz, colors)
+            val old = previewPages[page]
+            if (old == null) {
+                val stream = DynamicColorMesh("ScanPage_$page",size*3,xyz,colors)
+                var model: ModelEntity? = null
+                try {
+                    model = ModelEntity(stream.mesh, previewMaterial)
+                    rootEntity.addChild(model)
+                    previewPages[page] = ScanPage(model,stream)
+                } catch (failure: Throwable) {
+                    runCatching { model?.destroy() }
+                    runCatching { stream.mesh.close() }
+                    throw failure
+                }
+            } else {
+                // All pages share staging memory, so repack the entire page before each upload.
+                if (!old.stream.upload(0,size*3)) return
+            }
+            previewIndex.uploaded(page)
+            previewUploads++
+        } catch (failure: Exception) {
+            nextPreviewRetry = now + 500_000_000L
+            Log.w(TAG,"Scan preview page $page could not be uploaded",failure)
+        }
+    }
+
+    private fun releaseScanPage(page: Int) {
+        val old = previewPages.remove(page) ?: return
+        runCatching { rootEntity.removeChild(old.entity) }
+        runCatching { old.entity.destroy() }
+        runCatching { old.stream.mesh.close() }
+    }
+
+    suspend fun retirePreviewBeforeBake() {
+        if (previewPages.isEmpty()) return
+        clearScanPages()
+        // Give the renderer a frame to process the release before allocating zone meshes.
+        kotlinx.coroutines.delay(17)
+    }
+
+    private fun clearScanPages() {
+        if (previewUploads > 0) {
+            Log.i(TAG,"Scan preview pages=${previewPages.size} uploads=$previewUploads triangles=${previewIndex.triangles}")
+        }
+        previewPages.keys.toList().forEach(::releaseScanPage)
+        previewIndex.clear()
+        previewXyz = null
+        previewColors = null
+        previewUploads = 0
+        nextPreviewRetry = 0L
+        lastPreviewUpload = 0L
+    }
+
     private val renderedChunks = LinkedHashMap<String, RenderedChunk>()
     private val entityIdToChunkId = HashMap<Long, String>()
     private var bakedBatch: BakedBatch? = null
+    private var contourGroup: DrawOrderGroup? = null
+
+    internal fun setContourGroup(group: DrawOrderGroup?) {
+        if (group === contourGroup) return
+        val batch = bakedBatch
+        check(group == null || batch != null)
+        contourGroup = group
+        val mode = if (group == null) BlendingMode.OPAQUE else BlendingMode.TRANSPARENT
+        applyAlphaToAllFillMaterials(currentRenderedAlpha)
+        sharedOutlineMaterial?.setBlendingMode(mode)
+        sharedToyStudsMaterial?.setBlendingMode(mode)
+        if (batch == null) return
+        for (fill in batch.zoneFills) fill.entity.contourOrder(group, 2)
+        batch.outlineEntity?.contourOrder(group, 3)
+        batch.silhouetteEntity?.contourOrder(group, 3)
+        batch.styleAccentEntity?.contourOrder(group, 3)
+        batch.toyStudsEntity?.contourOrder(group, 3)
+    }
+    private var roomHidden = false
+    private var collisionSuspended = false
+
+    /** Miniature geometry can occupy the space between the user and the dock.
+     * Suppressing paint alone still lets its SDK collider intercept UI rays. */
+    internal fun setMiniature(enabled: Boolean) {
+        if (enabled == collisionSuspended) return
+        val batch = bakedBatch ?: return
+        if (enabled) batch.containerEntity.removeChild(batch.collisionEntity)
+        else batch.containerEntity.addChild(batch.collisionEntity)
+        collisionSuspended = enabled
+    }
+
+    /** Reveal the real background and remove the stale collider together, without rebaking. */
+    internal fun hideLockedRoom(hide: Boolean) {
+        val batch = bakedBatch ?: return
+        if (hide == roomHidden) return
+        if (hide) rootEntity.removeChild(batch.containerEntity) else rootEntity.addChild(batch.containerEntity)
+        roomHidden = hide
+    }
 
     private val styleTextures = ProceduralStyleTextures()
+    private val atelierMaterials = AtelierMaterials()
+
+    internal suspend fun prepareAtelier(assets: android.content.res.AssetManager) {
+        atelierMaterials.prepare(assets) { applyAlphaToMaterial(it, currentRenderedAlpha) }
+    }
+
+    private data class StylePlan(
+        val room: BakedBatch?, val style: WorldVisualStyle, val colors: List<ByteArray>, val light: Boolean
+    )
+    private var queuedPlan: StylePlan? = null
+
+    /** Workers only read immutable positions, normals and labels. A fill made during preparation
+     * is composited from the live ownership bytes at the moment the new colours reach the GPU. */
+    suspend fun prepareStyle(style:WorldVisualStyle,light:Boolean=false,preview:Boolean=false) {
+        val room=bakedBatch
+        if(queuedPlan?.let { it.room===room && it.style==style && it.light==light }==true) return
+        val begin=System.nanoTime()
+        styleTextures.retain(currentWorldStyle,style,light)
+        queuedPlan=null
+        val buffers=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val lighting=if(style.hasMobile && room!=null) RoomLight().also { light ->
+                room.chunks.forEach { light.add(it) }
+            } else null
+            room?.zoneFills?.map { z ->
+                val colors=ByteArray(z.localVertexIndices.size*4)
+                val out=ByteBuffer.wrap(colors)
+                for(k in z.localVertexIndices.indices) {
+                    if(k%2048==0) kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.let {
+                        if(!it.isActive) throw kotlinx.coroutines.CancellationException()
+                    }
+                    val chunk=room.chunks[z.chunkIndices[k]]
+                    chunk.writeSingleVertexColor(z.localVertexIndices[k],out,style,backgroundOnly=true)
+                    lighting?.apply(chunk,z.localVertexIndices[k],z.zone,colors,k*4)
+                }
+                colors
+            }.orEmpty()
+        }
+        val shaded=System.nanoTime()
+        if(!style.usesPbr && zonePbrMaterials.isNotEmpty()) styleTextures.prepareNeutral()
+        styleTextures.prepareStyle(style,light,preview)
+        if (bakedBatch===room) queuedPlan=StylePlan(room,style,buffers,light)
+        Log.i("BlankCanvasPerf","stylePrep name=${style.id} light=$light shadeUs=${(shaded-begin)/1000} textureUs=${(System.nanoTime()-shaded)/1000}")
+    }
+
     private val zoneFillMaterials = HashMap<SurfaceZone, UnlitMaterial>()
     private val zonePbrMaterials = HashMap<SurfaceZone, PhysicallyBasedMaterial>()
     private var studioKeyLightEntity: Entity? = null
@@ -134,16 +313,32 @@ class WhiteOutlineRenderer {
      * + vertex shading + contours) without losing any paint strokes!
      */
     fun setWorldVisualStyle(style: WorldVisualStyle, chunks: Collection<PaintableChunk>) {
-        if (currentWorldStyle == style) return
+        val plan=queuedPlan?.takeIf { it.style==style && it.room===bakedBatch }
+        if (currentWorldStyle == style) {
+            if (plan != null && styleTextures.activeLight != plan.light) {
+                styleTextures.activeLight = plan.light
+                applyActiveTexturesToZoneMaterials()
+                queuedPlan=null
+            }
+            return
+        }
+        queuedPlan=null
+        styleTextures.activeLight = plan?.light ?: false
+        val changedShader=currentWorldStyle.usesPbr!=style.usesPbr
+        val start=System.nanoTime()
+        bakedBatch?.zoneFills?.forEachIndexed { i, zone -> zone.background=plan?.colors?.getOrNull(i) }
         currentWorldStyle = style
         syncStudioLightsForStyle()
         applyActiveTexturesToZoneMaterials()
-        syncBakedBatchZoneMaterials()
+        if(changedShader || inAtelier) syncBakedBatchZoneMaterials()
+        val bound=System.nanoTime()
         applyActiveStyleToLineAndSilhouetteMaterials()
         syncOutlineAndSilhouetteAttachment()
         chunks.forEach { it.markDirty() }
         syncDirtyChunks(chunks)
+        val colored=System.nanoTime()
         rebuildStyleOverlaysForBakedBatch()
+        Log.i("BlankCanvasPerf","styleApply name=${style.id} bindUs=${(bound-start)/1000} colorUs=${(colored-bound)/1000} overlayUs=${(System.nanoTime()-colored)/1000} prepared=${plan!=null}")
     }
 
     /**
@@ -163,6 +358,7 @@ class WhiteOutlineRenderer {
      */
     fun setCanvasOpacityMode(mode: CanvasOpacityMode) {
         currentOpacityMode = mode
+        if (inAtelier) AtelierScenery.show(mode == CanvasOpacityMode.IMMERSIVE)
         updateTargetAlpha()
     }
 
@@ -277,6 +473,7 @@ class WhiteOutlineRenderer {
         for (mat in zoneFillMaterials.values) {
             applyAlphaToMaterial(mat, alpha)
         }
+        if (inAtelier) atelierMaterials.each { applyAlphaToMaterial(it, alpha) }
         for (mat in zonePbrMaterials.values) {
             applyAlphaToPbrMaterial(mat, alpha)
         }
@@ -285,7 +482,7 @@ class WhiteOutlineRenderer {
 
     private fun applyAlphaToMaterial(mat: UnlitMaterial, alpha: Float) {
         val a = alpha.coerceIn(0.18f, 1.0f)
-        if (a >= 0.992f) {
+        if (a >= 0.992f && contourGroup == null) {
             mat.setBlendingMode(BlendingMode.OPAQUE)
             mat.setOpacity(1.0f)
             mat.setBaseColor(Color4.WHITE)
@@ -300,7 +497,7 @@ class WhiteOutlineRenderer {
 
     private fun applyAlphaToPbrMaterial(mat: PhysicallyBasedMaterial, alpha: Float) {
         val a = alpha.coerceIn(0.18f, 1.0f)
-        if (a >= 0.992f) {
+        if (a >= 0.992f && contourGroup == null) {
             mat.setBlendingMode(BlendingMode.OPAQUE)
             mat.setOpacity(1.0f)
             mat.setBaseColor(Color4.WHITE)
@@ -315,11 +512,28 @@ class WhiteOutlineRenderer {
 
     private fun shouldUsePbrNow(): Boolean = currentWorldStyle.usesPbr && !scanningPreviewActive
 
-    private fun shouldDisplayOutlinesNow(): Boolean =
-        scanningPreviewActive || currentWorldStyle == WorldVisualStyle.PURE_WHITE_INK || showStyleOutlines
+    private var inAtelier = false
 
-    private fun activeMaterialForZone(zone: SurfaceZone): Material =
-        if (shouldUsePbrNow()) getOrCreateZonePbrMaterial(zone) else getOrCreateZoneFillMaterial(zone)
+    internal fun refreshAtelierColors() {
+        if (!inAtelier) return
+        val batch = bakedBatch ?: return
+        queuedPlan = null
+        batch.zoneFills.forEach { it.background = null }
+        syncBakedBatchZoneMaterials()
+        batch.chunks.forEach { it.markDirty() }
+        syncDirtyChunks(batch.chunks)
+        syncOutlineAndSilhouetteAttachment()
+    }
+
+    private fun shouldDisplayOutlinesNow(): Boolean =
+        scanningPreviewActive || (currentWorldStyle == WorldVisualStyle.PURE_WHITE_INK && !inAtelier) || showStyleOutlines
+
+    private fun activeMaterialForZone(zone: SurfaceZone, authored: Boolean = inAtelier): Material {
+        if (authored && !AtelierRoom.white && currentWorldStyle == WorldVisualStyle.PURE_WHITE_INK) {
+            atelierMaterials.get(zone)?.let { return it }
+        }
+        return if (shouldUsePbrNow()) getOrCreateZonePbrMaterial(zone) else getOrCreateZoneFillMaterial(zone)
+    }
 
     private fun syncBakedBatchZoneMaterials() {
         val batch = bakedBatch ?: return
@@ -340,6 +554,8 @@ class WhiteOutlineRenderer {
             for ((zone, pbrMat) in zonePbrMaterials) {
                 syncPbrPropertiesForStyle(zone, pbrMat)
             }
+        } else for (mat in zonePbrMaterials.values) {
+            mat.setBaseColorTextureParameter(styleTextures.getNeutralWhiteParameter())
         }
     }
 
@@ -367,7 +583,7 @@ class WhiteOutlineRenderer {
             setPolygonFillMode(PolygonFillMode.FILL)
             setCullingMode(MaterialCullingMode.NONE)
             setApplyToneMapping(false)
-            runCatching {
+            if(currentWorldStyle!=WorldVisualStyle.PURE_WHITE_INK) runCatching {
                 setBaseColorTextureParameter(styleTextures.getTextureParameter(currentWorldStyle, zone))
             }.onFailure { Log.w(TAG, "Failed to bind initial unlit texture for $zone: ${it.message}") }
             applyAlphaToMaterial(this, currentRenderedAlpha)
@@ -488,7 +704,7 @@ class WhiteOutlineRenderer {
         val sg = currentWorldStyle.silhouetteG
         val sb = currentWorldStyle.silhouetteB
         if (opaque) {
-            mat.setBlendingMode(BlendingMode.OPAQUE)
+            mat.setBlendingMode(if (contourGroup == null) BlendingMode.OPAQUE else BlendingMode.TRANSPARENT)
             mat.setOpacity(1.0f)
             mat.setBaseColor(Color4(sr, sg, sb, 1.0f))
             mat.setDepthWrite(true)
@@ -594,6 +810,7 @@ class WhiteOutlineRenderer {
         chunk: PaintableChunk,
         enableCollision: Boolean = true,
         animateReveal: Boolean = false,
+        detail: Boolean = false,
     ) {
         removeChunk(chunk.id)
         if (chunk.vertexCount == 0 || chunk.triangleCount == 0) return
@@ -605,10 +822,12 @@ class WhiteOutlineRenderer {
         }
 
         try {
-            val fillMesh = buildDynamicFillMesh(chunk)
-            val skipOutline = chunk.data.hasExtractedContours && chunk.data.contourEdges.size < 2
+            val fillMesh = buildDynamicFillMesh(chunk, detail)
+            // A 5 mm grid rendered as black wireframe overwhelms small objects.
+            // In preview show the actual normals in cyan, without touching ink data.
+            val skipOutline = (detail || chunk.data.hasExtractedContours) && chunk.data.contourEdges.size < 2
             val outlineMesh = if (skipOutline) null else buildOutlineMesh(chunk)
-            val fillMat = getOrCreateFillMaterial()
+            val fillMat = if (detail) candidateMaterial else getOrCreateFillMaterial()
             val outlineMat = getOrCreateOutlineMaterial()
 
             val container = Entity().apply { setName("Chunk_${chunk.id}") }
@@ -752,14 +971,33 @@ class WhiteOutlineRenderer {
         )
 
     /**
-     * Merges all locked room chunks into a SINGLE 3-Draw-Call GPU batch (1 dynamic fill mesh +
-     * 1 architectural line outline mesh + 1 curved-surface silhouette mesh + 1 static collider).
-     * Cuts PICO compositor (`com.picoxr.worldspace`) draw calls from ~650 down to 3 (~200x),
-     * eliminating compositor frame lag and visual rubber-banding when walking around the room!
+     * Merge the worker-prepared zones into one fill per material, plus shared
+     * collision, outline and silhouette geometry.
      */
-    fun bakeLockedRoomBatch(chunks: Collection<PaintableChunk>) {
+    suspend fun bakeLockedRoomBatch(chunks: Collection<PaintableChunk>, mouseShell:Boolean=false, progress: (Int) -> Unit): Boolean {
+        // All SDK objects stay on Main. Release it between uploads and preserve the old scene
+        // until the replacement has a collider, materials and a complete set of meshes.
+        val allocated = ArrayList<MeshResource>()
+        var pendingContainer: Entity? = null
+        var lastYield=System.nanoTime()
+        var maxSlice=0L
+        var yielded=0
+        var worstAt=0
+        suspend fun nextFrame(percent: Int, force:Boolean=false) {
+            val elapsed=System.nanoTime()-lastYield
+            if(elapsed>maxSlice) { maxSlice=elapsed;worstAt=percent }
+            // Let several small resources fit within a frame. Bound main-thread work, never
+            // deliberately add one refresh per tiny zone when the driver has finished early.
+            if(force || elapsed>=4_000_000L) {
+                progress(percent)
+                yielded++
+                kotlinx.coroutines.delay(12L)
+                lastYield=System.nanoTime()
+            }
+        }
+        val bakeStarted = System.nanoTime()
         val valid = chunks.filter { it.vertexCount > 0 && it.triangleCount > 0 }
-        if (valid.isEmpty()) return
+        if (valid.isEmpty()) return false
 
         var totalFillVerts = 0
         var totalFillIndices = 0
@@ -804,88 +1042,35 @@ class WhiteOutlineRenderer {
         val bounds = BoundingBox(center, halfExtent)
 
         try {
-            // 1. Partition locked room triangles into 8 fine semantic architectural material zones
-            //    (WALL, FLOOR, CEILING, FLAT_ROOF_TOP, WOOD_HARD, SOFT_FABRIC, ACCENT_CERAMIC_METAL, FOLIAGE),
-            //    each carrying world-space box-projected UV0 and its own seamless 512x512 texture & PBR settings!
-            val zoneIndexBuckets = SurfaceZone.entries.associateWith { ArrayList<Int>(2048) }
-            val zoneChunkRefs = SurfaceZone.entries.associateWith { ArrayList<Int>(1024) }
-            val zoneLocalVertRefs = SurfaceZone.entries.associateWith { ArrayList<Int>(1024) }
-            val zoneVertRemap = SurfaceZone.entries.associateWith { HashMap<Long, Int>(1024) }
-
-            valid.forEachIndexed { chunkIdx, c ->
-                val idx = c.data.indices
-                val pos = c.data.positions
-                val sem = c.data.vertexSemantics
-                val chunkAvgTriArea = c.totalArea / c.triangleCount.coerceAtLeast(1)
-                val chunkSpanY = (c.boundsMax.y - c.boundsMin.y).coerceAtLeast(0f)
-                val chunkSpanXZ = maxOf(c.boundsMax.x - c.boundsMin.x, c.boundsMax.z - c.boundsMin.z).coerceAtLeast(0f)
-                var t = 0
-                while (t + 2 < idx.size) {
-                    val v0 = idx[t]
-                    val v1 = idx[t + 1]
-                    val v2 = idx[t + 2]
-                    if (v0 in 0 until c.vertexCount && v1 in 0 until c.vertexCount && v2 in 0 until c.vertexCount) {
-                        val p0 = v0 * 3
-                        val p1 = v1 * 3
-                        val p2 = v2 * 3
-                        val ax = pos[p0]; val ay = pos[p0 + 1]; val az = pos[p0 + 2]
-                        val ux = pos[p1] - ax; val uy = pos[p1 + 1] - ay; val uz = pos[p1 + 2] - az
-                        val vx = pos[p2] - ax; val vy = pos[p2 + 1] - ay; val vz = pos[p2 + 2] - az
-                        val cx = uy * vz - uz * vy
-                        val cy = uz * vx - ux * vz
-                        val cz = ux * vy - uy * vx
-                        val crossLen = kotlin.math.sqrt(cx * cx + cy * cy + cz * cz)
-                        val triArea = 0.5f * crossLen
-                        val faceNy = if (crossLen > 1e-6f) cy / crossLen else 0f
-                        val centerY = (ay + pos[p1 + 1] + pos[p2 + 1]) / 3f
-
-                        val cat = if (v0 < sem.size) sem[v0] else c.primaryCategory
-                        val zone = ProceduralStyleTextures.classifyTriangleZone(
-                            category = cat,
-                            triArea = triArea,
-                            faceNy = faceNy,
-                            centerY = centerY,
-                            chunkAvgTriArea = chunkAvgTriArea,
-                            chunkSpanY = chunkSpanY,
-                            chunkSpanXZ = chunkSpanXZ,
-                        )
-                        val remap = zoneVertRemap[zone]!!
-                        val outIdx = zoneIndexBuckets[zone]!!
-                        val cRefs = zoneChunkRefs[zone]!!
-                        val vRefs = zoneLocalVertRefs[zone]!!
-
-                        for (lv in intArrayOf(v0, v1, v2)) {
-                            val key = (chunkIdx.toLong() shl 32) or (lv.toLong() and 0xFFFFFFFFL)
-                            val mapped = remap.getOrPut(key) {
-                                val nextSlot = cRefs.size
-                                cRefs.add(chunkIdx)
-                                vRefs.add(lv)
-                                nextSlot
-                            }
-                            outIdx.add(mapped)
-                        }
-                    }
-                    t += 3
-                }
-            }
-
+            nextFrame(5,true)
+            val partitions = valid.map { it.roomZones }
             val bakedZoneMeshes = ArrayList<Triple<SurfaceZone, MeshResource, Pair<IntArray, IntArray>>>(8)
             for (zone in SurfaceZone.entries) {
-                val zIndices = zoneIndexBuckets[zone]!!
-                val zChunks = zoneChunkRefs[zone]!!
-                val zVerts = zoneLocalVertRefs[zone]!!
-                if (zIndices.size < 3 || zChunks.isEmpty()) continue
-
-                val uvScale = zone.uvScale
+                val z = zone.ordinal
+                val vertexCount = partitions.sumOf { it[z]?.vertices?.size ?: 0 }
+                if (vertexCount == 0) continue
+                val zChunks = IntArray(vertexCount)
+                val zVerts = IntArray(vertexCount)
+                val zIndices = IntArray(partitions.sumOf { it[z]?.indices?.size ?: 0 })
+                var offset = 0
+                var index = 0
+                for (chunk in partitions.indices) {
+                    val part = partitions[chunk][z] ?: continue
+                    zChunks.fill(chunk, offset, offset + part.vertices.size)
+                    part.vertices.copyInto(zVerts, offset)
+                    for (v in part.indices) zIndices[index++] = offset + v
+                    offset += part.vertices.size
+                }
                 val zDesc = RawMeshDescriptorBuilder().use { b ->
                     b
-                        // Stream 0: Static POSITION (12B) + NORMAL (12B) + UV0 (8B) = 32B stride
-                        .streamLayout(RawMeshStreamLayout(GEOMETRY_STREAM_SLOT, 0, 32))
+                        // Keep both UV sets resident. Theme changes only swap the material.
+                        .streamLayout(RawMeshStreamLayout(GEOMETRY_STREAM_SLOT, 0, RoomZone.STRIDE * Float.SIZE_BYTES))
                         // Stream 1: Dynamic per-vertex COLOR RGBA UBYTE4 = 4B stride
                         .streamLayout(RawMeshStreamLayout(COLOR_STREAM_SLOT, 0, 4))
                         .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.POSITION, MeshVertexAttributeType.FLOAT3, false, 0, GEOMETRY_STREAM_SLOT))
                         .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.NORMAL, MeshVertexAttributeType.FLOAT3, false, 12, GEOMETRY_STREAM_SLOT))
                         .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.UV0, MeshVertexAttributeType.FLOAT2, false, 24, GEOMETRY_STREAM_SLOT))
+                        .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.UV1, MeshVertexAttributeType.FLOAT2, false, 32, GEOMETRY_STREAM_SLOT))
                         .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.COLOR, MeshVertexAttributeType.UBYTE4, true, 0, COLOR_STREAM_SLOT))
                         .vertexCount(zChunks.size)
                         .indexCount(zIndices.size)
@@ -898,54 +1083,43 @@ class WhiteOutlineRenderer {
                 val rawZone = RawMesh.create(zDesc)
                 rawZone.populateVertexBuffer(GEOMETRY_STREAM_SLOT) { buffer ->
                     buffer.order(ByteOrder.nativeOrder())
-                    for (k in 0 until zChunks.size) {
-                        val c = valid[zChunks[k]]
-                        val lv = zVerts[k]
-                        val pBase = lv * 3
-                        val px = c.data.positions[pBase]
-                        val py = c.data.positions[pBase + 1]
-                        val pz = c.data.positions[pBase + 2]
-                        val nx = c.data.normals[pBase]
-                        val ny = c.data.normals[pBase + 1]
-                        val nz = c.data.normals[pBase + 2]
-                        buffer.putFloat(px); buffer.putFloat(py); buffer.putFloat(pz)
-                        buffer.putFloat(nx); buffer.putFloat(ny); buffer.putFloat(nz)
-                        // World-space box-projected UV0 (right-side-up on walls, flat on floors/ceilings)
-                        val anx = kotlin.math.abs(nx); val any = kotlin.math.abs(ny); val anz = kotlin.math.abs(nz)
-                        val u: Float
-                        val v: Float
-                        if (any > 0.65f) {
-                            u = px * uvScale
-                            v = pz * uvScale
-                        } else if (anz >= anx) {
-                            u = px * uvScale
-                            v = -py * uvScale
-                        } else {
-                            u = pz * uvScale
-                            v = -py * uvScale
-                        }
-                        buffer.putFloat(u); buffer.putFloat(v)
-                    }
+                    val view = buffer.asFloatBuffer()
+                    for (partition in partitions) partition[z]?.let { view.put(it.geometry) }
+                    buffer.position(buffer.position() + view.position() * Float.SIZE_BYTES)
                     true
                 }
                 rawZone.populateVertexBuffer(COLOR_STREAM_SLOT) { buffer ->
                     buffer.order(ByteOrder.nativeOrder())
-                    for (k in 0 until zChunks.size) {
-                        val c = valid[zChunks[k]]
-                        c.writeSingleVertexColor(zVerts[k], buffer, currentWorldStyle, scanVeilMode = false)
+                    for (i in partitions.indices) {
+                        val part = partitions[i][z] ?: continue
+                        val chunk = valid[i]
+                        if (currentWorldStyle == WorldVisualStyle.PURE_WHITE_INK && chunk.pristine && chunk.data.atelier == null && part.white != null) {
+                            buffer.put(part.white)
+                        } else {
+                            for (v in part.vertices) chunk.writeSingleVertexColor(v, buffer, currentWorldStyle)
+                        }
                     }
                     true
                 }
                 rawZone.populateIndicesBuffer { buffer ->
                     buffer.order(ByteOrder.nativeOrder())
-                    for (idxVal in zIndices) buffer.putInt(idxVal)
+                    buffer.asIntBuffer().put(zIndices)
+                    buffer.position(buffer.position() + zIndices.size * Int.SIZE_BYTES)
                     true
                 }
                 val meshRes = MeshResource.createWithRawMesh(rawZone, "baked_room_fill_${zone.name}")
-                bakedZoneMeshes.add(Triple(zone, meshRes, zChunks.toIntArray() to zVerts.toIntArray()))
+                allocated.add(meshRes)
+                bakedZoneMeshes.add(Triple(zone, meshRes, zChunks to zVerts))
+                nextFrame(10 + 5 * z)
             }
 
-            // 2. Single merged double-sided static Collision Mesh
+            val zonesReady = System.nanoTime()
+            // On the emulator the mouse already supplies a gaze ray. A low-poly inward picking
+            // surface avoids asking the physics service to cook the entire scene twice. Resolve
+            // the exact hit using the same room BVH as the brush, including historical samples.
+            // Device controllers keep their precise surface collision mesh and origin.
+            val shell=if(mouseShell) PointerShell.build(Vec3f(minX,minY,minZ),Vec3f(maxX,maxY,maxZ)) else null
+            val colSize=shell?.indices?.size ?: (totalFillIndices*2)
             val colDesc = RawMeshDescriptorBuilder().use { b ->
                 b
                     .streamLayout(RawMeshStreamLayout(0, 0, 12))
@@ -958,25 +1132,17 @@ class WhiteOutlineRenderer {
                             streamLayoutIndex = 0,
                         ),
                     )
-                    .vertexCount(totalFillVerts)
-                    .indexCount(totalFillIndices * 2)
+                    .vertexCount(shell?.let { it.vertices.size/3 } ?: totalFillVerts)
+                    .indexCount(colSize)
                     .indexType(MeshIndexSizeType.UNSIGNED_INT)
                     .isDynamic(false)
                     .boundingBox(bounds)
-                    .addSubMesh(0, totalFillIndices * 2, 0, "baked_col_submesh", PrimitiveType.TRIANGLES)
+                    .addSubMesh(0, colSize, 0, "baked_col_submesh", PrimitiveType.TRIANGLES)
                     .build()
             }
-            val rawCol = RawMesh.create(colDesc)
-            rawCol.populateVertexBuffer(0) { buffer ->
-                buffer.order(ByteOrder.nativeOrder())
-                for (c in valid) {
-                    val pos = c.data.positions
-                    for (f in pos) buffer.putFloat(f)
-                }
-                true
-            }
-            rawCol.populateIndicesBuffer { buffer ->
-                buffer.order(ByteOrder.nativeOrder())
+            val collisionIndices = shell?.indices ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val packed = IntArray(totalFillIndices * 2)
+                var cursor = 0
                 var vOff = 0
                 for (c in valid) {
                     val idx = c.data.indices
@@ -985,19 +1151,49 @@ class WhiteOutlineRenderer {
                         val i0 = idx[t] + vOff
                         val i1 = idx[t + 1] + vOff
                         val i2 = idx[t + 2] + vOff
-                        buffer.putInt(i0); buffer.putInt(i1); buffer.putInt(i2)
-                        buffer.putInt(i0); buffer.putInt(i2); buffer.putInt(i1)
+                        packed[cursor++] = i0; packed[cursor++] = i1; packed[cursor++] = i2
+                        packed[cursor++] = i0; packed[cursor++] = i2; packed[cursor++] = i1
                         t += 3
                     }
                     vOff += c.vertexCount
                 }
+                packed
+            }
+            val rawCol = RawMesh.create(colDesc)
+            rawCol.populateVertexBuffer(0) { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                val view = buffer.asFloatBuffer()
+                if(shell!=null) view.put(shell.vertices) else for (c in valid) view.put(c.data.positions)
+                buffer.position(buffer.position() + view.position() * Float.SIZE_BYTES)
+                true
+            }
+            rawCol.populateIndicesBuffer { buffer ->
+                buffer.order(ByteOrder.nativeOrder())
+                buffer.asIntBuffer().put(collisionIndices)
+                buffer.position(buffer.position() + collisionIndices.size * Int.SIZE_BYTES)
                 true
             }
             val collisionMesh = MeshResource.createWithRawMesh(rawCol, "baked_room_col")
+            allocated.add(collisionMesh)
+            nextFrame(55, true)
 
             // 3. Single merged Architectural Ink Outline Mesh (PrimitiveType.LINES)
             // Includes explicit UBYTE4 white COLOR so UnlitMaterial multiplies baseColor * (1,1,1,1)
             // cleanly with zero uninitialized vertex-color RGB rainbow artifacts.
+            // All source geometry is immutable for this scan generation. Only prepare the
+            // two streams here, leaving SDK calls and the final atomic swap on Main.
+            val packStarted = System.nanoTime()
+            val (edgeData, shellData) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val edges = if (totalOutlineIndices >= 2) RoomMeshData.offset(
+                    valid.filter { it.data.contourEdges.size >= 2 }, true, NORMAL_OUTLINE_OFFSET
+                ) else null
+                val shells = if (totalSilIndices > 0) RoomMeshData.offset(
+                    valid.filter(::shouldUseSilhouette), false, SILHOUETTE_SHELL_OFFSET
+                ) else null
+                edges to shells
+            }
+            val packElapsed = System.nanoTime() - packStarted
+            lastYield = System.nanoTime()
             val outlineMesh = if (totalOutlineVerts > 0 && totalOutlineIndices >= 2) {
                 val outDesc = RawMeshDescriptorBuilder().use { b ->
                     b
@@ -1029,38 +1225,16 @@ class WhiteOutlineRenderer {
                         .build()
                 }
                 val rawOut = RawMesh.create(outDesc)
-                rawOut.populateVertexBuffer(0) { buffer ->
-                    buffer.order(ByteOrder.nativeOrder())
-                    for (c in valid) {
-                        if (c.data.contourEdges.size < 2) continue
-                        val pos = c.data.positions
-                        val nrm = c.data.normals
-                        var i = 0
-                        while (i < pos.size) {
-                            buffer.putFloat(pos[i] + nrm[i] * NORMAL_OUTLINE_OFFSET)
-                            buffer.putFloat(pos[i + 1] + nrm[i + 1] * NORMAL_OUTLINE_OFFSET)
-                            buffer.putFloat(pos[i + 2] + nrm[i + 2] * NORMAL_OUTLINE_OFFSET)
-                            buffer.putInt(-1) // 0xFFFFFFFF pure white RGBA
-                            i += 3
-                        }
-                    }
-                    true
-                }
-                rawOut.populateIndicesBuffer { buffer ->
-                    buffer.order(ByteOrder.nativeOrder())
-                    var vOff = 0
-                    for (c in valid) {
-                        val edges = c.data.contourEdges
-                        if (edges.size < 2) continue
-                        for (idx in edges) buffer.putInt(idx + vOff)
-                        vOff += c.vertexCount
-                    }
-                    true
-                }
+                val prepared = checkNotNull(edgeData)
+                rawOut.populateVertexBuffer(0) { prepared.writeVertices(it) }
+                rawOut.populateIndicesBuffer { prepared.writeIndices(it) }
                 MeshResource.createWithRawMesh(rawOut, "baked_room_outline")
             } else {
                 null
             }
+
+            outlineMesh?.let(allocated::add)
+            nextFrame(62)
 
             // 4. Single merged Curved-Surface Silhouette Shell Mesh (with explicit pure-white COLOR)
             val silhouetteMesh = if (totalSilVerts > 0 && totalSilIndices >= 3) {
@@ -1094,57 +1268,39 @@ class WhiteOutlineRenderer {
                         .build()
                 }
                 val rawSil = RawMesh.create(silDesc)
-                rawSil.populateVertexBuffer(0) { buffer ->
-                    buffer.order(ByteOrder.nativeOrder())
-                    for (c in valid) {
-                        if (!shouldUseSilhouette(c)) continue
-                        val pos = c.data.positions
-                        val nrm = c.data.normals
-                        var i = 0
-                        while (i < pos.size) {
-                            buffer.putFloat(pos[i] + nrm[i] * SILHOUETTE_SHELL_OFFSET)
-                            buffer.putFloat(pos[i + 1] + nrm[i + 1] * SILHOUETTE_SHELL_OFFSET)
-                            buffer.putFloat(pos[i + 2] + nrm[i + 2] * SILHOUETTE_SHELL_OFFSET)
-                            buffer.putInt(-1) // 0xFFFFFFFF pure white RGBA
-                            i += 3
-                        }
-                    }
-                    true
-                }
-                rawSil.populateIndicesBuffer { buffer ->
-                    buffer.order(ByteOrder.nativeOrder())
-                    var vOff = 0
-                    for (c in valid) {
-                        if (!shouldUseSilhouette(c)) continue
-                        for (idx in c.data.indices) buffer.putInt(idx + vOff)
-                        vOff += c.vertexCount
-                    }
-                    true
-                }
+                val prepared = checkNotNull(shellData)
+                rawSil.populateVertexBuffer(0) { prepared.writeVertices(it) }
+                rawSil.populateIndicesBuffer { prepared.writeIndices(it) }
                 MeshResource.createWithRawMesh(rawSil, "baked_room_silhouette")
             } else {
                 null
             }
 
-            // Swap out all individual chunk entities for the 4-Zone Textured Static Room Batch
-            clearAll()
+            silhouetteMesh?.let(allocated::add)
+            val meshesReady = System.nanoTime()
+            nextFrame(70)
 
             val container = Entity().apply { setName("BakedRoomBatch") }
+            pendingContainer = container
             val collisionEntity = Entity().apply {
                 setName("BakedRoomCollision")
                 components.set(InteractableComponent())
                 components.set(buildCanvasCollisionComponent(collisionMesh))
             }
             container.addChild(collisionEntity)
+            nextFrame(78)
 
             val zoneFills = ArrayList<BakedZoneFill>(bakedZoneMeshes.size)
+            val atelier = valid.any { it.data.atelier != null }
+            if (atelier) atelierMaterials.each { applyAlphaToMaterial(it,currentRenderedAlpha) }
             for ((zone, zMesh, refs) in bakedZoneMeshes) {
-                val zMat = activeMaterialForZone(zone)
+                val zMat = activeMaterialForZone(zone,atelier)
                 val zEnt = ModelEntity(zMesh, zMat).apply {
                     setName("BakedRoomFill_${zone.name}")
                 }
                 container.addChild(zEnt)
                 zoneFills.add(BakedZoneFill(zone, zEnt, zMesh, refs.first, refs.second))
+                nextFrame(80+zoneFills.size)
             }
 
             val outlineEntity = outlineMesh?.let {
@@ -1154,7 +1310,8 @@ class WhiteOutlineRenderer {
                 ModelEntity(it, getOrCreateSilhouetteMaterial()).apply { setName("BakedRoomSilhouette") }
             }
 
-            val wantOutlinesNow = shouldDisplayOutlinesNow()
+            nextFrame(94,true)
+            val wantOutlinesNow = if (atelier) showStyleOutlines else shouldDisplayOutlinesNow()
             val silOpaqueNow = wantOutlinesNow && currentRenderedAlpha >= 0.992f && !scanningPreviewActive
             if (outlineEntity != null && wantOutlinesNow) {
                 container.addChild(outlineEntity)
@@ -1162,6 +1319,10 @@ class WhiteOutlineRenderer {
             if (silhouetteEntity != null && silOpaqueNow) {
                 container.addChild(silhouetteEntity)
             }
+            // Atomic swap. No suspension or partial room is exposed during this handoff.
+            val swapStart = System.nanoTime()
+            clearAll()
+            val scanCleared = System.nanoTime()
             rootEntity.addChild(container)
 
             valid.forEach { it.clearDirty() }
@@ -1179,15 +1340,32 @@ class WhiteOutlineRenderer {
                 outlineAttached = outlineEntity != null && wantOutlinesNow,
                 silhouetteAttached = silhouetteEntity != null && silOpaqueNow,
             )
+            inAtelier = atelier
+            if (inAtelier) runCatching {
+                AtelierScenery.attach(container)
+                AtelierScenery.show(currentOpacityMode == CanvasOpacityMode.IMMERSIVE)
+            }
+                .onFailure { Log.w(TAG, "Atelier landscape unavailable", it) }
+            pendingContainer = null
+            allocated.clear()
             syncStudioLightsForStyle()
             rebuildStyleOverlaysForBakedBatch()
+            val attached = System.nanoTime()
+            Log.i("BlankCanvasPerf", "batch stagedZonesUs=${(zonesReady-bakeStarted)/1000} stagedOtherUs=${(meshesReady-zonesReady)/1000} clearUs=${(scanCleared-swapStart)/1000} attachUs=${(attached-scanCleared)/1000} yields=$yielded maxStageUs=${maxSlice/1000} worstAt=$worstAt shell=$mouseShell packWorkerUs=${packElapsed/1000}")
             val zoneBreakdown = zoneFills.joinToString(", ") { "${it.zone.name}:${it.chunkIndices.size}v" }
             Log.i(
                 TAG,
                 "Baked ${valid.size} chunks into ${zoneFills.size}-Zone Hybrid Batch [$zoneBreakdown] (verts=$totalFillVerts, outlineIdx=$totalOutlineIndices, silVerts=$totalSilVerts)",
             )
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to bake locked room batch: ${t.message}", t)
+            return true
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            Log.e(TAG, "Failed to bake locked room batch", error)
+            return false
+        } finally {
+            pendingContainer?.let { runCatching { it.destroy() } }
+            allocated.forEach { runCatching { it.close() } }
         }
     }
 
@@ -1208,18 +1386,28 @@ class WhiteOutlineRenderer {
             if (anyBakedDirty) {
                 var allOk = true
                 for (zf in batch.zoneFills) {
+                    if (zf.chunkIndices.none { batch.chunks[it].isDirty }) continue
                     val ok = runCatching {
                         zf.mesh.updateRawMeshVertexBuffer(COLOR_STREAM_SLOT) { buffer ->
                             buffer.order(ByteOrder.nativeOrder())
                             val cArr = zf.chunkIndices
                             val vArr = zf.localVertexIndices
-                            for (k in cArr.indices) {
-                                batch.chunks[cArr[k]].writeSingleVertexColor(
-                                    vArr[k],
-                                    buffer,
-                                    currentWorldStyle,
-                                    scanVeilMode = false,
-                                )
+                            val base=zf.background
+                            if(base!=null) {
+                                val start=buffer.position()
+                                buffer.put(base)
+                                if(batch.chunks.any { !it.pristine }) {
+                                    for(k in cArr.indices) {
+                                        val chunk=batch.chunks[cArr[k]]
+                                        val local=vArr[k]
+                                        if(chunk.pristine || chunk.getOwner(local)==com.blankcanvas.spatial.core.paint.PaintOwner.UNPAINTED) continue
+                                        buffer.position(start+4*k)
+                                        chunk.writeSingleVertexColor(local,buffer,currentWorldStyle)
+                                    }
+                                    buffer.position(start+base.size)
+                                }
+                            } else for(k in cArr.indices) {
+                                batch.chunks[cArr[k]].writeSingleVertexColor(vArr[k],buffer,currentWorldStyle)
                             }
                             true
                         }
@@ -1249,8 +1437,12 @@ class WhiteOutlineRenderer {
     }
 
     private fun clearBakedBatch() {
+        queuedPlan=null
         val batch = bakedBatch ?: return
         bakedBatch = null
+        if (collisionSuspended) runCatching { batch.collisionEntity.destroy() }
+        collisionSuspended = false
+        roomHidden = false
         runCatching { batch.containerEntity.destroy() }
         batch.zoneFills.forEach { runCatching { it.mesh.close() } }
         runCatching { batch.outlineMesh?.close() }
@@ -1299,6 +1491,7 @@ class WhiteOutlineRenderer {
                         setOpacity(style.accentGridAlpha)
                     }
                     val ent = ModelEntity(accentMesh, mat).apply { setName("BakedStyleAccentLines") }
+                    contourGroup?.let { ent.contourOrder(it, 3) }
                     batch.containerEntity.addChild(ent)
                     batch.styleAccentMesh = accentMesh
                     batch.styleAccentEntity = ent
@@ -1313,6 +1506,10 @@ class WhiteOutlineRenderer {
                 if (studsMesh != null) {
                     val mat = getOrCreateToyStudsMaterial()
                     val ent = ModelEntity(studsMesh, mat).apply { setName("BakedToyBrickStuds") }
+                    contourGroup?.let {
+                        mat.setBlendingMode(BlendingMode.TRANSPARENT)
+                        ent.contourOrder(it, 3)
+                    }
                     batch.containerEntity.addChild(ent)
                     batch.toyStudsMesh = studsMesh
                     batch.toyStudsEntity = ent
@@ -1505,7 +1702,21 @@ class WhiteOutlineRenderer {
         return MeshResource.createWithRawMesh(raw, "baked_toy_brick_studs")
     }
 
+    private val candidateMaterial by lazy {
+        UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setCullingMode(MaterialCullingMode.NONE)
+            setApplyToneMapping(false)
+            applyAlphaToMaterial(this, .90f)
+            toGlobal()
+        }
+    }
+    internal fun previewDetail(chunk:PaintableChunk):Boolean {
+        upsertChunk(chunk,enableCollision=false,animateReveal=false,detail=true)
+        return renderedChunks[chunk.id]?.chunkRef===chunk
+    }
+
     fun removeChunk(chunkId: String) {
+        previewIndex.remove(chunkId)
         val removed = renderedChunks.remove(chunkId) ?: return
         entityIdToChunkId.remove(removed.fillEntity.id)
         entityIdToChunkId.remove(removed.containerEntity.id)
@@ -1518,6 +1729,11 @@ class WhiteOutlineRenderer {
     }
 
     fun clearAll() {
+        if (inAtelier) {
+            AtelierScenery.detach()
+            inAtelier = false
+        }
+        clearScanPages()
         clearBakedBatch()
         val ids = renderedChunks.keys.toList()
         ids.forEach { removeChunk(it) }
@@ -1531,6 +1747,7 @@ class WhiteOutlineRenderer {
         studioFillLightEntity = null
         studioLightsAttached = false
         styleTextures.destroy()
+        atelierMaterials.destroy()
         zoneFillMaterials.clear()
         zonePbrMaterials.clear()
         sharedFillMaterial = null
@@ -1541,7 +1758,7 @@ class WhiteOutlineRenderer {
         sharedToyStudsMaterial = null
     }
 
-    private fun buildDynamicFillMesh(chunk: PaintableChunk): MeshResource {
+    private fun buildDynamicFillMesh(chunk: PaintableChunk, detail: Boolean): MeshResource {
         val data = chunk.data
         val (minB, maxB) = data.computeBounds()
         val center = Vector3(
@@ -1616,7 +1833,16 @@ class WhiteOutlineRenderer {
         }
         rawMesh.populateVertexBuffer(COLOR_STREAM_SLOT) { buffer ->
             buffer.order(ByteOrder.nativeOrder())
-            chunk.writeColorBytes(buffer, currentWorldStyle, scanVeilMode = scanningPreviewActive)
+            if (detail && chunk.pristine) {
+                val n = data.normals
+                for (i in n.indices step 3) {
+                    val level = (.41f + .59f * (-.42f*n[i] + .8f*n[i+1] + .42f*n[i+2])).coerceIn(0f, 1f)
+                    buffer.put((4 + 35*level).toInt().toByte())
+                    buffer.put((64 + 175*level).toInt().toByte())
+                    buffer.put((120 + 135*level).toInt().toByte())
+                    buffer.put((-1).toByte())
+                }
+            } else chunk.writeColorBytes(buffer, currentWorldStyle, scanVeilMode = scanningPreviewActive)
             true
         }
         rawMesh.populateIndicesBuffer { buffer ->

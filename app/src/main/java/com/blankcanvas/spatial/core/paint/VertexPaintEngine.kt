@@ -8,7 +8,6 @@ import com.blankcanvas.spatial.core.mesh.Vec3f
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
@@ -43,12 +42,14 @@ data class PaintAreaStats(
         get() = (100f - paintedPercent).coerceIn(0f, 100f)
 }
 
-data class MeshRaycastHit(
+data class MeshRaycastHit @JvmOverloads constructor(
     val chunkId: String,
     val position: Vec3f,
     val normal: Vec3f,
     val distance: Float,
     val semanticCategory: SemanticCategory,
+    val faceIndex: Int = -1,
+    val partName: String? = null,
 )
 
 /**
@@ -60,6 +61,7 @@ class VertexPaintEngine(
 ) {
     private val lock = Any()
     private val chunks = LinkedHashMap<String, PaintableChunk>()
+    private var chunkSnapshot: List<PaintableChunk>? = null
     private val scratchIndices = ArrayList<Int>(256)
 
     // Fine surface paint canvas coverage overlay (6cm deduplicated 3D surface cells)
@@ -84,18 +86,34 @@ class VertexPaintEngine(
         }
     }
 
+    /** One atomic commit for a fresh scan only. Incremental scans never replace painted chunks. */
+    internal fun commitScan(prepared: List<PaintableChunk>) = synchronized(lock) {
+        chunks.clear()
+        prepared.associateByTo(chunks) { it.id }
+        chunkSnapshot = null
+        fillIndex = null
+        measured = null
+        recomputeGlobalStatsLocked()
+    }
+
     fun upsertChunk(meshData: SpatialMeshChunkData): PaintableChunk =
         upsertPreparedChunk(PaintableChunk(meshData))
 
     /** Registers a [PaintableChunk] already constructed (with BVH & SpatialHash) on a background worker. */
     fun upsertPreparedChunk(chunk: PaintableChunk): PaintableChunk = synchronized(lock) {
         chunks[chunk.id] = chunk
+        chunkSnapshot = null
+        fillIndex = null
+        measured = null
         recomputeGlobalStatsLocked()
         chunk
     }
 
     fun removeChunk(chunkId: String) = synchronized(lock) {
         if (chunks.remove(chunkId) != null) {
+            chunkSnapshot = null
+            fillIndex = null
+            measured = null
             recomputeGlobalStatsLocked()
         }
     }
@@ -115,6 +133,9 @@ class VertexPaintEngine(
             }
         }
         if (removed.isNotEmpty()) {
+            chunkSnapshot = null
+            fillIndex = null
+            measured = null
             recomputeGlobalStatsLocked()
         }
         removed
@@ -122,6 +143,9 @@ class VertexPaintEngine(
 
     fun clearAll() = synchronized(lock) {
         chunks.clear()
+        chunkSnapshot = null
+        fillIndex = null
+        measured = null
         resetFineOverlayLocked()
         recomputeGlobalStatsLocked()
     }
@@ -138,9 +162,10 @@ class VertexPaintEngine(
         recomputeGlobalStatsLocked()
     }
 
-    fun snapshotChunks(): List<PaintableChunk> = synchronized(lock) {
-        chunks.values.toList()
-    }
+    private fun snapshotLocked() = chunkSnapshot ?:
+        java.util.Collections.unmodifiableList(chunks.values.toList()).also { chunkSnapshot = it }
+
+    fun snapshotChunks(): List<PaintableChunk> = synchronized(lock) { snapshotLocked() }
 
     fun getChunk(chunkId: String): PaintableChunk? = synchronized(lock) {
         chunks[chunkId]
@@ -241,44 +266,54 @@ class VertexPaintEngine(
         totalModified
     }
 
-    /**
-     * Semantic One-Click Fill:
-     * - If the tapped chunk represents a single object (e.g. a desk `mock_desk`, sofa, lamp, wall),
-     *   fills that entire object AND optionally all vertices of that same [SemanticCategory]
-     *   in the chunk (so real-device multi-semantic MeshAnchors only fill the targeted semantic label!).
-     */
+    /** The default selects a connected part. Whole-object mode includes verified attachments. */
+    @JvmOverloads
     fun paintSemanticAtHit(
         chunkId: String,
         targetCategory: SemanticCategory,
         color: PaintColor,
         owner: Byte,
+        face: Int = -1,
+        whole: Boolean = false,
+        finish: SurfaceFinish = SurfaceFinish.FLAT,
     ): Int = synchronized(lock) {
-        val clickedChunk = chunks[chunkId] ?: return 0
-        val groupId = clickedChunk.data.sourceGroupId
-        var modified = 0
-        // Fill all spatial tiles belonging to the same original wall/furniture object
-        for (chunk in chunks.values) {
-            if (chunk.id == chunkId || chunk.data.sourceGroupId == groupId) {
-                modified += chunk.paintBySemantic(targetCategory, color, owner)
-            }
-        }
-        if (modified > 0) {
-            recomputeGlobalStatsLocked()
-        }
+        val modified = component(chunkId,targetCategory,face,whole)?.paint(color,owner,finish) ?: 0
+        if (modified > 0) recomputeGlobalStatsLocked()
         modified
+    }
+
+    private var fillIndex: FillTopology? = null
+    private var measured:FillTopology? = null
+    internal fun useMeasuredConnections(index:FillTopology?)=synchronized(lock) { measured=index }
+
+    private fun component(id: String, label: SemanticCategory, face: Int, whole: Boolean): FillTopology? {
+        val tile = chunks[id] ?: return null
+        if (whole) measured?.let { if(it.connectedAcross(tile,label,face)) return it }
+        val source = tile.data.sourceGroupId
+        val index = fillIndex?.takeIf { it.source == source }
+            ?: FillTopology(source,chunks.values).also { fillIndex = it }
+        return index.takeIf { it.select(tile,label,face,whole) }
+    }
+
+    @JvmOverloads
+    internal fun previewFill(hit: MeshRaycastHit, color: PaintColor, whole: Boolean = false,
+        eye: Vec3f? = null): InkMesh? = synchronized(lock) {
+        component(hit.chunkId, hit.semanticCategory, hit.faceIndex, whole)?.highlight(hit,color,eye)
     }
 
     /**
      * Paints every chunk/vertex in the entire room belonging to [category] (e.g. "Fill All Tables").
      */
+    @JvmOverloads
     fun paintAllBySemantic(
         category: SemanticCategory,
         color: PaintColor,
         owner: Byte,
+        finish: SurfaceFinish = SurfaceFinish.FLAT,
     ): Int = synchronized(lock) {
         var total = 0
         for (chunk in chunks.values) {
-            total += chunk.paintBySemantic(category, color, owner)
+            total += chunk.paintBySemantic(category, color, owner, finish)
         }
         if (total > 0) {
             recomputeGlobalStatsLocked()
@@ -295,6 +330,19 @@ class VertexPaintEngine(
         recomputeGlobalStatsLocked()
     }
 
+    // Guarded by lock. Avoid a capturing lambda, boxed floats and temporary hit objects
+    // for every candidate when projecting a stroke around the rim of a brush.
+    private val rayResult = object : ChunkRayBvh.Hit {
+        var face = -1
+        var x = 0f
+        var y = 0f
+        var z = 0f
+        override fun record(distance: Float, nx: Float, ny: Float, nz: Float, face: Int) {
+            this.face = face
+            x=nx; y=ny; z=nz
+        }
+    }
+
     /**
      * Exact Möller–Trumbore raycast against all loaded spatial chunks.
      * Used for continuous aim spraying (emulator + HMD/controller ray) and AI surface projection.
@@ -308,28 +356,38 @@ class VertexPaintEngine(
         synchronized(lock) {
             val dir = direction.normalized()
             var bestDist = maxDistance
-            var bestHit: MeshRaycastHit? = null
+            var closest: PaintableChunk? = null
+            var face = -1
 
-            for (chunk in chunks.values) {
-                if (!rayIntersectsAabb(origin, dir, chunk.boundsMin, chunk.boundsMax, bestDist)) {
-                    continue
-                }
-                bestDist = chunk.rayBvh.raycast(origin, dir, minDistance, bestDist) { dist, nx, ny, nz, i0 ->
-                    val hitPos = Vec3f(
-                        origin.x + dir.x * dist,
-                        origin.y + dir.y * dist,
-                        origin.z + dir.z * dist,
-                    )
-                    bestHit = MeshRaycastHit(
-                        chunkId = chunk.id,
-                        position = hitPos,
-                        normal = Vec3f(nx, ny, nz).normalized(),
-                        distance = dist,
-                        semanticCategory = chunk.getVertexSemantic(i0),
-                    )
+            // Rim projection fires many short rays per splat. Reject distant chunks with
+            // a segment box, then let the BVH do the exact slab test once at its root.
+            val ex = origin.x + dir.x * maxDistance
+            val ey = origin.y + dir.y * maxDistance
+            val ez = origin.z + dir.z * maxDistance
+            val x0 = min(origin.x, ex) - 0.001f
+            val y0 = min(origin.y, ey) - 0.001f
+            val z0 = min(origin.z, ez) - 0.001f
+            val x1 = max(origin.x, ex) + 0.001f
+            val y1 = max(origin.y, ey) + 0.001f
+            val z1 = max(origin.z, ez) + 0.001f
+            val active = snapshotLocked()
+            for (i in active.indices) {
+                val chunk = active[i]
+                val lo = chunk.boundsMin
+                val hi = chunk.boundsMax
+                if (hi.x < x0 || lo.x > x1 || hi.y < y0 || lo.y > y1 || hi.z < z0 || lo.z > z1) continue
+                rayResult.face = -1
+                bestDist = chunk.rayBvh.trace(origin,dir,minDistance,bestDist,rayResult)
+                if (rayResult.face>=0) {
+                    closest=chunk
+                    face=rayResult.face
                 }
             }
-            bestHit
+            val part=closest ?: return@synchronized null
+            MeshRaycastHit(part.id,
+                Vec3f(origin.x+dir.x*bestDist,origin.y+dir.y*bestDist,origin.z+dir.z*bestDist),
+                Vec3f(rayResult.x,rayResult.y,rayResult.z).normalized(),bestDist,
+                part.faceCategory(face),face,part.data.atelier?.partName(face) ?: part.regions.detail(face)?.label)
         }
 
     /** Computes the aggregate world-space bounding box across all currently loaded room chunks. */
@@ -362,6 +420,17 @@ class VertexPaintEngine(
             if (pt != null) return pt
         }
         return Vec3f(0f, 0.8f, -1.5f)
+    }
+
+    internal fun exportBaseCoat(): List<ChunkPaintSnapshot> = synchronized(lock) {
+        chunks.values.mapNotNull { it.snapshotBaseCoat() }
+    }
+
+    internal fun restoreTimelineCommit(commit: CanvasCommit, buffer: SurfacePaintBuffer) = synchronized(lock) {
+        val byId = commit.baseCoat.associateBy { it.chunkId }
+        for (chunk in chunks.values) chunk.restoreBaseCoat(byId[chunk.id])
+        buffer.restoreActiveSnapshot(commit.surfaceSnapshot)
+        syncFineSurfaceCoverage(buffer)
     }
 
     /** Exports current painted state (both base coat + optional fine surface strokes) into [PaintSnapshot]. */
@@ -406,13 +475,11 @@ class VertexPaintEngine(
             restoredChunks++
         }
         if (surfaceBuffer != null) {
-            val restoredTris = surfaceBuffer.restoreActiveSnapshot(snapshot.surfacePaint)
-            if (restoredTris > 0) {
-                fineOverlayPlayerSqm = surfaceBuffer.playerFineAreaSqm
-                fineOverlayAiSqm = surfaceBuffer.aiFineAreaSqm
-            }
+            surfaceBuffer.restoreActiveSnapshot(snapshot.surfacePaint)
+            syncFineSurfaceCoverage(surfaceBuffer)
+        } else {
+            recomputeGlobalStatsLocked()
         }
-        recomputeGlobalStatsLocked()
         restoredChunks
     }
 
@@ -470,35 +537,5 @@ class VertexPaintEngine(
             totalVertices = totalVerts,
             semanticStats = semanticList,
         )
-    }
-
-    private fun rayIntersectsAabb(
-        origin: Vec3f,
-        dir: Vec3f,
-        minB: Vec3f,
-        maxB: Vec3f,
-        maxDist: Float,
-    ): Boolean {
-        var tMin = 0f
-        var tMax = maxDist
-
-        fun slab(o: Float, d: Float, lo: Float, hi: Float): Boolean {
-            if (abs(d) < 1e-7f) {
-                return o in lo..hi
-            }
-            val invD = 1f / d
-            var t0 = (lo - o) * invD
-            var t1 = (hi - o) * invD
-            if (t0 > t1) {
-                val tmp = t0; t0 = t1; t1 = tmp
-            }
-            tMin = max(tMin, t0)
-            tMax = min(tMax, t1)
-            return tMax >= tMin
-        }
-
-        return slab(origin.x, dir.x, minB.x - 0.02f, maxB.x + 0.02f) &&
-            slab(origin.y, dir.y, minB.y - 0.02f, maxB.y + 0.02f) &&
-            slab(origin.z, dir.z, minB.z - 0.02f, maxB.z + 0.02f)
     }
 }

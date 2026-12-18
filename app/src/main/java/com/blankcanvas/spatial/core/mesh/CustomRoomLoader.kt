@@ -35,7 +35,7 @@ object CustomRoomLoader {
         for (i in 0 until boxes.length()) {
             val box = boxes.getJSONObject(i)
             val id = box.optString("id", "custom_box_$i")
-            val labelStr = box.optString("label", "OTHER")
+            val labelStr = box.optString("label", id)
             val category = SemanticCategory.fromTagString(labelStr)
             val step = box.optDouble("subdivisionStep", defaultStep.toDouble()).toFloat()
             val cArr = box.getJSONArray("center")
@@ -69,16 +69,24 @@ object CustomRoomLoader {
         maxEdgeLength: Float = 0.14f,
     ): List<SpatialMeshChunkData> {
         val rawPositions = mutableListOf<Vec3f>()
-        val groups = linkedMapOf<String, MutableList<Triple<Int, Int, Int>>>()
-        var currentGroup = defaultChunkId
+        // Material groups such as "wood" may restart under each OBJ object. Keep
+        // their ownership, while retaining historical IDs for unambiguous names.
+        data class Group(val parent: String, val name: String)
+        val groups = linkedMapOf<Group, MutableList<Triple<Int, Int, Int>>>()
+        var currentGroup = Group(defaultChunkId, defaultChunkId)
+        val separator = Regex("\\s+")
 
         for (rawLine in objText.lineSequence()) {
-            val line = rawLine.trim()
+            val line = rawLine.substringBefore('#').trim()
             if (line.isEmpty() || line.startsWith("#")) continue
-            val parts = line.split(Regex("\\s+"))
+            val parts = line.split(separator)
             when (parts[0]) {
                 "o", "g" -> {
-                    currentGroup = parts.drop(1).joinToString("_").ifBlank { defaultChunkId }
+                    val name = parts.drop(1).joinToString("_")
+                    currentGroup = if (parts[0] == "o") {
+                        val obj = name.ifBlank { defaultChunkId }
+                        Group(obj, obj)
+                    } else Group(currentGroup.parent, name.ifBlank { currentGroup.parent })
                 }
                 "v" -> {
                     if (parts.size >= 4) {
@@ -108,9 +116,12 @@ object CustomRoomLoader {
         }
 
         val result = mutableListOf<SpatialMeshChunkData>()
-        for ((groupName, triangles) in groups) {
+        val usedIds = HashSet<String>()
+        for ((group, triangles) in groups) {
             if (triangles.isEmpty()) continue
-            val category = SemanticCategory.fromTagString(groupName)
+            val groupName = group.name
+            val direct = SemanticCategory.fromTagString(groupName)
+            val category = if (direct == SemanticCategory.OTHER) SemanticCategory.fromTagString(group.parent) else direct
             val builder = SubdividedMeshBuilder(category)
             for ((i0, i1, i2) in triangles) {
                 if (i0 !in rawPositions.indices || i1 !in rawPositions.indices || i2 !in rawPositions.indices) {
@@ -124,8 +135,12 @@ object CustomRoomLoader {
                 )
             }
             if (builder.vertexCount > 0) {
+                val base = "obj_${groupName.lowercase()}"
+                var id = base
+                var number = 1
+                while (!usedIds.add(id)) id = "${base}_${++number}"
                 result += builder.build(
-                    id = "obj_${groupName.lowercase()}",
+                    id = id,
                     displayName = "${category.displayNameZh} ($groupName)",
                 )
             }
@@ -144,6 +159,8 @@ class SubdividedMeshBuilder(private val defaultCategory: SemanticCategory) {
     private val indices = ArrayList<Int>(2048)
     private val semantics = ArrayList<SemanticCategory>(512)
     private val contourEdges = ArrayList<Int>(256)
+    private val divisions = ArrayList<Int>()
+    private var refinedFaces = 0
 
     val vertexCount: Int
         get() = positions.size / 3
@@ -370,6 +387,8 @@ class SubdividedMeshBuilder(private val defaultCategory: SemanticCategory) {
         val subdivisions = max(1, ceil(longest / maxEdgeLength).toInt()).coerceAtMost(6)
         val normal = (b - a).cross(c - a).normalized()
 
+        divisions.add(subdivisions)
+        refinedFaces += subdivisions * subdivisions
         if (subdivisions == 1) {
             val i0 = addVertex(a, normal, category)
             val i1 = addVertex(b, normal, category)
@@ -419,8 +438,8 @@ class SubdividedMeshBuilder(private val defaultCategory: SemanticCategory) {
         }
     }
 
-    fun build(id: String, displayName: String): SpatialMeshChunkData =
-        SpatialMeshChunkData(
+    fun build(id: String, displayName: String): SpatialMeshChunkData {
+        val mesh = SpatialMeshChunkData(
             id = id,
             displayName = displayName,
             positions = positions.toFloatArray(),
@@ -430,4 +449,9 @@ class SubdividedMeshBuilder(private val defaultCategory: SemanticCategory) {
             primaryCategory = defaultCategory,
             contourEdges = contourEdges.toIntArray(),
         )
+        // Only the original triangles know that a 2-segment and a 3-segment edge are
+        // the same edge. Retain the existing refined vertex order and room identity.
+        if (divisions.size < 2 || refinedFaces != mesh.triangleCount || divisions.all { it == divisions[0] }) return mesh
+        return SurfaceAnalysis.inheritRegions(mesh, divisions)
+    }
 }

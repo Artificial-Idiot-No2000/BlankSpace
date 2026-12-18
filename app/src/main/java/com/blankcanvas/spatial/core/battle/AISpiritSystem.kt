@@ -34,6 +34,7 @@ class AiSpiritAgent(
         private set
     var target: Vec3f = initialPosition
         private set
+    private var needsTarget = true
     var hitCount: Int = 0
         private set
     var stunRemainingSec: Float = 0f
@@ -42,6 +43,17 @@ class AiSpiritAgent(
         private set
     var flashRemainingSec: Float = 0f
         private set
+    var fleeing=0f
+        private set
+    val visiblePosition:Vec3f get() {
+        val bob=when {
+            isStunned -> sin(bobPhase*3.1f)*.027f-.064f
+            flashRemainingSec>0f -> .075f+.085f*sin(PI.toFloat()*flashRemainingSec/.16f)
+            fleeing>0f -> .125f+.037f*sin(bobPhase*2f)
+            else -> abs(sin(bobPhase))*.105f
+        }
+        return position+Vec3f(if(isStunned) sin(bobPhase*4f)*.041f else 0f,bob,0f)
+    }
     var bobPhase: Float = 0f
         private set
 
@@ -66,9 +78,13 @@ class AiSpiritAgent(
         if (isStunned) return false
         hitCount++
         flashRemainingSec = 0.16f
+        if(hitCount==2) { fleeing=.54f; needsTarget=true }
         if (hitCount >= HITS_TO_BURST) {
+            fleeing=0f
             hitCount = 0
             stunRemainingSec = STUN_DURATION_SEC
+            needsTarget = true
+            paintCooldownSec = paintCooldownSec.coerceAtLeast(.55f)
             return true
         }
         return false
@@ -85,16 +101,24 @@ class AiSpiritAgent(
         random: Random,
         roomMin: Vec3f = Vec3f(-2.25f, 0.32f, -2.25f),
         roomMax: Vec3f = Vec3f(2.25f, 2.15f, 2.25f),
+        elapsedSec: Float = dt,
+        pace:Float=1f,
     ): Vec3f? {
         bobPhase += dt * 4.5f
         if (flashRemainingSec > 0f) {
             flashRemainingSec = (flashRemainingSec - dt).coerceAtLeast(0f)
         }
         if (stunRemainingSec > 0f) {
-            stunRemainingSec = (stunRemainingSec - dt).coerceAtLeast(0f)
+            stunRemainingSec = (stunRemainingSec - elapsedSec).coerceAtLeast(0f)
+            if(stunRemainingSec==0f) fleeing=.58f
             return null
         }
 
+        fleeing=(fleeing-dt).coerceAtLeast(0f)
+        if (needsTarget) {
+            target = pickNextTarget() ?: return null
+            needsTarget = false
+        }
         // Move smoothly toward current surface target constrained inside actual scanned room bounds
         val minX = roomMin.x.coerceAtMost(roomMax.x - 0.2f)
         val maxX = roomMax.x
@@ -109,20 +133,18 @@ class AiSpiritAgent(
         )
         val delta = desired - position
         val dist = delta.length()
-        if (dist < 0.25f) {
-            pickNextTarget()?.let { target = it }
-        } else {
-            val step = (difficulty.moveSpeedMps * dt).coerceAtMost(dist)
+        // Stay by the chosen patch until the next splash. Do not retarget every frame on arrival.
+        if (dist >= 0.25f) {
+            val step = (difficulty.moveSpeedMps * dt * pace * (if(fleeing>0f) 1.58f else 1f)).coerceAtMost(dist)
             position = position + delta.normalized() * step
         }
 
-        paintCooldownSec -= dt
+        paintCooldownSec -= elapsedSec*pace
         if (paintCooldownSec <= 0f) {
             val jitter = 0.85f + random.nextFloat() * 0.30f
             paintCooldownSec = difficulty.paintIntervalSec * jitter
-            val sprayTarget = target
-            pickNextTarget()?.let { target = it }
-            return sprayTarget
+            needsTarget = true
+            return target
         }
         return null
     }
@@ -156,13 +178,13 @@ class AISpiritSystem(
         val bodyMaterial: UnlitMaterial,
         val haloMaterial: UnlitMaterial,
         var lastTintMode: Int = -1,
+        var squash: Float = 1f,
+        var hidden: Boolean = false,
     )
 
     private val spirits = ArrayList<SpiritVisual>()
     private val entityIdToSpiritId = HashMap<Long, String>()
 
-    private var sharedOrbMesh: MeshResource? = null
-    private var sharedHaloMesh: MeshResource? = null
     private var cachedRoomMin: Vec3f = Vec3f(-2.25f, 0.32f, -2.25f)
     private var cachedRoomMax: Vec3f = Vec3f(2.25f, 2.15f, 2.25f)
 
@@ -180,8 +202,10 @@ class AISpiritSystem(
         currentAiColor = aiColor
         currentPlayerColor = playerColor
 
-        val orbMesh = sharedOrbMesh ?: MeshResource.createSphere(0.16f).also { sharedOrbMesh = it }
-        val haloMesh = sharedHaloMesh ?: MeshResource.createTorus(0.24f, 0.21f).also { sharedHaloMesh = it }
+        // The SDK can release a local mesh when its last entity is destroyed.
+        // Share within one match only, never retain a handle across clearSpirits().
+        val orbMesh = MeshResource.createSphere(0.16f)
+        val haloMesh = MeshResource.createTorus(0.24f, 0.21f)
 
         val worldBounds = paintEngine.computeWorldBounds()
         cachedRoomMin = if (worldBounds != null) {
@@ -275,7 +299,7 @@ class AISpiritSystem(
         var best: Pair<String, Vec3f>? = null
 
         for (visual in spirits) {
-            val center = visual.agent.position
+            val center = visual.agent.visiblePosition
             val oc = origin - center
             val b = oc.dot(dir)
             val r = AiSpiritAgent.HIT_RADIUS_METERS + 0.06f
@@ -298,8 +322,9 @@ class AISpiritSystem(
      */
     fun hitSpirit(spiritId: String, paintLegacyVertexBurst: Boolean = false): Pair<Vec3f, Boolean>? {
         val visual = spirits.firstOrNull { it.agent.id == spiritId } ?: return null
+        if(visual.agent.isStunned) return null
         val burst = visual.agent.registerPlayerHit()
-        val pos = visual.agent.position
+        val pos = visual.agent.visiblePosition
         if (burst && paintLegacyVertexBurst) {
             paintEngine.paintBurst(
                 center = pos,
@@ -319,6 +344,12 @@ class AISpiritSystem(
         dt: Float,
         difficulty: BattleDifficulty,
         useFineSurfaceCanvas: Boolean = true,
+        eye: Vec3f,
+        forward: Vec3f,
+        elapsedSec: Float = dt,
+        economy: Boolean = false,
+        pace:Float=1f,
+        challenge: () -> Vec3f? = { null },
         onEnemyPaintSplash: (Vec3f, PaintColor) -> Unit,
     ): List<AiSpiritHudState> {
         val hudStates = ArrayList<AiSpiritHudState>(spirits.size)
@@ -330,7 +361,21 @@ class AISpiritSystem(
             val sprayPos = agent.update(
                 dt = dt,
                 difficulty = difficulty,
-                pickNextTarget = { paintEngine.pickAiPaintTarget() },
+                elapsedSec = elapsedSec,
+                pace = pace,
+                pickNextTarget = {
+                    challenge() ?: run {
+                        var target = paintEngine.pickAiPaintTarget()
+                        // Allow one retry if both spirits were going to the same patch.
+                        if (target != null && spirits.size > 1) {
+                            val other = if (visual === spirits.first()) spirits.last() else spirits.first()
+                            if ((other.agent.target - target).length() < .60f) {
+                                target = paintEngine.pickAiPaintTarget() ?: target
+                            }
+                        }
+                        target
+                    }
+                },
                 random = random,
                 roomMin = roomMin,
                 roomMax = roomMax,
@@ -351,24 +396,31 @@ class AISpiritSystem(
             }
 
             // Animate bouncing slime/orb + wobble when stunned + flash on hit
-            val pos = agent.position
-            val bounceY = if (agent.isStunned) {
-                sin(agent.bobPhase * 3.5f) * 0.03f
-            } else {
-                abs(sin(agent.bobPhase)) * 0.14f
+            val pos = agent.visiblePosition
+            // Keep simulation, painting and hit detection live. Hide only when the entire
+            // spirit is well behind the eye plane, including a margin for head movement.
+            val behind = (pos - eye).dot(forward) < if (visual.hidden) -0.5f else -0.75f
+            if (behind != visual.hidden) {
+                if (behind) rootEntity.removeChild(visual.container) else rootEntity.addChild(visual.container)
+                visual.hidden = behind
             }
-            val squashScale = if (agent.isStunned) {
-                0.76f + 0.08f * sin(agent.bobPhase * 4f)
-            } else {
-                1.0f + 0.08f * cos(agent.bobPhase * 2f)
+            hudStates.add(agent.toHudState())
+            if (behind) continue
+            val squashScale=when {
+                agent.isStunned -> if(economy) 1.24f else 1.23f+.047f*sin(agent.bobPhase*3.1f)
+                agent.flashRemainingSec>0f -> 1f+.26f*agent.flashRemainingSec/.16f
+                agent.fleeing>0f -> .82f
+                economy -> 1f
+                else -> 1f+.08f*cos(agent.bobPhase*2f)
             }
-            val wobbleX = if (agent.isStunned) sin(agent.bobPhase * 6f) * 0.05f else 0f
-
             visual.container.components[TransformComponent::class.java]?.apply {
-                position = Vector3(pos.x + wobbleX, pos.y + bounceY, pos.z)
+                position=Vector3(pos.x,pos.y,pos.z)
             }
-            visual.bodyEntity.components[TransformComponent::class.java]?.apply {
-                setScaleVector(Vector3(squashScale, 2.0f - squashScale, squashScale))
+            if (squashScale != visual.squash) {
+                visual.bodyEntity.components[TransformComponent::class.java]?.apply {
+                    setScaleVector(Vector3(squashScale, 2.0f - squashScale, squashScale))
+                    visual.squash = squashScale
+                }
             }
 
             // Update visual tint only on state transitions (avoids redundant 60Hz JNI material updates)
@@ -390,7 +442,6 @@ class AISpiritSystem(
                 )
             }
 
-            hudStates.add(agent.toHudState())
         }
 
         return hudStates
@@ -398,10 +449,6 @@ class AISpiritSystem(
 
     fun destroy() {
         clearSpirits()
-        runCatching { sharedOrbMesh?.close() }
-        runCatching { sharedHaloMesh?.close() }
-        sharedOrbMesh = null
-        sharedHaloMesh = null
     }
 
     /**

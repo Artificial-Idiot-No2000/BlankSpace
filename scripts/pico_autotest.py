@@ -20,7 +20,8 @@ from typing import Any
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = int(os.environ.get("AEMU_TEST_SERVER_PORT", "20178"))
-DEFAULT_ADB = r"C:\Users\Ethan\AppData\Local\Android\Sdk\platform-tools\adb.exe"
+DEFAULT_ADB = str(Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or
+                       Path.home() / "AppData/Local/Android/Sdk") / "platform-tools/adb.exe")
 APP_PKG = "com.blankcanvas.spatial"
 LAUNCH_ACTIVITY = f"{APP_PKG}/.platform.LaunchActivity"
 
@@ -83,6 +84,35 @@ def wait_input_action(
     raise TimeoutError(f"Timed out waiting for input action {action_id}")
 
 
+def control_state(*capabilities: str, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> dict[str, Any]:
+    response = send_aemu_request({"op": "get_state"}, host, port)
+    info = response.get("data", {})
+    if response.get("protocolVersion") != 1 or not response.get("ok") or info.get("uiControlEnabled") is not True:
+        raise RuntimeError("Requires the PICO v1 test server with UI control")
+    table = info.get("capabilities", {})
+    for name in capabilities:
+        desc = table.get(name, {})
+        if table.get("schemaVersion") != 1 or desc.get("version") != 1 or desc.get("supported") is not True:
+            raise RuntimeError(f"PICO server does not support {name}")
+    return info
+
+
+def input_receipt(folder: Path, payload: dict, response: dict, timeout: float = 36) -> dict:
+    """Save one host receipt per action. Only the Guest can prove the observable outcome."""
+    if not response.get("ok") or "actionId" not in response.get("data", {}):
+        raise RuntimeError(response)
+    action = int(response["data"]["actionId"])
+    record = dict(request=payload, actionId=action, host="unknown")
+    try:
+        result = wait_input_action(action, wait_timeout=timeout)
+        record.update(host=result["data"]["state"], queryId=result["requestId"])
+        return result
+    finally:
+        record["checkedAt"] = time.time()
+        with (folder / "input-receipts.jsonl").open("a", encoding="utf-8") as output:
+            output.write(json.dumps(record)+"\n")
+
+
 def resolve_adb() -> str:
     if os.path.exists(DEFAULT_ADB):
         return DEFAULT_ADB
@@ -116,6 +146,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_mode(args: argparse.Namespace) -> int:
+    control_state('interaction_mode_control_v1', host=args.host, port=args.port)
     resp = send_aemu_request({"op": "set_interaction_mode", "mode": args.mode}, args.host, args.port)
     print(json.dumps(resp, ensure_ascii=False, indent=2))
     return 0 if resp.get("ok") else 1

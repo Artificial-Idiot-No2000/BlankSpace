@@ -42,6 +42,7 @@ class WorldAtmosphereFx {
         val colorSlot: Int,
     )
 
+    private val weather = ThemeWeather().also { rootEntity.addChild(it.stream.root) }
     private var container: Entity? = null
     private var cubeMesh: MeshResource? = null
     private val motes = ArrayList<Mote>(MOTE_COUNT)
@@ -51,17 +52,17 @@ class WorldAtmosphereFx {
     private var activeStyle: WorldVisualStyle = WorldVisualStyle.PURE_WHITE_INK
     private var clockSec: Float = 0f
 
-    fun initialize() {
+    private var rng = Random(2026)
+
+    private fun prepareBatch() {
         if (initialized) return
-        val rng = Random(2026)
-        val holder = Entity().apply {
+        val holder = container ?: Entity().apply {
             setName("AtmosphereMotesHolder")
             components.set(TransformComponent())
         }.also { container = it }
 
-        val mesh = MeshResource.createBox(Vector3(0.018f, 0.018f, 0.018f), 0.004f).also { cubeMesh = it }
-        motes.clear()
-        for (i in 0 until MOTE_COUNT) {
+        val mesh = cubeMesh ?: MeshResource.createBox(Vector3(0.018f, 0.018f, 0.018f), 0.004f).also { cubeMesh = it }
+        for (i in motes.size until minOf(motes.size + 2, MOTE_COUNT)) {
             val mat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
                 setBaseColor(Color4(1f, 0.9f, 0.5f, 0.65f))
                 setOpacity(0.65f)
@@ -87,13 +88,14 @@ class WorldAtmosphereFx {
                 ),
             )
         }
-        initialized = true
+        initialized = motes.size == MOTE_COUNT
+        if (initialized) applyStylePalette(activeStyle)
     }
 
     fun setStyle(style: WorldVisualStyle, enabled: Boolean) {
-        if (!initialized) return
         activeStyle = style
-        val shouldAttach = enabled && style != WorldVisualStyle.PURE_WHITE_INK
+        if (!initialized) return
+        val shouldAttach = enabled && !style.hasMobile && style != WorldVisualStyle.PURE_WHITE_INK
         if (shouldAttach) {
             applyStylePalette(style)
             attachIfNeeded()
@@ -102,9 +104,14 @@ class WorldAtmosphereFx {
         }
     }
 
-    fun update(dt: Float, userOrigin: Vec3f, enabled: Boolean) {
-        if (!initialized) return
+    fun update(dt: Float, userOrigin: Vec3f, enabled: Boolean, forward:Vec3f=Vec3f(0f,0f,-1f)) {
+        weather.step(activeStyle.takeIf { enabled && it.hasMobile },dt,userOrigin,forward)
+        if(activeStyle.hasMobile) { detachIfNeeded();return }
         val shouldAttach = enabled && activeStyle != WorldVisualStyle.PURE_WHITE_INK
+        if (!initialized) {
+            if (shouldAttach) prepareBatch()
+            return
+        }
         if (!shouldAttach) {
             detachIfNeeded()
             return
@@ -115,6 +122,7 @@ class WorldAtmosphereFx {
         for (m in motes) {
             val t = clockSec * m.speed + m.phase
             val (px, py, pz, scaleVec, rot) = when (activeStyle) {
+                WorldVisualStyle.TIDAL_BAY,WorldVisualStyle.MIST_BAMBOO,WorldVisualStyle.STAR_ATLAS -> continue
                 WorldVisualStyle.GOLDEN_AFTERNOON -> {
                     // Peaceful diagonal drift along the 4:30 PM sunbeam with gentle golden shimmer
                     val drift = ((clockSec * m.speed * 0.45f + m.phase) % 1.0f)
@@ -164,6 +172,11 @@ class WorldAtmosphereFx {
     private fun applyStylePalette(style: WorldVisualStyle) {
         for (m in motes) {
             val col = when (style) {
+                WorldVisualStyle.TIDAL_BAY -> Color4(.54f,.97f,1f,.48f)
+                WorldVisualStyle.MIST_BAMBOO -> if (m.colorSlot==0) Color4(1f,.72f,.34f,.86f)
+                    else Color4(.46f,.78f,.43f,.78f)
+                WorldVisualStyle.STAR_ATLAS -> if (m.colorSlot%2==0) Color4(.89f,.78f,1f,.94f)
+                    else Color4(1f,.86f,.48f,.97f)
                 WorldVisualStyle.GOLDEN_AFTERNOON -> when (m.colorSlot) {
                     0 -> Color4(1.00f, 0.88f, 0.46f, 0.72f)
                     1 -> Color4(1.00f, 0.94f, 0.68f, 0.65f)
@@ -206,6 +219,7 @@ class WorldAtmosphereFx {
     }
 
     fun destroy() {
+        weather.stream.destroy()
         detachIfNeeded()
         runCatching { container?.destroy() }
         runCatching { cubeMesh?.close() }
@@ -213,6 +227,7 @@ class WorldAtmosphereFx {
         container = null
         cubeMesh = null
         initialized = false
+        rng = Random(2026)
         attached = false
     }
 

@@ -1,6 +1,7 @@
 package com.blankcanvas.spatial.core.paint
 
 import com.blankcanvas.spatial.core.mesh.PaintColor
+import com.blankcanvas.spatial.core.mesh.PigmentLight
 import com.blankcanvas.spatial.core.mesh.SemanticCategory
 import com.blankcanvas.spatial.core.mesh.SemanticHudGroup
 import com.blankcanvas.spatial.core.mesh.SpatialMeshChunkData
@@ -12,22 +13,38 @@ import kotlin.random.Random
 /**
  * Runtime paintable spatial mesh chunk holding:
  * - Static geometry + 3D [SpatialHashGrid]
- * - Per-vertex RGBA color bytes (ready for zero-allocation GPU upload via `updateRawMeshVertexBuffer`)
+ * - Per-vertex sRGB + coverage bytes, decoded only in the GPU upload copy
  * - Per-vertex territory ownership (`0=Unpainted, 1=Player, 2=AI`)
  * - Exact precomputed per-vertex geometric surface area weights (`1/3` of each incident triangle's area)
  *   enabling O(1) incremental player/AI/semantic area updates on every painted vertex.
  */
 class PaintableChunk(
-    val data: SpatialMeshChunkData,
+    raw: SpatialMeshChunkData,
 ) {
+    val data = com.blankcanvas.spatial.core.mesh.SurfaceAnalysis.prepare(raw)
+    // Identity of the SDK conversion we already prepared. Seams may have duplicated vertices.
+    internal val sourceObservation = java.lang.ref.WeakReference(raw)
+    internal val regions = requireNotNull(data.regions)
+    internal val geometryFingerprint by lazy {
+        val coords = raw.positions
+        var hash = 1125899906842597L
+        // Vertices are indexed in the save file. Even a reordered mesh needs confirmation.
+        for (f in coords) hash = 31L * hash + kotlin.math.round(f * 1000f).toLong()
+        "${raw.vertexCount}:$hash:${raw.indices.contentHashCode()}"
+    }
+    internal val roomZones by lazy { com.blankcanvas.spatial.core.mesh.RoomPartition.prepare(this) }
+    internal var pristine = true
+        private set
     val id: String = data.id
     val displayName: String = data.displayName
     val primaryCategory: SemanticCategory = data.primaryCategory
     val vertexCount: Int = data.vertexCount
     val triangleCount: Int = data.triangleCount
 
-    val spatialHash: SpatialHashGrid = SpatialHashGrid().apply {
-        buildFromPositions(data.positions)
+    // Fine strokes, AI splats and object fills use the ray BVH. Only the legacy point-brush
+    // API needs a vertex grid, so don't allocate a second index for every scanned tile.
+    val spatialHash: SpatialHashGrid by lazy {
+        SpatialHashGrid().apply { buildFromPositions(data.positions) }
     }
 
     /** Flat-array BVH accelerating exact Möller–Trumbore raycasts by 50x–200x. */
@@ -51,6 +68,26 @@ class PaintableChunk(
 
     /** Per-vertex ownership: [PaintOwner.UNPAINTED], [PaintOwner.PLAYER], or [PaintOwner.AI]. */
     private val owners: ByteArray = ByteArray(vertexCount)
+
+    // Rendering also clears isDirty, so snapshot reuse must track paint changes independently.
+    private var cachedBaseCoat: ChunkPaintSnapshot? = null
+    private var baseCoatChanged = false
+
+    internal fun snapshotBaseCoat(): ChunkPaintSnapshot? {
+        if (baseCoatChanged) {
+            val records = exportSparseSnapshot()
+            cachedBaseCoat = if (records.isEmpty()) null else ChunkPaintSnapshot(id, records)
+            baseCoatChanged = false
+        }
+        return cachedBaseCoat
+    }
+
+    internal fun restoreBaseCoat(snapshot: ChunkPaintSnapshot?) {
+        if (!baseCoatChanged && cachedBaseCoat === snapshot) return
+        if (snapshot == null) resetToWhite() else applySparseSnapshot(snapshot.vertices)
+        cachedBaseCoat = snapshot
+        baseCoatChanged = false
+    }
 
     /** Exact geometric area contribution (`m²`) of each vertex = sum(triangleArea / 3). */
     private val vertexAreaWeights: FloatArray = FloatArray(vertexCount)
@@ -160,6 +197,21 @@ class PaintableChunk(
         return Vec3f(data.positions[base], data.positions[base + 1], data.positions[base + 2])
     }
 
+    internal fun faceCategory(face: Int) = regions.category(face)
+
+    internal fun paintIndices(indices: IntArray, color: PaintColor, owner: Byte,
+                              finish: SurfaceFinish = SurfaceFinish.FLAT): Int {
+        var changed = 0
+        for (v in indices) {
+            val pigment = if (owner == PaintOwner.UNPAINTED) color else finish.pigment(data, v, color)
+            if (owners[v] == owner && getVertexColorArgb(v) == pigment.toArgbInt()) continue
+            applyVertexPaint(v, pigment, owner, 1f)
+            changed++
+        }
+        if (changed > 0) isDirty = true
+        return changed
+    }
+
     fun getVertexSemantic(vertexIndex: Int): SemanticCategory = data.vertexSemantics[vertexIndex]
 
     fun getTotalAreaForGroup(group: SemanticHudGroup): Float = totalAreaByGroup[group.ordinal]
@@ -240,16 +292,20 @@ class PaintableChunk(
     /**
      * One-click semantic fill: paints every vertex matching [targetCategory] in this chunk.
      */
+    @JvmOverloads
     fun paintBySemantic(
         targetCategory: SemanticCategory,
         color: PaintColor,
         owner: Byte,
+        finish: SurfaceFinish = SurfaceFinish.FLAT,
     ): Int {
         var modified = 0
         val semantics = data.vertexSemantics
         for (v in 0 until vertexCount) {
-            if (semantics[v] == targetCategory) {
-                applyVertexPaint(v, color, owner, 1.0f)
+            if (semantics[v] == targetCategory && vertexAreaWeights[v] > 0f) {
+                val pigment = if (owner == PaintOwner.UNPAINTED) color else finish.pigment(data, v, color)
+                if (owners[v] == owner && getVertexColorArgb(v) == pigment.toArgbInt()) continue
+                applyVertexPaint(v, pigment, owner, 1.0f)
                 modified++
             }
         }
@@ -275,6 +331,9 @@ class PaintableChunk(
      * Restores every vertex in this chunk to pure bleached white and resets area counters.
      */
     fun resetToWhite() {
+        pristine = true
+        cachedBaseCoat = null
+        baseCoatChanged = false
         val wr = PaintColor.WHITE.toRByte()
         val wg = PaintColor.WHITE.toGByte()
         val wb = PaintColor.WHITE.toBByte()
@@ -299,11 +358,9 @@ class PaintableChunk(
      */
     fun applySparseSnapshot(entries: List<PaintedVertexRecord>) {
         resetToWhite()
-        for (entry in entries) {
-            if (entry.vertexIndex in 0 until vertexCount) {
-                val color = PaintColor.fromArgb(entry.argb)
-                applyVertexPaint(entry.vertexIndex, color, entry.owner, 1.0f)
-            }
+        data.forSavedColors(entries) { v, entry ->
+            val color = PaintColor.fromArgb(entry.argb)
+            applyVertexPaint(v, color, entry.owner, 1.0f)
         }
         isDirty = true
     }
@@ -316,7 +373,7 @@ class PaintableChunk(
             val owner = owners[v]
             val argb = getVertexColorArgb(v)
             if (owner != PaintOwner.UNPAINTED || argb != whiteArgb) {
-                result.add(PaintedVertexRecord(v, owner, argb))
+                result.add(PaintedVertexRecord(regions.seams?.saveIndex(v) ?: v, owner, argb))
             }
         }
         return result
@@ -366,16 +423,18 @@ class PaintableChunk(
         style: com.blankcanvas.spatial.core.mesh.WorldVisualStyle = com.blankcanvas.spatial.core.mesh.WorldVisualStyle.PURE_WHITE_INK,
         scanVeilMode: Boolean = false,
         groupHash: Int = (data.sourceGroupId.hashCode() * 31) xor id.hashCode(),
+        backgroundOnly: Boolean = false,
     ) {
         val normals = data.normals
         val positions = data.positions
         val semantics = data.vertexSemantics
-        val reveal = scanRevealProgress
+        val reveal = if(backgroundOnly) 1f else scanRevealProgress
         val revealing = reveal < 0.995f
         val minY = boundsMin.y
         val invHeight = 1f / (boundsMax.y - minY).coerceAtLeast(0.15f)
         val cBase = v * 4
-        if (owners[v] == PaintOwner.UNPAINTED && v * 3 + 2 < normals.size) {
+        if ((backgroundOnly || owners[v] == PaintOwner.UNPAINTED) && v * 3 + 2 < normals.size) {
+            if (!scanVeilMode && data.atelier?.write(v, buffer, style) == true) return
             val nBase = v * 3
             val px = positions[nBase]
             val py = positions[nBase + 1]
@@ -427,9 +486,9 @@ class PaintableChunk(
             buffer.put(bf.toInt().coerceIn(0, 255).toByte())
             buffer.put(255.toByte())
         } else {
-            buffer.put(colorBytes[cBase])
-            buffer.put(colorBytes[cBase + 1])
-            buffer.put(colorBytes[cBase + 2])
+            buffer.put(PigmentLight.channel(colorBytes[cBase]))
+            buffer.put(PigmentLight.channel(colorBytes[cBase + 1]))
+            buffer.put(PigmentLight.channel(colorBytes[cBase + 2]))
             buffer.put(colorBytes[cBase + 3])
         }
     }
@@ -464,6 +523,8 @@ class PaintableChunk(
         strength: Float,
     ) {
         val base = vertexIndex * 4
+        pristine = false
+        baseCoatChanged = true
         if (strength >= 0.99f) {
             colorBytes[base] = color.toRByte()
             colorBytes[base + 1] = color.toGByte()
@@ -519,6 +580,13 @@ class PaintableChunk(
         val dz = center.z - closestZ
         return dx * dx + dy * dy + dz * dz <= radius * radius
     }
+}
+
+internal inline fun SpatialMeshChunkData.forSavedColors(records: List<PaintedVertexRecord>,
+                                                       action: (Int,PaintedVertexRecord) -> Unit) {
+    val seams = regions?.seams
+    val earlier = seams?.history!=null && records.any { seams.earlierOnly(it.vertexIndex) }
+    for (record in records) forSavedVertex(record.vertexIndex,earlier) { action(it,record) }
 }
 
 data class PaintedVertexRecord(

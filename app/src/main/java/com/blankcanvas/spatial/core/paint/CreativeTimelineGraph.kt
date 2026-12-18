@@ -2,8 +2,7 @@ package com.blankcanvas.spatial.core.paint
 
 /**
  * Immutable commit node in BlankCanvas's Git-style 3D Creative Timeline DAG.
- * Stores a compact millimeter-quantized [SurfacePaintSnapshot] so jumping to ANY historical
- * commit or switching between creative branches restores exact 3D fine paint strokes in < 2ms.
+ * Stores fine strokes and the semantic base coat. Unchanged chunks are shared across commits.
  */
 data class CanvasCommit(
     val id: Int,
@@ -12,8 +11,13 @@ data class CanvasCommit(
     val labelZh: String,
     val colorArgb: Int,
     val timestampMs: Long,
-    val surfaceSnapshot: SurfacePaintSnapshot,
-)
+    val surface: SurfaceState,
+    val baseCoat: List<ChunkPaintSnapshot> = emptyList(),
+    val setup: WorkSetup = WorkSetup(),
+    val style: String = "",
+) {
+    val surfaceSnapshot: SurfacePaintSnapshot get() = surface.asSnapshot()
+}
 
 /** Named branch pointer inside [CreativeTimelineGraph] (e.g. `main`, `灵感分支 #2`). */
 data class CanvasBranch(
@@ -32,6 +36,8 @@ data class TimelineUiState(
     val activeBranchHistory: List<CanvasCommit> = emptyList(),
     val currentIndexInBranch: Int = 0,
     val totalCommitCount: Int = 1,
+    /** A new edit here would need a branch that cannot be created. Redo is still safe. */
+    val editNeedsFreeBranch: Boolean = false,
 ) {
     val activeBranch: CanvasBranch?
         get() = branches.firstOrNull { it.id == activeBranchId }
@@ -53,9 +59,12 @@ data class TimelineUiState(
  * - Non-destructive auto-branching: painting from a rewound historical state automatically forks
  *   a new branch instead of erasing the original future strokes on `main`!
  */
+class BranchLimitReachedException(val limit: Int) : IllegalStateException("分支已达 $limit 条上限，请先保存作品或删除不需要的分支")
+
 class CreativeTimelineGraph(
     private val maxCommitsPerBranch: Int = 50,
     private val maxBranches: Int = 6,
+    private val historyBudget: Long = 48L*1024*1024,
 ) {
     private val lock = Any()
     private val commits = LinkedHashMap<Int, CanvasCommit>()
@@ -64,6 +73,10 @@ class CreativeTimelineGraph(
     private var currentCommitId: Int = 0
     private var nextCommitId: Int = 1
     private var nextBranchNum: Int = 2
+
+    private val references = java.util.IdentityHashMap<Any,Int>()
+    internal var retainedBytes = 0L
+        private set
 
     init {
         resetLocked(System.currentTimeMillis())
@@ -75,6 +88,8 @@ class CreativeTimelineGraph(
     }
 
     private fun resetLocked(nowMs: Long) {
+        references.clear()
+        retainedBytes=0L
         commits.clear()
         branches.clear()
         nextCommitId = 1
@@ -86,18 +101,25 @@ class CreativeTimelineGraph(
             labelZh = "空白画布",
             colorArgb = 0xFF94A3B8.toInt(),
             timestampMs = nowMs,
-            surfaceSnapshot = SurfacePaintSnapshot(),
+            surface = SurfacePaintSnapshot(),
         )
         commits[0] = root
         branches[MAIN_BRANCH_ID] = CanvasBranch(
             id = MAIN_BRANCH_ID,
-            nameZh = "主线 main",
+            nameZh = "主线",
             accentArgb = BRANCH_ACCENTS[0],
             headCommitId = 0,
             forkedFromCommitId = 0,
         )
         activeBranchId = MAIN_BRANCH_ID
         currentCommitId = 0
+    }
+
+    /** Capture the workspace at the old node immediately before loading a different work. */
+    fun updateWorkspace(setup: WorkSetup, style: String): TimelineUiState = synchronized(lock) {
+        val node = commits.getValue(currentCommitId)
+        commits[currentCommitId] = node.copy(setup=setup,style=style)
+        buildUiStateLocked()
     }
 
     fun snapshotUiState(): TimelineUiState = synchronized(lock) { buildUiStateLocked() }
@@ -110,8 +132,11 @@ class CreativeTimelineGraph(
     fun recordCommit(
         labelZh: String,
         colorArgb: Int,
-        surfaceSnapshot: SurfacePaintSnapshot,
+        surfaceSnapshot: SurfaceState,
         nowMs: Long = System.currentTimeMillis(),
+        baseCoat: List<ChunkPaintSnapshot> = emptyList(),
+        setup: WorkSetup = WorkSetup(),
+        style: String = "",
     ): Pair<CanvasCommit, TimelineUiState> = synchronized(lock) {
         val currentBranch = branches[activeBranchId]
             ?: branches.values.first()
@@ -130,9 +155,13 @@ class CreativeTimelineGraph(
             labelZh = labelZh,
             colorArgb = colorArgb,
             timestampMs = nowMs,
-            surfaceSnapshot = surfaceSnapshot,
+            surface = surfaceSnapshot,
+            baseCoat = baseCoat,
+            setup = setup,
+            style = style,
         )
         commits[commitId] = commit
+        account(commit,1)
         branches[targetBranch.id] = targetBranch.copy(headCommitId = commitId)
         activeBranchId = targetBranch.id
         currentCommitId = commitId
@@ -208,11 +237,8 @@ class CreativeTimelineGraph(
     }
 
     private fun createBranchLocked(customNameZh: String?, accentArgb: Int?): CanvasBranch {
-        // Evict oldest non-main branch if we exceed maxBranches
-        while (branches.size >= maxBranches) {
-            val victim = branches.keys.firstOrNull { it != MAIN_BRANCH_ID && it != activeBranchId } ?: break
-            branches.remove(victim)
-        }
+        // Both explicit and automatic forks must preserve every existing branch.
+        if (branches.size >= maxBranches) throw BranchLimitReachedException(maxBranches)
         val num = nextBranchNum++
         val id = "branch_$num"
         val name = customNameZh?.takeIf { it.isNotBlank() } ?: "分支 #$num"
@@ -242,23 +268,52 @@ class CreativeTimelineGraph(
         return chain
     }
 
+    // Count each immutable paint page only once, even when all six branches share it.
+    private fun account(commit: CanvasCommit, delta: Int) {
+        fun charge(key: Any, bytes: Long) {
+            val n = references[key] ?: 0
+            if (n==0) retainedBytes += bytes
+            if (n+delta==0) {
+                references.remove(key)
+                retainedBytes -= bytes
+            } else references[key]=n+delta
+        }
+        for (chunk in commit.baseCoat) charge(chunk,96L+32L*chunk.vertices.size)
+        when (val s=commit.surface) {
+            is InkHistory -> {
+                charge(s,s.indexBytes)
+                for (page in s.pages) if (page!==InkPage.EMPTY) charge(page,88L+44L*page.argbs.size)
+            }
+            is SurfacePaintSnapshot -> charge(s,112L+44L*s.triangleCount+8L*s.coverageCells.size)
+            else -> charge(s,128L)
+        }
+    }
+
+    /** A branch tip, a fork and the current canvas are never evicted by memory pressure. */
     private fun trimBranchIfNeededLocked(branchId: String) {
         val branch = branches[branchId] ?: return
         val lineage = collectLineageLocked(branch.headCommitId)
-        if (lineage.size <= maxCommitsPerBranch + 1) return
-        // Keep root (0), all branch fork points, and the most recent commits
-        val protectedIds = HashSet<Int>().apply {
-            add(0)
-            add(currentCommitId)
+        if (lineage.size<=maxCommitsPerBranch+1 && retainedBytes<=historyBudget) return
+        val keep = HashSet<Int>().apply {
+            add(0);add(currentCommitId)
             for (b in branches.values) {
-                add(b.headCommitId)
-                add(b.forkedFromCommitId)
+                add(b.headCommitId);add(b.forkedFromCommitId)
             }
         }
-        val removable = lineage.firstOrNull { it.id !in protectedIds && it.parentId != null } ?: return
-        val child = lineage.firstOrNull { it.parentId == removable.id } ?: return
-        commits[child.id] = child.copy(parentId = removable.parentId)
-        commits.remove(removable.id)
+        fun remove(node: CanvasCommit) {
+            for (entry in commits.entries) {
+                if (entry.value.parentId==node.id) entry.setValue(entry.value.copy(parentId=node.parentId))
+            }
+            commits.remove(node.id)
+            account(node,-1)
+        }
+        if (lineage.size>maxCommitsPerBranch+1) {
+            lineage.firstOrNull { it.id !in keep }?.let(::remove)
+        }
+        while (retainedBytes>historyBudget) {
+            val oldest=commits.values.firstOrNull { it.id !in keep } ?: break
+            remove(oldest)
+        }
     }
 
     private fun pruneUnreachableCommitsLocked() {
@@ -271,7 +326,11 @@ class CreativeTimelineGraph(
         }
         val it = commits.keys.iterator()
         while (it.hasNext()) {
-            if (it.next() !in reachable) it.remove()
+            val id=it.next()
+            if (id !in reachable) {
+                commits[id]?.let { c -> account(c,-1) }
+                it.remove()
+            }
         }
     }
 
@@ -286,6 +345,7 @@ class CreativeTimelineGraph(
             activeBranchHistory = history,
             currentIndexInBranch = idx,
             totalCommitCount = commits.size,
+            editNeedsFreeBranch = currentCommitId != activeHead && branches.size >= maxBranches,
         )
     }
 

@@ -1,70 +1,76 @@
-# BlankCanvas（白界涂鸦 / 白幕争锋）
+# 零色空间　BlankCanvas Studio
 
-> **参赛赛道**：[PICO Space Program 2026 中国区开发者大赛](https://spaceprogram-cn.picoxr.com/) — PICO Spatial 空间应用赛道  
-> **目标平台**：PICO OS 6 / PICO Space Pro（Android Studio + Kotlin Compose + PICO Spatial SDK `6.3.4`）  
-> **开源协议**：Apache-2.0（内置自定义房间导入接口与自定义喷头规则扩展接口，欢迎二次开发）
+把房间变成可以涂色的立体画布。沿着桌沿画一条会发光的藤蔓，只给椅垫换一种颜色，或在空中画出一条绕过家具的星河。第一次画错了也可以撤销，保存后还能回到作品继续画。
 
----
+[使用指南](docs/STUDIO_GUIDE_ZH.md) · [电脑重建](scripts/pc_rebuild.md) · [历史问题与回归](docs/QA_ACCEPTANCE_CHECKLIST.md) · [应用源码许可](LICENSE)
 
-## 项目简介
+![海滨画室离线模型预览](docs/atelier.png)
 
-**BlankCanvas** 是一款基于 **Spatial Mesh 空间网格** 与 **多窗口协同** 的 MR 创意涂鸦与轻竞技空间应用。进入应用后，用户所处的真实房间（真机 `MeshTrackingManager`）或高精度细分标准演练白模房间（PICO Emulator）会瞬间重构为 **“纯白表面 + 深色几何轮廓线”** 的极简白界画布：
+*以上是由同一份画室模型直接渲染的构图示意。实际视角、色调与手势交互取决于运行设备。*
 
-1. **自由涂鸦模式（Creative Canvas）**
-   - 手柄 / 手势 / 模拟器射线瞄准任意物体表面连续喷涂，伴随 3D 飞溅粒子与 `ObjectAudioComponent` 空间音效。
-   - 支持 **精准笔刷 / 散弹喷雾 / 颜料炸弹** 三种喷头形态与 **小 / 中 / 大** 三档尺寸，内置 10 色高饱和调色盘 + 漂白橡皮。
-   - **语义一键填色（亮点）**：基于逐顶点 `SemanticCategory`（自动映射真机 `SemanticLabelType`），开启后点击书桌、沙发、墙面或地面即可瞬间整块染色。
-   - 支持一键 **漂白重置** 与 **本地 JSON 空间涂色快照保存 / 载入**。
-2. **白界争锋模式（90s Player vs AI Territory Battle）**
-   - 玩家（电光青）vs 1–2 只发光 3D **AI 颜料精灵**（霓虹品红）展开 90 秒限时占地战，支持 3 档难度与 3 套阵营配色。
-   - 玩家颜料枪直接命中 AI 精灵累计 **3 次** 触发 **“颜料爆裂（Paint Burst）”**——精灵眩晕 3 秒并在原地炸出大片玩家阵营颜色！
-   - 基于所有可涂色三角形的 **真实几何面积（$A_i = \frac{1}{2}|(v_1-v_0)\times(v_2-v_0)|$）** 进行 $O(1)$ 增量统计，结束后弹出 S/A/B/C 结算窗并释放空间礼花粒子。
+## 两条创作路径
 
----
+- **自己的房间**　授权空间数据后环顾四周，直接锁定已有网格或开启行走精扫。深度和位姿可在头显融合，也可通过 USB 交给自己的电脑。走动过程中发现的桌面物件需要先预览，确认后加入画布。局部补面和桌上物件有独立的取景模式。
+- **海滨画室**　点开场拱窗即可进入。场景包含 62 个可绘物件、307 个分区和独立海景。可以切换原色或白模、给部件换材质、通过双手缩放和转动只读沙盘。空间权限不可用时仍能创作。
+- **相同的工具**　支持手柄、手部追踪、贴面与空中笔迹、图层、画板、选区编辑、整件和部件填色、材质笔、动态笔迹、作品库与导出。工具箱、结果与作品窗口独立于画布。另含经典占地与精准射击。
 
-## 多窗口空间 UI 架构（Cloud Crystal 质感）
+## Vibe Lab 构建
 
-采用 `DefaultStage`（Full Space 3D 主空间）+ 3 个独立 `WindowContainer`（Jetpack Compose + `PicoTheme` + `backgroundMaterial` + `Vibrant`）：
+仓库根目录包含可执行的 Gradle Wrapper。标准 Android 构建使用原生深度、本机融合与可选 USB 电脑重建，不需要私钥、相机照片、模型下载脚本或本地配置文件。使用 `./gradlew :app:assembleDebug` 或 `./gradlew :app:assembleRelease`。Release 产物由分发方签名。首次体验可以直接进入海滨画室。选择扫描自己的房间时才会请求空间权限。
 
-| 空间容器 | ID | 职责 |
-|---|---|---|
-| **白界主空间** | `BlankCanvasStage` (`DefaultStage`) | 双层白模与轮廓渲染、实时动态顶点色更新、飞溅粒子、AI 颜料精灵、空间音效 |
-| **工具箱窗** | `blankcanvas_toolbox` | 模式切换、10 色调色盘、喷头/尺寸、语义一键填色、漂白重置、模拟器/真机网格源切换 |
-| **战况与语义仪表盘窗** | `blankcanvas_hud` | 90 秒倒计时、双方涂色面积实时拔河进度条、AI 精灵命中/眩晕状态、分语义（墙面/地面/桌面/家具）面积进度 |
-| **结算与画廊窗** | `blankcanvas_result` | 胜负与 S/A/B/C 评级、再来一局、本地 JSON 空间作品快照保存/读取/删除 |
+额外的 NVIDIA 双目深度校验走独立的 contour 构建，模型与许可获取方式见下文。它不影响标准构建的创作、材料和保存功能。
 
----
+## 快速构建
 
-## 快速构建与运行
+准备 JDK 17、Android SDK 35、Platform Tools 和 Android Build Tools 35。使用项目内 Gradle 8.10.2 Wrapper。设置 `JAVA_HOME` 与 `ANDROID_HOME`，也可用 Android Studio 打开项目。首次解析 Gradle、AndroidX 和 PICO Spatial SDK 6.3.4 依赖需要访问配置的仓库，已有完整缓存时可加 `--offline`。以下命令在仓库根目录用 PowerShell 执行。
 
-### 环境要求
-- Android Studio Ladybug / Meerkat 或更高版本 + JDK 11–21
-- Android SDK `compileSdk = 35`
-- PICO Spatial SDK `6.3.4`（已配置 Volcengine Maven 仓库，Gradle 自动拉取）
+| 用途 | 命令 | 包名 |
+| --- | --- | --- |
+| 开发、轻量回归 | `.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug` | `com.blankcanvas.spatial` |
+| 模拟器体验 | `.\gradlew.bat :app:assembleBenchmark` | `com.blankcanvas.spatial` |
+| 含可选双目模型的真机试用 | `.\gradlew.bat :app:testContourUnitTest :app:assembleContour` | `com.blankcanvas.spatial.contour` |
+| 独立签名发行 | `.\scripts\build_distribution.ps1` | `com.blankcanvas.spatial.studio` |
 
-### 命令行构建与单元测试
-```bash
-# 运行全部核心模块单元测试（空间哈希、精确面积统计、语义填色、JSON 快照、OBJ/JSON 导入、AI 精灵与对战状态机）
-./gradlew testDebugUnitTest
+调试包与体验包使用同一应用目录，安装时先保存作品。试用和发行版各有独立的数据目录和授权。模拟器请把 `PICO_EMULATOR_DIR` 设为含 `start-emulator.bat` 的安装目录，再双击 [Play-BlankCanvas.cmd](Play-BlankCanvas.cmd)。也可手动安装 `app/build/outputs/apk/<构建类型>/` 对应的 APK。
 
-# 构建 PICO OS 6 / PICO Space Pro Debug APK
-./gradlew assembleDebug
+### 本地双目模型
+
+普通开发包无需双目模型。构建 contour 或发行版前先运行 `python scripts/prepare_stereo.py` 校验离线文件。若仅取得代码，可运行 `python scripts/prepare_stereo.py --fetch`，按固定版本下载并核对模型与运行库。目录为 `verification/stereo-feasibility/`。这两份二进制文件从 Git 排除，开源前请保留下载脚本和 [第三方声明](app/src/contour/assets/legal/Notice.txt)。
+
+### 独立签名
+
+第一次为自己的分发渠道签名时，在 Windows 下执行 `.\scripts\build_distribution.ps1 -NewKey`。会创建专用 PKCS12 密钥，并用当前 Windows 账户保护口令。输出为 `app/build/distribution/BlankCanvas-Studio.apk`。再次打包时省略 `-NewKey`。保留原签名和可解密口令，单独妥善备份，避免随源码或安装包分发。已有发行密钥可用别名 `studio` 和环境变量 `STUDIO_SIGNING_FILE`、`STUDIO_SIGNING_PASSWORD`，直接运行 `.\gradlew.bat -PstudioDistribution :app:assembleContour`。签名不包含商店上传或发布。
+
+### 设备回归
+
+```powershell
+.\gradlew.bat --max-workers=1 -PstudioProbe :app:assembleContour :app:assembleContourAndroidTest
+python scripts/check_headset.py YOUR_SERIAL atelier.log --profile atelier --install
+python scripts/check_headset.py YOUR_SERIAL lab.log --profile lab
+python scripts/check_headset.py YOUR_SERIAL pc.log --profile pc --pc-fixture exact
 ```
-生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`，可直接安装至 **PICO Emulator** 或 **PICO Space Pro** 真机运行。
 
-### 模拟器与真机无缝切换
-- **PICO Emulator**：启动后自动检测模拟器环境，立即加载 `MockRoomMeshSource` 高密度细分标准房间（书桌、沙发、座椅、落地灯、书架、墙面、地面、天花板）。
-- **PICO Space Pro 真机**：启动时自动申请 `com.picovr.permission.SPATIAL_DATA` 权限，接入 `MeshTrackingManager` + `MeshAnchor`（实时读取 `vertices`、`indices` 与 `semantics`），点击工具箱「锁定空间」后冻结网格并释放感知算力。
-- 工具箱底部亦支持随时手动切换：**自动检测 / 演练房间 / 真机网格 / 画廊 JSON**。
+测试前先保存并退出试用包，确保设备由测试独占。各项分开运行，首次加 `--install`。画室会唤醒屏幕。lab 验证大墙、整屋、桌上物件与无桌面预检。电脑测试等待时，在另一终端按 [本地工具](scripts/pc_rebuild.md) 说明输入本次编号。用 `--pc-fixture jitter` 可检验固定扰动。这三个配置仅使用虚拟场景或合成深度，无法证明真实房间的精度和佩戴手感。测试后按 [设备用电约定](AGENTS.md) 熄屏。发行版不包含测试入口。
 
----
+## 工程结构
+
+| 目录 | 主要职责 |
+| --- | --- |
+| `app/src/main/java/com/blankcanvas/spatial/core/scan` | 取景、房间对齐、桌面候选、临时预览和电脑回传校验 |
+| `core/mesh`、`core/paint` | 画布、命中、连通分区、表面材质、精细笔触和作品格式 |
+| `ui/stage`、`ui` | 手部与手柄输入、空间面板、作品和交互控件 |
+| `app/src/contour` | 可选本地推理与随包声明 |
+| `app/src/test`、`app/src/studioProbe` | JVM 单元测试与隔离设备验证 |
+| [画室生成器](authoring/atelier/BUILD.md)、[图标生成器](authoring/icon/README.md) | 原创离线建模、光照、场景预览和图标导出 |
+
+真实房间有遮挡、镜面、薄结构和小物件漏检风险。动态感知属于试验功能。录入、保存和导出前请留意环境中可能包含的个人信息。电脑重建使用本地文件和授权的 USB 设备，无需云端服务。应用网络权限供主动发起的局域网对战使用。
 
 ## 开源二次开发指南
 
 ### 1. 导入自定义 `.obj` 或 JSON 房间网格
-使用 [`CustomRoomLoader`](app/src/main/java/com/blankcanvas/spatial/core/mesh/CustomRoomLoader.kt) 可将任意自定义空间导入为可涂色白界房间：
+使用 [`CustomRoomLoader`](app/src/main/java/com/blankcanvas/spatial/core/mesh/CustomRoomLoader.kt) 可在代码中配置可涂色房间。
 
-- **声明式 JSON 房间**（参考内置示例 [`app/src/main/assets/rooms/gallery_studio.json`](app/src/main/assets/rooms/gallery_studio.json)）：
+- **声明式 JSON 房间**（参考内置示例 [`app/src/main/assets/rooms/gallery_studio.json`](app/src/main/assets/rooms/gallery_studio.json)）
   ```json
   {
     "roomName": "My Custom Studio",
@@ -75,11 +81,11 @@
   }
   ```
   调用 `CustomRoomLoader.parseRoomJson(jsonText)` 即可获得均匀细分、自带轮廓线与语义标签的 `List<SpatialMeshChunkData>`。
-- **Wavefront `.obj` 模型**：
-  在 `.obj` 中用 `o` 或 `g` 命名语义分组（如 `o table_main`、`g wall_left`），调用 `CustomRoomLoader.parseObjMesh(objText, maxEdgeLength = 0.12f)`，引擎会自动对大三角形进行重心细分并识别语义标签。
+- **Wavefront `.obj` 模型**
+  在 `.obj` 中用 `o` 或 `g` 命名语义分组（如 `o table_main`、`g wall_left`），调用 `CustomRoomLoader.parseObjMesh(objText, maxEdgeLength = 0.12f)`，引擎会自动对大三角形进行重心细分并识别语义标签。子分组只有材质名时会回退到所属对象名，同名材质可以分别用于不同对象。JSON 优先读取 `label`，未提供时尝试从 `id` 识别。
 
 ### 2. 新增自定义喷头 / 笔刷规则
-实现 [`BrushRule`](app/src/main/java/com/blankcanvas/spatial/core/paint/PaintTypes.kt) 函数式接口并注册到 `VertexPaintEngine`：
+实现 [`BrushRule`](app/src/main/java/com/blankcanvas/spatial/core/paint/PaintTypes.kt) 函数式接口并注册到 `VertexPaintEngine`。
 ```kotlin
 val ringStampRule = BrushRule { impactPos, vertexPos, radiusMeters, _ ->
     val dist = (vertexPos - impactPos).length()
@@ -87,12 +93,3 @@ val ringStampRule = BrushRule { impactPos, vertexPos, radiusMeters, _ ->
 }
 BlankCanvasCoordinator.paintEngine.registerBrushRule(BrushType.PRECISION, ringStampRule)
 ```
-
----
-
-## 60 秒路演演示脚本参考
-
-1. `0–10s`：启动进入纯白轮廓空间，展示三块 Cloud Crystal 毛玻璃空间窗口协同排布。
-2. `10–25s`：自由涂鸦模式，展示射线喷涂飞溅粒子 + 切换明黄色开启 **语义一键填色** 一秒染亮整张白桌。
-3. `25–50s`：切入 **白界争锋**，与霓虹品红 AI 颜料精灵激烈占地，连续命中 3 次触发 **颜料爆裂** 眩晕与大片反杀，右上角仪表盘实时跳动真实面积百分比。
-4. `50–60s`：结算弹出 S 级评价窗与空间礼花，演示保存 JSON 快照与真机 `MeshTrackingManager` 无缝兼容架构。

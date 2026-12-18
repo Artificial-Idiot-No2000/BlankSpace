@@ -17,18 +17,9 @@ import com.pico.spatial.ui.platform.resize.CaptionBarType
 import com.pico.spatial.ui.platform.resize.ContainerResizeType
 
 /**
- * Multi-window spatial container declaration for BlankCanvas:
- *
- * - **DefaultStage (`BlankCanvasStage`)**: Full Space MR 3D white-outline room canvas,
- *   dynamic vertex-painted meshes, splash particle FX, AI Paint Spirits, and 3D spatial audio.
- * - **WindowContainer 1 (`WINDOW_TOOLBOX_ID`)**: Floating Cloud Crystal Studio Toolbox
- *   (mode switch, 10-color palette, brush size/type, semantic one-click fill, bleach reset,
- *   mesh source switcher, and emulator quick-spray controls).
- * - **WindowContainer 2 (`WINDOW_HUD_ID`)**: Floating Battle & Semantic Area Dashboard
- *   (90s countdown, live tug-of-war territory bar, AI spirit hit/stun tracker, and exact m²
- *   semantic breakdown for Walls / Floor / Desk / Furniture).
- * - **WindowContainer 3 (`WINDOW_RESULT_ID`)**: On-demand Match Settlement & Snapshot Gallery
- *   (S/A/B/C rank summary, rematch trigger, and JSON artwork snapshot save/load/delete).
+ * The main stage owns the room, artwork, targets and head-anchored controls.
+ * Tools and results are optional windows. Keeping the live status in the stage
+ * removes the need for a third window while painting or playing.
  */
 fun mainApp(scope: SpatialAppScope) =
     with(scope) {
@@ -39,18 +30,18 @@ fun mainApp(scope: SpatialAppScope) =
             }
         }
 
-        // Window 1: Studio Toolbox (Left-Front, Obsidian Studio Glass)
+        // Use the OS rounded backing surface as well as the Compose clip.
         WindowContainer(
             id = WINDOW_TOOLBOX_ID,
             form = Form.Planar,
-            defaultSize = WindowContainerSize(width = 450.dp, height = 620.dp),
+            defaultSize = WindowContainerSize(width = 656.dp, height = 532.dp),
             resizeType = ContainerResizeType.ContentSize,
             enableMaterialBackground = true,
             worldScale = WorldScale.Dynamic,
         ) {
             PicoTheme {
                 ToolboxWindowContent(
-                    modifier = Modifier.windowConstraints(width = 450.dp, height = 620.dp),
+                    modifier = Modifier.windowConstraints(width = 656.dp, height = 532.dp),
                 )
             }
         }
@@ -59,14 +50,14 @@ fun mainApp(scope: SpatialAppScope) =
         WindowContainer(
             id = WINDOW_RESULT_ID,
             form = Form.Planar,
-            defaultSize = WindowContainerSize(width = 600.dp, height = 620.dp),
+            defaultSize = WindowContainerSize(width = 656.dp, height = 532.dp),
             resizeType = ContainerResizeType.ContentSize,
             enableMaterialBackground = true,
             worldScale = WorldScale.Dynamic,
         ) {
             PicoTheme {
                 ResultWindowContent(
-                    modifier = Modifier.windowConstraints(width = 600.dp, height = 620.dp),
+                    modifier = Modifier.windowConstraints(width = 656.dp, height = 532.dp),
                 )
             }
         }
