@@ -44,7 +44,7 @@
 | **BUG-029** | 创作历史 | 清空、载入或开局会重置时间线 | BlankCanvasCoordinator 将清空和载入作为步骤，开局不重置创作分支，回到创作时恢复原节点 | 画一笔后开局，结算返回比较同一区域，检查撤销和重做。清空、载入后也应可回退 | 已验证对局往返、清空撤销、载入撤销与重做 | 2026-12-14 Debug |
 | **BUG-030** | 涂色面积 | 还原精细笔迹后在原位涂色会重复累计，分类面积丢失 | SurfacePaintCanvas 和 PaintSnapshotCodec v3 保存覆盖格坐标、归属和分类。旧格式保留已有总量 | restoredCellsRetainOwnershipAndDoNotDoubleCountRepainting 检查同色重涂、对方覆盖、分类面积及无格数据的兼容路径 | 单测通过 | 2026-12-14 Debug |
 | **BUG-031** | 对局反馈 | 倒计时提前显示零、精灵眩晕秒数不更新、开局后仍能改规则 | BattleStateMachine 按显示秒数发布更新，对战中固定配置，结算条显示全房间占比 | battleLocksRulesAndCountsDownUntilActualFinish 检查最后一秒、眩晕与重开状态 | 单测通过 2026-12-18 倒计时期间 打开菜单时 playing 仍为 false，旧逻辑不会暂停。改用 BattleUiState.canPause 覆盖倒计时与正式对局并排除结算等待。MatchPlayTest 在两种玩法分别暂停 45 秒并恢复，倒计时和游戏时长不流失。未做双头显联机复测。 765a783c 模拟器进程 3904，经典占地暂停约 11 秒后仍剩 13 秒，两次截图散列相同。精准射击[准备阶段暂停](../verification/ux-1218/765a783c/precision-countdown.png)后等待约 20 秒仍剩 30 秒。另复现[凝时重复显示](../verification/ux-1218/765a783c/classic-resumed.png)，首次反馈使用固定 6 秒，可能和更新中的倒计时冲突。 3494db55 模拟器在准备阶段[暂停](../verification/ux-1218/3494db55/c-pause.png)，[间隔至少 6 秒](../verification/ux-1218/3494db55/c-still.png)的整张截图哈希一致，仍为 30 秒。增益改为效果提示和单个计时，[扩彩 6 秒](../verification/ux-1218/3494db55/c-bonus.png)后[剩 2 秒](../verification/ux-1218/3494db55/c-continue.png)。 | 2026-12-14 Debug |
-| **BUG-032** | 扫描引导 | 圆环和标题进度短暂不一致，没有网格时可以直接锁定 | 两处文字读取同一状态，仅进度条做动画。ScanGuideTracker 从零开始，Coordinator 等待有效网格 | 无网格时检查等待提示，有网格后查看圆环和标题，再锁定 | 单测及模拟器抽查 2026-12-18 [真机首次启动](../verification/precision-scan/iris1-hmd.log)有 4 个平面，物体网格为 0，界面仍允许不加区分地锁定。旧进度只记每块第一次观测，移除后仍显示覆盖，高处墙面还会计成天花板。调整为替换本块和删除被撤回的观测，区分仅有平面和三角网格。 2026-12-18 [模拟器引导](../verification/precision-scan/ui/r2ready.png)和[首次短按后](../verification/precision-scan/ui/r2first.png)。未佩戴真机回调仍可能只提供几个平面，见 BUG-116。 | 2026-12-14 Debug |
+| **BUG-032** | 扫描引导 | 圆环和标题进度短暂不一致，没有网格时可以直接锁定 | 两处文字读取同一状态，仅进度条做动画。ScanGuideTracker 从零开始，Coordinator 等待有效网格 | 无网格时检查等待提示，有网格后查看圆环和标题，再锁定 | 单测及模拟器抽查 2026-12-18 [真机首次启动](../verification/precision-scan/iris1-hmd.log)有 4 个平面，物体网格为 0，界面仍允许不加区分地锁定。旧进度只记每块第一次观测，移除后仍显示覆盖，高处墙面还会计成天花板。调整为替换本块和删除被撤回的观测，区分仅有平面和三角网格。 2026-12-18 [模拟器引导](../verification/precision-scan/ui/r2ready.png)和[首次短按后](../verification/precision-scan/ui/r2first.png)。未佩戴真机回调仍可能只提供几个平面，见 BUG-116。 12 月 19 日 00:41 体验版 395ebbf2，真人行走时表示不知道该扫哪。已有系统网格方向环与精扫采集条件并列，达到 180 个视角后仍会替换部分采样，需解释下一步。 12 月 19 日行走精扫增加方向与视差提示。真实保留帧产生单一金环，迟到或丢帧时隐藏。第 181 帧替换、只转头和补视角已做合成轨迹回放。实际佩戴舒适度待测。 从首页主动选择扫描房间，获得空间权限且出现真实取景栏后默认进入一次引导精扫，可切回快速扫描。自动续接、恢复前台、切房间和撤权不能发起此请求。 使用指南对齐当前金环、补看和快速扫描操作。继续排查旧教程提示中的右侧按钮。 | 2026-12-14 Debug |
 | **BUG-033** | 二次开局 | 第二局菜单不关闭，倒计时空转，结算零笔迹，出现输入超时 | 开局原先在生成精灵前进入 ACTIVE，并跨局保存局部模型资源。AISpiritSystem 改为每局创建模型，Coordinator 将准备工作移出按钮事件，创建成功后再开始计时 | 在同一进程完成两局。核对两次开始、结束、非零三角形数、结算图和系统 ANR 事件 | 通过（三局，含静音复开） | 2026-12-14 Debug |
 | **BUG-034** | 满画布保护 | 长时间绘制会循环覆盖首批笔迹 | SurfacePaintBuffer 只复用已擦除的槽位，容量不足时终止本次写入。HUD 显示容量提醒 | ArtworkSafetyTest 校验 14,000 次采样与旧点保留 | 单测通过 | 四阶段 |
 | **BUG-035** | 草稿安全 | 退出、快速重锁或写入中断可能导致作品丢失或错载 | WorkLibrary 合并待写修订，PaintSnapshotStorage 原子写入，按房间标识与几何检查兼容性 | WorkLibraryTest 模拟重锁、慢写和损坏。模拟器重进后尝试恢复与撤销 | 单测和模拟器抽查。第 38 轮另发现同房间换会话时识别旧作失败，见 BUG-106 2026-12-18 定向复查发现换房、重扫和载入可能在异步保存失败前清掉状态，清空后继续绘画也会复用旧草稿。WorkLibrary.afterSaved 等待当前修订写入，新编辑和退后台取消原请求，失败重试只写入。清空后轮换草稿编号。新增 WorkLibraryTest 失败、重入与连续编辑检查，未在头显制造磁盘写满。 独立 Debug 构建下 WorkLibraryTest 11 项和 GallerySafetyTest 4 项通过，包括模拟目录写失败、重复点击、操作被新编辑或后台打断、重试及清空分稿。 后续定向复测在手动保存、作品读取中途模拟退后台，旧实现仍跳转并载入。修复后只完成磁盘操作，取消过期的切房、载入与插入请求，保留另存副本。WorkLibraryTest 17 项通过，含移入回收站前写入最新一笔及清空后分稿。实际系统切换待复测。 3494db55 模拟器在画廊[写入草稿](../verification/ux-1218/3494db55/g-history.png)，切换练习房间后回到画廊，[恢复提示](../verification/ux-1218/3494db55/gallery-reopen.png)只在关闭菜单后出现。[恢复](../verification/ux-1218/3494db55/g-loaded-check.png)后 454 列保持连续，原 13647 个青色像素都在，边缘另有 31 个像素因底色变化达到阈值。返回自动检测后[卧室提示仍在](../verification/ux-1218/3494db55/recovered-bedroom.png)，未载入已有卧室草稿。 975335f4 模拟器保留数据升级后，卧室选稍后，切到画廊后恢复 3494db55 的[测试草稿](../verification/ux-1218/975335f4/before.png)，[原图 13647 个青色像素无丢失](../verification/ux-1218/975335f4/restored.json)，跨 454 列无间隙，边缘增加 6 像素。切回[卧室](../verification/ux-1218/975335f4/back-bedroom.png)仍有恢复提示。 5ca775c9 模拟器再次原地升级后[恢复画廊草稿](../verification/ux-1218/5ca775c9/restored.json)，对照 3494db55 初始折线的 13647 个青色像素，缺失与新增均为 0。切回[卧室](../verification/ux-1218/5ca775c9/room-back.png)仍提示恢复。 | 四阶段 |
@@ -64,7 +64,7 @@
 | **BUG-049** | 低内存退出 | 3072 MB 模拟器内存紧张，锁定房间时 Android 回收应用 | 笔迹几何按页分配，回收空页，小内存设备先释放临时预览和延后色盘创建 | 重测冷启动、锁定、分类数据、跨页绘画和回收后撤销 | 3 GB 冷启动仍有风险，见复测记录 第 28 轮 3 GB 进程 8078 在注册场景时被系统 LOW_MEMORY 回收，退出记录 RSS 183 MB，未到扫描阶段。第二次进程 8603 持续超过 40 分钟，会话记录见 stats28.json。保留 4 GB 启动默认值。 12 月 19 日 00:02，模拟器 3072 MiB 首启在首帧前被系统 LOW_MEMORY 回收。再次启动成功。启动脚本增加一次延迟重试，实际退出记录同进程匹配，另两个 PID 不触发，尚未自动复现重试流程。 | 四阶段 |
 | **BUG-050** | 草稿重复 | 每次载入都会新增同内容的副本，挤占恢复位置 | 读取时关闭自动写入，在下一次编辑才新建草稿。换主题后包含画作的草稿同步更新 | WorkLibraryTest 反复打开后确认原作未改动，继续编辑单独保存 | 单测通过 | 四阶段 |
 | **BUG-051** | 首个增益出现时的卡顿 | 经典占地进行中创建第一块靶面，曾记录 509 毫秒对战阶段峰值 | 选择玩法时提前准备首个外观，连续射击和暂停后复用网格，分开统计落漆、精灵和靶面耗时 | 测试两种玩法的默认外观，确认每种增益边缘和中心完整，比较首次出现时的帧间隔 | 模拟器已复测，靶面峰值 5.9 毫秒 | 四阶段 |
-| **BUG-052** | 快速画线 | 端点可见但中间拐点丢失，模拟器首次加载触感服务时多个输入被合并 | 仅头显调用震动，读取同一手势的历史点并做网格校验，快画检查加入路径偏差 | 对照 1,050 毫秒折线、撤销重做、历史时间和异常坐标 | 第十四轮默认速度连续三次、快速和较慢各一次通过 第 28 轮 3 GB、合成器中位 5 FPS，1,050 毫秒路径只收到 6 次输入，20 像素内占比 57.6%，漏一个转折，5,525 个像素撤销重做一致。保留 [原结果](../verification/studio-launch/canvas-Q28.json)。 第 30 轮 4 GB，在合成器中位 7 FPS 时路径可见 82.2%，符合 20 像素阈值的占 59.5%。见 [canvas-Q30](../verification/studio-launch/canvas-Q30.json)。 | 四阶段 |
+| **BUG-052** | 快速画线 | 端点可见但中间拐点丢失，模拟器首次加载触感服务时多个输入被合并 | 仅头显调用震动，读取同一手势的历史点并做网格校验，快画检查加入路径偏差 | 对照 1,050 毫秒折线、撤销重做、历史时间和异常坐标 | 第十四轮默认速度连续三次、快速和较慢各一次通过 第 28 轮 3 GB、合成器中位 5 FPS，1,050 毫秒路径只收到 6 次输入，20 像素内占比 57.6%，漏一个转折，5,525 个像素撤销重做一致。保留 [原结果](../verification/studio-launch/canvas-Q28.json)。 第 30 轮 4 GB，在合成器中位 7 FPS 时路径可见 82.2%，符合 20 像素阈值的占 59.5%。见 [canvas-Q30](../verification/studio-launch/canvas-Q30.json)。 c6568180 模拟器快画出现额外线段，重做可见。与本条历史缺点表现不同，另记 BUG-153。 | 四阶段 |
 | **BUG-053** | 笔迹提交 | 主线程同步笔迹等待达 206 毫秒 | 模拟器单页后台提交，合并后续改动，拒写降级，旧画布上传完成后不再重新挂载 | 模拟 SDK 慢写、失败、撤销和替换，对战后比较原画 | 单测和模拟器通过，仍有偶发慢帧。第 42 轮 21 时 36 分至 38 分连续输入期间，4 秒窗口最低 32.2 帧，该窗口 inkMaxUs 为 38882、soundMaxUs 为 102。该时段笔迹阶段最高 53.25 毫秒，包含提交与页准备。该段在自动脚本之外，具体触发条件仍待定位，不能据此认定旧同步写回退。[原始窗口](../verification/studio-launch/q42-hour.log) | 四阶段 |
 | **BUG-054** | 长按误退 | 一次 484 毫秒按压退回两步 | 撤销和重做都在按下时走一步，0.8 秒后再重复，显示按住进度 | 对比短按、持续按住、释放停止和恢复慢帧 | 见第十五轮复测。第 30 轮 715 毫秒按住撤销从第 3 步直接到第 1 步，[底色和圆均消失](../verification/studio-launch/studio30/undo-released.png)。填色后一次 310 毫秒按压也退两步，需排查按钮重新进入及松手事件滞后。 | 四阶段 |
 | **BUG-055** | 空间选中态 | 底栏撤销与重做悬停时出现直角框，和外层圆角冲突 | StudioKit.studioTarget 先按控件形状裁剪再启用空间悬停，禁用态跳过悬停。底栏用胶囊，工具箱用圆形 | 逐一悬停、短按、长按、移出，检查底栏、工具箱、色块、选项卡、图层、队伍及作品卡的轮廓和禁用态 | 代码检查完成，底栏按压和禁用态模拟器通过，其他场景待逐项实测 | 房间精修 |
@@ -72,7 +72,7 @@
 | **BUG-057** | 近看主题 | 壁画与星盘近看模糊，布料花纹干扰画作 | ProceduralStyleTextures 将主壁画与星图、罗盘各轴采样翻倍，调整釉面和织物细纹 | 三套主题贴近观察远山、帆船、星轨及接缝，往返切换检查内存和原画 | 三套主题默认距离复测，头显近看待验证 | 房间精修 |
 | **BUG-058** | 场景层次 | 房间主要依靠贴图，缺少视差和前后层次 | MobileGeometry 生成三套立体吊饰，RoomMobile 只展示当前主题，检查挂点与视线 | 检查吊饰开关、低顶和近处遮挡，进入透视、对战、作品预览时隐藏，重扫后无残留，确认不截获绘画 | 三套模型、开关及返回基础风格通过，其他模式仅核对代码 | 房间精修 |
 | **BUG-059** | 工具箱可读性 | 旧主面板文字密集，常用画笔与低频设置挤在同一列，选笔后必须试画 | ToolboxWindowActivity 按用途分页，保留笔触、线宽和选中预览 | 小视窗及左右手操作各页，核对选中状态、字号、对齐和遮挡 | [历史复测](../verification/studio/REPORT.md) 2026-12-18 二次确认改为居中短卡，按钮标明具体操作，图层使用实际名称，清除时区分可撤销内容与重扫会失去的历史。操作前重新核对画布版本。待复核佩戴时的字号、对齐及点击。 3494db55 模拟器[创作时间线](../verification/ux-1218/3494db55/g-history.png)显示主线和草稿时间。[清空确认](../verification/ux-1218/3494db55/g-ask-clear.png)居中，[取消](../verification/ux-1218/3494db55/g-kept.png)保留画面。说明末尾两个字单独换行，另见 BUG-133。 975335f4 模拟器[清空确认](../verification/ux-1218/975335f4/ask-clear.png)说明可在一行完整显示，点[取消](../verification/ux-1218/975335f4/kept.png)后笔迹与原图青色掩码一致。 | 空间工作室 |
-| **BUG-060** | 空间色盘 | 旧圆环难以区分当前颜色、工具和可操作范围 | 独立的立体托盘、色块和选中标志，空隙也拦截穿透 | 分别点选色块、工具、空隙和关闭区，比较后方画布 | [历史复测](../verification/palette/REPORT.md)。第 27 轮教学中首次 427 ms 点按未切紫色，重新瞄准并延长后成功，待复测快速点按。 2026-12-18 23:07 体验时系统捏合及指枪均不能选色。系统事件曾在真机提前返回，实体按键缺少碰撞体。试用包 f444291a 为 18 个实体键接入独立命中、指尖进出保护与 12 色底栏，见 atelier4.log 的 keyCollisions、targetKeyOnly、gunSelectsOnly。真机自动输入，待真人复查。 体验版 395ebbf2 在 B3110 验证色盘碰撞和单键命中。atelier6.log 的 paletteGun 为步骤名，不能单据此判定真人指枪选色。 | 色盘改版 |
+| **BUG-060** | 空间色盘 | 旧圆环难以区分当前颜色、工具和可操作范围 | 独立的立体托盘、色块和选中标志，空隙也拦截穿透 | 分别点选色块、工具、空隙和关闭区，比较后方画布 | [历史复测](../verification/palette/REPORT.md)。第 27 轮教学中首次 427 ms 点按未切紫色，重新瞄准并延长后成功，待复测快速点按。 2026-12-18 23:07 体验时系统捏合及指枪均不能选色。系统事件曾在真机提前返回，实体按键缺少碰撞体。试用包 f444291a 为 18 个实体键接入独立命中、指尖进出保护与 12 色底栏，见 atelier4.log 的 keyCollisions、targetKeyOnly、gunSelectsOnly。真机自动输入，待真人复查。 体验版 395ebbf2 在 B3110 验证色盘碰撞和单键命中。atelier6.log 的 paletteGun 为步骤名，不能单据此判定真人指枪选色。 12 月 19 日反馈色盘字样发糊。候选放大烘焙字号、增强字色对比、缩短展开距离，保留命中范围。尚需真机复测。 | 色盘改版 |
 | **BUG-061** | 色盘掉帧 | 每次切换重建贴图导致掉帧 | 预绘色样，仅更新有变化的按键 | 往返切换六组色样，记录帧间隔和纹理上传 | [历史复测](../verification/palette/REPORT.md) 12 月 18 日模拟器 06dee265 低内存场景首开等待约 3 秒，纹理上传 1.614 秒。再次打开更快。 模拟器 2fd42fff 预热在首次点色盘前完成，此次点击后约 0.42 秒截图已展开。 | 色盘改版 |
 | **BUG-062** | 锁定停顿 | 锁定房间时主线程组装网格曾耗时 621 毫秒，帧回调内计时遗漏 | 扫描时准备数据，分批提交，分段记录锁定耗时 | 分别记录停止扫描、队列、组装、碰撞准备和第一帧可用时间 | [早期记录](../verification/latency/REPORT.md)，房间精修第 16 / 17 轮冷锁定组装约 1,320 / 782 毫秒，仍需优化。工作室[第 21 轮](../verification/studio-launch/q21-lock.log)分批组装共 1257 ms，最长批次 560 ms，锁定附近最大帧间隔 1566 ms。开始分开记录碰撞、纹理与界面成本。第 42 轮 21 时 02 分 29 秒锁定的 stopUs=8802、drainUs=1424、stagedUs=669395。分段组装是跨帧历时，不能当成单帧阻塞。附近 4 秒窗口的 maxGapUs 为 82618，仍需关注。 2026-12-17 [真机](../verification/hmd-input/scan2-hmd.log) stopUs=5359、drainUs=163018、stagedUs=612839。另一次 [无人佩戴时](../verification/hmd-input/scan3-hmd.log) 组装跨休眠约 6.42 秒，不能代替持续佩戴采样。 2026-12-18 集成包 ecf811b8 海滨画室补测（PICO 模拟器，单次，非头显）。从空间页点击抬起到完成锁定约 14.11 秒，含载入。其间连续三次 wallFps 为 6.2、6.2、6.1，roomMaxUs 最高 262171。末段分批提交 stagedUs=1367508、maxStageUs=153501、yields=18。主要等待出现在末段组装之前，原因待定位。见 `work/emulator/qa-ecf811b8/` 的 panel-3697.log、guest-225846.log、coast-selected.png。 2026-12-18 海滨画室首次模拟器测得 14.111 秒。已去掉分块重复提交。头显独立试验 atelier3 与 atelier4 自启动观察到锁定 2.670 秒和 4.938 秒，范围含启动调度，不是两版对比。加载时仍有长帧，稳定观察时段 PxrMetric 属于系统合成器。 模拟器 2fd42fff 松开至锁定 3.185 秒，上一版为 1.612 秒。增加的五种材质传输耗时共 1.61 秒，接下来复测并行准备。 12 月 19 日体验版 395ebbf2，B3110 的 atelier6.log 记录海滨画室加载 4977 毫秒。45 秒稳定观察接近 90 帧，入场和切换工具仍有长帧。full6.log 真实固定机位从锁定请求到锁定标记约 1.11 秒。 | 延迟排查及房间精修 |
 | **BUG-063** | 连续对战 | 重赛可以结算，但第二局连续绘画中仍有短暂停顿 | 现有统计不足以归因，保留分段时序，关联 BUG-033、046、051 | 同一进程连续两局长按绘画，对照输入、合成器、内存及应用帧间隔，记录最长停顿 | [待复查](../verification/studio/REPORT.md)。第 37 轮 [两局对照](../verification/studio-launch/evidence37.json) 在主机内存紧张时应用回调与合成器中位数均降到约 11 帧，需区分系统等待与回调计算量。第 38 轮[两次实际对局](../verification/studio-launch/battles-38.json)期间出现约 228 毫秒的间隔。仍需头显核对。第 39 轮[两场占地](../verification/studio-launch/battles-39.json)合成器中位数 54 和 55，首场仍有约 180 毫秒回调间隔。见[分段记录](../verification/studio-launch/evidence39.json) 2026-12-18 [首局](../verification/precision-scan/r2perf1.json)、[重赛](../verification/precision-scan/r2perf2.json)同进程各 30 秒，含开局最长间隔 330.6、320.1 毫秒，去除首个跨界统计窗口后最大 132.6、120.1 毫秒。可用内存最低 1203、998 MiB，应用中位帧率 21.5、20.3，合成器 21、20。试验版已锁定且未使用深度。卡顿复现，原因待查。 2026-12-18 复核旧两局日志，应用帧内工作耗时窗口中位数为 1.68 和 1.91 毫秒，不能用此排除回调外开销。自动画质下持续出现 25 至 99 毫秒帧间隔时，原先可能等两个 4 秒统计窗口。RenderBudget 现在对连续慢帧提前降低装饰成本，流畅档和自动降档时末秒保留边框提醒，跳过逐帧闪光。MatchPlayTest 模拟每帧 44 毫秒时 6 帧触发，恢复有迟滞。没有据此推断真机帧率或认定原卡顿已消失。 模拟器包 765a783c 在同一进程完成占地、精准和精准重赛，前两局含暂停。未暂停的 30 秒重赛（加 3 秒准备）应用回调中位数 16.2 Hz，合成器中位数 15 Hz，存在超过 100 毫秒的间隔。[分局数据](../verification/ux-1218/765a783c/battles.json)及[宿主机采样](../verification/ux-1218/765a783c/host.jsonl)。仍可复现掉帧，不能据此推断头显表现。 3494db55 同一模拟器进程连续完成[精准](../verification/ux-1218/3494db55/p-end.png)、[精准重赛](../verification/ux-1218/3494db55/rematch-result.png)、[占地含暂停](../verification/ux-1218/3494db55/c-finish.png)和[占地重赛](../verification/ux-1218/3494db55/c2-finish.png)，未见进程重启。按[相同解析方式](../verification/ux-1218/3494db55/battles.json)统计，三局未暂停的合成器帧率中位数分别为 22、21.5、19。启动前[桌面](../verification/ux-1218/3494db55/desktop.log)42 个正帧率样本中位数 18，菜单 21。去除准备期后占地重赛应用最大回调间隔约 151 毫秒，主机 GPU 占用中位数 33.5%，可用内存最低 1907 MiB。见[时钟校正后统计](../verification/ux-1218/3494db55/match-diagnostics.json)，其中首局占地含暂停，不用于流畅度对比。模拟器整体偏慢，仍待头显复核。 5ca775c9 同一模拟器进程[经典占地](../verification/ux-1218/5ca775c9/c-end.png)恢复后 1.40%，击晕 1 次。返回创作切到[精准射击](../verification/ux-1218/5ca775c9/p-result.png)，6 发中 2，靶心 1，140 分，连击 2。含倒计时共 33.008 秒。去掉开局 3 秒后 PICO 合成帧率 19 至 30，中位 25，应用最大回调间隔约 176 毫秒。[统计](../verification/ux-1218/5ca775c9/match-diagnostics.json)中的占地局含切后台、菜单及暂停，不能用于帧率比较。流畅度仍待头显实测。 | 空间工作室 |
@@ -116,12 +116,12 @@
 | **BUG-101** | 首笔出现远处杂点 | 模拟器开场点「新手教程」，随后从另一处拖动。原按钮背后的床上留下一个青点，与本次折线一起撤销和重做 | 第 30 轮旧光标位置与杂点中心吻合，手柄模型的独立补射已禁用。低帧率下首个按下是否沿用旧瞄准待事件证实。面板关闭后比较首点方向和下一次实测位置 | 在普通和低帧率下，从面板转向墙面快速或慢速拖动。放大检查范围核对上一步光标位置、预期线段、附近短划、点按和跨深度移动，验证撤销重做 | [原图](../verification/studio-launch/canvas-Q30/stroke-final.png) 与[扩大检查区域后的结果](../verification/studio-launch/expanded-Q30.json)，新增 97 个像素，中心约为 (997, 1208)。同一检查在第 27、28 轮均为 0 | 语义复核 30 |
 | **BUG-102** | 零散未知标签 | 同一个表面的已知标签随机缺失时，连续部件碎成小片。枕头只涂 4/724 面，一组床品或植物也容易漏涂，局部矩形空缺还可能被猜成挂画 | 「未知」多数票会把表面切断。只采信原始相邻面的明确票，冲突、一角连接以及远离证据的区域保持未知。未确认的缺口不推测挂画和花器 | 用原始房间的目标清单，固定位置随机丢失 10% 已知顶点标签，重测拾取、命名和逐面覆盖。另查完全未知、孤立、缺口两侧不同标签和不可逐级扩散 | 第 31 轮[压力样例](../verification/semantic-quality/sensitivity-31.txt)种子 46 只丢标签时完整目标 30/110，左枕头与挂画误归未知。[32 轮](../verification/semantic-quality/comparison-32.json)只丢标签仍漏 28 个面，涉及叶尖和展板侧面。修订中两个无标签小面曾互认成叶片。要求共边邻面有独立原始证据，贴图接缝的同一位置最多一票。回归同时查近邻扇形面、同位异类及未知角。第 34 轮[另换五个种子](../verification/semantic-quality/comparison-34.json)，单独丢标签、丢标签并扰动位置两组均为 544/550 次完整。4 个角连续丢失，叶片有两组漏了相邻 2 面，沙发同一面在 4 次点选中遗漏。[最小复现](../verification/semantic-quality/units-35gaps.txt)验证两侧证据与接触点。LabelGaps 限制修复区域为 1 到 2 个小面，叶尖额外检查唯一连接及折返。修订过程中曾漏掉[带有原始顶点的末端](../verification/semantic-quality/units-35f.txt)和[两面夹缝](../verification/semantic-quality/gaps-35h-10-0.txt)，补测标签在共享边、扫描顺序翻转和无对应证据。第 35 轮[五组独立样本](../verification/semantic-quality/comparison-35.json)中仅丢标签仍有 8/550 次漏面，丢标签叠加位置扰动有 9/550 次漏面，集中在叶片。属合成输入，未在头显复现。[36b](../verification/semantic-quality/gaps-36b-10-0.txt)中盆身有三面共边时误跳过整株，修订时只排除存在歧义的组件。36c [两片叶各缺一面](../verification/semantic-quality/gaps-36c-10-0.txt)。36d 引入离原始样本最多两次跨边的局部检查，在多片结构、独立标签及足够面积证据同时成立时补全。复测[仅标签](../verification/semantic-quality/gaps-36d-10-0.txt)及[叠加扰动](../verification/semantic-quality/gaps-36d-10-500.txt)均未发现遗漏。[第 36 轮独立样本](../verification/semantic-quality/comparison-36.json)中单独丢失标签通过 550/550 次，混合干扰中种子 1373 有一片末梢三角形因角度抖动被排除，也有 BUG-092 的灯罩短边问题。允许极薄叶尖在对面有直接观测和独立证据时容忍角度波动，排除折返、过大和无原始标注的情形。[37b 复测](../verification/semantic-quality/gaps-37b-confirm.txt)及[另换五组采样](../verification/semantic-quality/gaps-37b-10-500.txt)均符合目标清单。[第 37 轮](../verification/semantic-quality/comparison-37.json)单独缺标签、单独扰动、两者同时各通过 550 次。[重新取五组随机样本](../verification/semantic-quality/gaps-37-10-500.txt)另 550 次混合干扰符合目标 | 语义复核 31 |
 | **BUG-103** | 卷边地垫断裂 | 在客厅和博物馆，从地垫不同位置使用部件或整件填色，只能覆盖点击处的一块，地垫的其他部分和卷边被割开 | 扫描把地垫标为地面。微小起伏和下卷的外沿会触发建筑平面的分界。原有 110 组目标没有点到这两块面 | 逐个核对两处全部 616 和 504 个三角面，变换方位、轻微扰动、反向点下面的地板，确认单件不串色。带内阶、普通地面、不同类别及缺少外缘的面不能放宽条件 | 第 35 轮[全量扫描比较](../verification/semantic-quality/parts-34-35.txt)后追加选点。客厅上表面分为至少 6 块，博物馆至少 5 块，原数据各自共边连通。仅针对模拟房间。[第 37 轮](../verification/semantic-quality/cover-35-37.txt)八个朝向含原网格和扰动，正反向 512 次通过。保留旧颜色分界，[第 35 轮颜色](../verification/semantic-quality/slots-35-37.txt)在新布局逐角一致 | 语义复核 35 |
-| **BUG-104** | 模拟器首次点锁定 | 本轮冷启动后，模拟右手柄第一次点「直接锁定」只见按钮变亮，五秒后仍在扫描。第二次按下才进入白模 | 未定位。首次指针移动、模拟器输入转发及应用接收均需区分，不能由光标或注入回执推定应用收到了按下 | 模拟器冷启动后在固定卧室、默认视角和右手柄下点「直接锁定」。对照首次短按与同位置再按、控制器预先移动及系统回执。另查头显。 | [首次 617 毫秒](../verification/studio-launch/studio37/lock-start.png)、[仍在扫描](../verification/studio-launch/studio37/lock-view.png)、[再次 872 毫秒](../verification/studio-launch/studio37/lock2.png)，见[本轮事件](../verification/studio-launch/studio37/events.jsonl)。同一进程还出现 [点 100% 仍停在 80%](../verification/studio-launch/studio37/opaque.png) 及 [点对战仍在画笔页](../verification/studio-launch/studio37/battle.png)。再次操作成功，从此在回放脚本进入后续步骤前核对页签颜色，失败不继续点其他功能。第 38 轮[锁定按钮首次变亮](../verification/studio-launch/studio38/lock-start.png)，[二次点击已进入](../verification/studio-launch/studio38/lock2.png)。第 39 轮[首个进程](../verification/studio-launch/studio39/lock-start.png)首次成功，重启后[首按不进入](../verification/studio-launch/studio40/lock-settled.png)，[第二次成功](../verification/studio-launch/studio40/lock2.png)。同一 APK 间歇出现。第 41 轮[首次按住 617 毫秒](../verification/studio-launch/studio41/lock-start.png)仍停留在扫描页，[第二次](../verification/studio-launch/studio41/lock2.png)进入。未定位。第 42 轮再次观察到模拟器右手柄[首击 617 ms 后仍在扫描](../verification/studio-launch/studio42/lock-start.png)，仅有悬停音的首次播放记录。[同位置再点 565 ms 后锁定](../verification/studio-launch/studio42/locked.png)，有锁定音。[输入记录](../verification/studio-launch/studio42/events.jsonl)与[进程日志](../verification/studio-launch/q42-hour.log)可交叉核对。无法仅凭声音确定底层按下与抬起是否送达，不据此把悬停当作点击 2026-12-17 中间构建在模拟卧室[首次短按](../verification/contour-trial/index-lock.png)后[仍未锁定](../verification/contour-trial/index-ready.png)，第二次改用较长按压后成功。最终试验包采用 270 毫秒按压[进入白模](../verification/contour-trial/locked.png)，未证明短按已修复。 2026-12-17 另见[底栏菜单短按](../verification/hmd-input/ui/moremenu7.png)及[等待后](../verification/hmd-input/ui/moremenu7settled.png)仍未展开，是否同一原因尚未定位。 2026-12-18 右手柄默认视角首次 235 毫秒直接锁定成功，见 BUG-032。未核对真实手柄。 765a783c 模拟器冷启动后从眼手模式切为右手柄，430 毫秒第一次点击后[仍在扫描](../verification/ux-1218/765a783c/lock-checked.png)，再按 410 毫秒后[锁定成功](../verification/ux-1218/765a783c/lock2.png)。模式切换时 guestAcknowledged 为 false，原因仍待分辨。 3494db55 模拟器改为启动应用前切换右手柄。[第一次](../verification/ux-1218/3494db55/lock.png)只收到 HOVER_ENTER 和 HOVER_MOVE，第二次[同位置](../verification/ux-1218/3494db55/lock-events.log)有 DOWN 和 UP 后[成功](../verification/ux-1218/3494db55/lock2.png)。切回自动检测后[一次成功](../verification/ux-1218/3494db55/lock-warm-events.log)。另一次[撤销操作](../verification/ux-1218/3494db55/undo-events.log)按下 x=175、松开 x=498，按下位置仍在原状态标签上。不能把主机注入成功当作应用点击成功，也不能把悬停当点击。 975335f4 模拟器冷启动先点无动作的进度文字，日志只收到悬停，下一次点「直接锁定」收到[同位置按下与松开](../verification/ux-1218/975335f4/lock-events.log)并[进入画室](../verification/ux-1218/975335f4/lock.png)。未把首个悬停改为应用点击，首次注入仍需注意。 5ca775c9 仍能观察到首次注入只有悬停，先落在进度文字上，随后点击锁定收到同坐标按下和松开，[日志](../verification/ux-1218/5ca775c9/lock-events.log)与[画室入口](../verification/ux-1218/5ca775c9/lock.png)吻合。 | 语义复核 37 |
+| **BUG-104** | 模拟器首次点锁定 | 本轮冷启动后，模拟右手柄第一次点「直接锁定」只见按钮变亮，五秒后仍在扫描。第二次按下才进入白模 | 未定位。首次指针移动、模拟器输入转发及应用接收均需区分，不能由光标或注入回执推定应用收到了按下 | 模拟器冷启动后在固定卧室、默认视角和右手柄下点「直接锁定」。对照首次短按与同位置再按、控制器预先移动及系统回执。另查头显。 | [首次 617 毫秒](../verification/studio-launch/studio37/lock-start.png)、[仍在扫描](../verification/studio-launch/studio37/lock-view.png)、[再次 872 毫秒](../verification/studio-launch/studio37/lock2.png)，见[本轮事件](../verification/studio-launch/studio37/events.jsonl)。同一进程还出现 [点 100% 仍停在 80%](../verification/studio-launch/studio37/opaque.png) 及 [点对战仍在画笔页](../verification/studio-launch/studio37/battle.png)。再次操作成功，从此在回放脚本进入后续步骤前核对页签颜色，失败不继续点其他功能。第 38 轮[锁定按钮首次变亮](../verification/studio-launch/studio38/lock-start.png)，[二次点击已进入](../verification/studio-launch/studio38/lock2.png)。第 39 轮[首个进程](../verification/studio-launch/studio39/lock-start.png)首次成功，重启后[首按不进入](../verification/studio-launch/studio40/lock-settled.png)，[第二次成功](../verification/studio-launch/studio40/lock2.png)。同一 APK 间歇出现。第 41 轮[首次按住 617 毫秒](../verification/studio-launch/studio41/lock-start.png)仍停留在扫描页，[第二次](../verification/studio-launch/studio41/lock2.png)进入。未定位。第 42 轮再次观察到模拟器右手柄[首击 617 ms 后仍在扫描](../verification/studio-launch/studio42/lock-start.png)，仅有悬停音的首次播放记录。[同位置再点 565 ms 后锁定](../verification/studio-launch/studio42/locked.png)，有锁定音。[输入记录](../verification/studio-launch/studio42/events.jsonl)与[进程日志](../verification/studio-launch/q42-hour.log)可交叉核对。无法仅凭声音确定底层按下与抬起是否送达，不据此把悬停当作点击 2026-12-17 中间构建在模拟卧室[首次短按](../verification/contour-trial/index-lock.png)后[仍未锁定](../verification/contour-trial/index-ready.png)，第二次改用较长按压后成功。最终试验包采用 270 毫秒按压[进入白模](../verification/contour-trial/locked.png)，未证明短按已修复。 2026-12-17 另见[底栏菜单短按](../verification/hmd-input/ui/moremenu7.png)及[等待后](../verification/hmd-input/ui/moremenu7settled.png)仍未展开，是否同一原因尚未定位。 2026-12-18 右手柄默认视角首次 235 毫秒直接锁定成功，见 BUG-032。未核对真实手柄。 765a783c 模拟器冷启动后从眼手模式切为右手柄，430 毫秒第一次点击后[仍在扫描](../verification/ux-1218/765a783c/lock-checked.png)，再按 410 毫秒后[锁定成功](../verification/ux-1218/765a783c/lock2.png)。模式切换时 guestAcknowledged 为 false，原因仍待分辨。 3494db55 模拟器改为启动应用前切换右手柄。[第一次](../verification/ux-1218/3494db55/lock.png)只收到 HOVER_ENTER 和 HOVER_MOVE，第二次[同位置](../verification/ux-1218/3494db55/lock-events.log)有 DOWN 和 UP 后[成功](../verification/ux-1218/3494db55/lock2.png)。切回自动检测后[一次成功](../verification/ux-1218/3494db55/lock-warm-events.log)。另一次[撤销操作](../verification/ux-1218/3494db55/undo-events.log)按下 x=175、松开 x=498，按下位置仍在原状态标签上。不能把主机注入成功当作应用点击成功，也不能把悬停当点击。 975335f4 模拟器冷启动先点无动作的进度文字，日志只收到悬停，下一次点「直接锁定」收到[同位置按下与松开](../verification/ux-1218/975335f4/lock-events.log)并[进入画室](../verification/ux-1218/975335f4/lock.png)。未把首个悬停改为应用点击，首次注入仍需注意。 5ca775c9 仍能观察到首次注入只有悬停，先落在进度文字上，随后点击锁定收到同坐标按下和松开，[日志](../verification/ux-1218/5ca775c9/lock-events.log)与[画室入口](../verification/ux-1218/5ca775c9/lock.png)吻合。 12 月 19 日 c6568180 模拟器首次点海滨画室未响应，15.2 秒仍在首页，客机面板无 DOWN 或 UP，移动后重试成功。与首次点锁定类似，仅记录现象。 | 语义复核 37 |
 | **BUG-105** | 画板再次挂载 | 新画板撤回后，再次新建可能报「画板暂时无法显示」，在满分支的旧步骤上连续添加也能触发 | 最后一张画板移除时，SDK 自动释放了仍由 BoardRenderer 缓存的网格。分支上限触发回退也会移除临时挂载。让渲染器持有共享网格到销毁，先确认历史提交再挂载，满分支时给出重做提示 | 创建一块白纸，撤到没有画板，再重做。切换白纸和透明、隐藏后恢复，两板分别上色与撤销。另测六分支旧步骤上尝试新增，历史不能改变，回到末步可再添加。 | 第 37 轮 [六条分支](../verification/studio-launch/studio37/history-end.png)、[再次添加](../verification/studio-launch/studio37/paper-retry.png) 和 [SDK 拒绝使用已关闭网格](../verification/studio-launch/q37-board-warnings.log)，关联 BUG-026 和 BUG-082。待新包复测。第 39 轮[回退后分支上限](../verification/studio-launch/studio39/branch-paper.png)、[重挂](../verification/studio-launch/studio39/sheet-rebuilt.png)、[双板分开撤销和还原](../verification/studio-launch/boards-39.json)以及四次对局返回均符合预期 | 语义复核 37 |
 | **BUG-106** | 同一房间跨进程载入 | 在同一模拟卧室重新锁定后，载入上次保存的床铺配色和线稿却提示房间不匹配，创作进度无法继续 | 两份早期存档中，同一块床的扫描编号前缀随会话变化。保存时增加房内唯一几何标识，旧模拟器格式另外校验编号、房间键及顶点范围。不能确认对应关系就不覆盖当前画布 | 同一模拟房间前后两次启动，分别载入旧作品、恢复新草稿，核对线稿、床单和周围颜色，撤销后恢复当前画布。另测错房、重复几何和非法索引 | 第 38 轮[作品缩略图及拒绝提示](../verification/studio-launch/studio38/opened-work.png)。对照[较早的作品](../verification/studio-launch/exports27/Work.bcp)与[前一轮作品](../verification/studio-launch/exports37/Work.bcp)。第 39 轮同房间旧作品与草稿分别[载入并重做](../verification/studio-launch/old-work-parked-39.json)、[恢复](../verification/studio-launch/old-draft-39.json)。重启模拟器后[新版双板笔迹还原](../verification/studio-launch/resume-40.json)和[房间底色核对](../verification/studio-launch/resume-coats-40.json)通过 | 语义复核 38 |
 | **BUG-107** | 开场页按钮不可见 | 模拟器重开欢迎页，标题和插图可见，按钮区域留白。按原位置仍可进入教程 | 开场按钮与文案使用了多层纵深偏移。本轮先让模拟器在同一面上排版，头显保留空间层次。实际渲染原因需要单独排查 | 分别在首次进入和重开欢迎页时检查副标题与主要、次要按钮，对照可见位置进入教程及自由创作。另查头显双目 | 第 38 轮[开场界面](../verification/studio-launch/studio38/opening-current.png)、[点空白后进入教学](../verification/studio-launch/studio38/lesson-try.png)。第 39 轮[欢迎页](../verification/studio-launch/studio40/opening.png)主次按钮恢复显示，[进入教学](../verification/studio-launch/studio40/lesson.png)并完成保存。保留原数据，未重置首次引导 | 语义复核 38 |
 | **BUG-108** | 家具移动后旧轮廓仍在原位 | 真实房间锁定后移动椅子，旧白模和笔迹留在原位，原来的继续补扫不会提醒用户更新摆放 | 锁定会停止订阅，补扫会跳过已知三维块。第 42 轮保留旧作品，在补扫时对同一网格反复出现的稳定偏移给出提示，真实扫描页增加保存后重新扫描。只在实际使用真实网格时显示入口。第 44 轮新增只读随物预览，复用整件选区。首次回放发现 7 处跨两个来源，现要求双向唯一匹配、两侧都更新且合并后通过刚体拟合。未确认的物件继续隐藏。 | 锁定后挪椅子，分别测稳定移位、临时遮挡、顶点重排和新编号。确认补扫不擅自改画，更新摆放取消、保存失败及另有编辑时不重扫，成功后从空白扫描开始。在相邻同款椅、分块沙发和细小灯座上画线并转动，复核断流、重编号、两半不同步、退出后原画及撤销记录。 | [位移与噪声测试](../app/src/test/java/com/blankcanvas/spatial/SoundAndLayoutTest.kt)。锁定行为来自代码核查，真实家具移动、新编号和存档保护待头显实测。第 43 轮新增模拟椅子平移后采样重排、部分点变化、旧编号丢失、小幅噪声等测试均通过。第 42 轮[自动检测房间入口](../verification/studio-launch/studio42/room.png)可见。未移动真实家具，未操作运行中作品的重扫确认。第 44 轮[首轮卧室](../verification/moving-ink/bedroom_day-initial.txt)、[首轮展馆](../verification/moving-ink/museum_day-initial.txt)和[回放程序](../verification/moving-ink/MotionReplay.java)。[运动测试](../app/src/test/java/com/blankcanvas/spatial/MovingRoomTest.kt)、[相邻物件与原画](../app/src/test/java/com/blankcanvas/spatial/MovingInkTest.kt)。轨迹为合成输入，未确认真机上移动后仍有稳定锚点。第 44 轮[卧室](../verification/moving-ink/bedroom_day-44.txt)、[客厅](../verification/moving-ink/livingroom_day-44.txt)、[展馆](../verification/moving-ink/museum_day-44.txt)共 40 个有效探针各 61 帧通过，均保留圆点 10 片。[带噪声与复测范围](../verification/moving-ink/README.md)。 2026-12-18 [离线随物回放](../verification/precision-scan/motion.log)三室共 40 个目标各 61 姿态，两组输入均通过。实屋没有人挪动物件，未验证追踪刷新。 | 摆放与声音 42 |
-| **BUG-109** | 退出橡皮后丢失原笔色 | 选珊瑚橙，在调色页启用橡皮，收起菜单擦除一次，重开后点切回画笔，笔色变成白色 | 调色页重建时拿橡皮显示色初始化 HSV，再把它当作笔色。调色页和空间色盘改用最近的非橡皮颜色，载入作品也记录笔色 | 用珊瑚橙、自选色和真正的白色各试开关菜单、切回画笔和作画，保留原色并检查最近色。与预设载入 BUG-072 分开验证 | 第 42 轮[橙色](../verification/studio-launch/studio42/eraser-menu.png)、[橡皮](../verification/studio-launch/studio42/erase-active.png)、[切回白色](../verification/studio-launch/studio42/erase-off.png)。[新增回归测试](../app/src/test/java/com/blankcanvas/spatial/EraserReturnTest.kt)。修复后模拟器待复核。第 43 轮两项颜色恢复单测已通过，覆盖珊瑚橙、用户自选色、同色白笔及无历史颜色的回退。保持原模拟器会话，尚未重新安装做交互验证 3494db55 模拟器调色页打开橡皮，实际擦除、跨房间恢复后[切回电光青](../verification/ux-1218/3494db55/g-brush.png)。本次未重新选择珊瑚橙。 975335f4 模拟器升级后仍为橡皮，点[切回画笔](../verification/ux-1218/975335f4/color.png)后恢复[电光青](../verification/ux-1218/975335f4/paint-back.png)。本次未覆盖珊瑚橙。 | 声音回放 42 |
+| **BUG-109** | 退出橡皮后丢失原笔色 | 选珊瑚橙，在调色页启用橡皮，收起菜单擦除一次，重开后点切回画笔，笔色变成白色 | 调色页重建时拿橡皮显示色初始化 HSV，再把它当作笔色。调色页和空间色盘改用最近的非橡皮颜色，载入作品也记录笔色 | 用珊瑚橙、自选色和真正的白色各试开关菜单、切回画笔和作画，保留原色并检查最近色。与预设载入 BUG-072 分开验证 | 第 42 轮[橙色](../verification/studio-launch/studio42/eraser-menu.png)、[橡皮](../verification/studio-launch/studio42/erase-active.png)、[切回白色](../verification/studio-launch/studio42/erase-off.png)。[新增回归测试](../app/src/test/java/com/blankcanvas/spatial/EraserReturnTest.kt)。修复后模拟器待复核。第 43 轮两项颜色恢复单测已通过，覆盖珊瑚橙、用户自选色、同色白笔及无历史颜色的回退。保持原模拟器会话，尚未重新安装做交互验证 3494db55 模拟器调色页打开橡皮，实际擦除、跨房间恢复后[切回电光青](../verification/ux-1218/3494db55/g-brush.png)。本次未重新选择珊瑚橙。 975335f4 模拟器升级后仍为橡皮，点[切回画笔](../verification/ux-1218/975335f4/color.png)后恢复[电光青](../verification/ux-1218/975335f4/paint-back.png)。本次未覆盖珊瑚橙。 新增独立橡皮半径、当前层作用范围说明与切回时恢复笔色和笔宽的测试。12 月 19 日交互理解问题另记 BUG-151。 | 声音回放 42 |
 | **BUG-110** | 锁定后新增遮挡物 | 人或新物品进入已锁定房间，沉浸白模可能挡住真实前景，画笔仍可命中后面的旧表面 | 锁定时取消网格和平面订阅，透视档位仅改变画面透明度。应用未以实时前景深度拦截拾取。与 BUG-108 已有家具移动分开验证。第 44 轮在真实扫描锁定后可手动开启网格提醒。检测到人体标签或至少四处前景深度变化时暂停输入，隐藏房间和笔迹，需手动确认。此功能依赖设备回调，不能保证实时或逐像素遮挡。 | 在安全静止条件下用软质挡板依次遮挡墙面，核对三个透明度档位、预览、画笔、填色和对战是否穿过遮挡。另测系统透视介入，移开挡板后原画保持。模拟遮挡后检查画布、扳机、撤销和对战暂停。头显另测权限缺失、漏报、误报及切后台后重新订阅。 另测局部前景轮廓移动时远处笔迹消失、近物保留、离开后恢复，分别核对渲染与感知。 | [锁定逻辑](../app/src/main/java/com/blankcanvas/spatial/core/mesh/RealMeshSource.kt#L127)、[透明度](../app/src/main/java/com/blankcanvas/spatial/core/mesh/WhiteOutlineRenderer.kt#L312)。代码审查风险，系统最终可见性未做头显实测。第 44 轮[前景逻辑](../app/src/test/java/com/blankcanvas/spatial/RoomWatchTest.kt)覆盖人体标记、新表面、孤立噪点、身后物体和没有旧深度的区域。[监测器](../app/src/main/java/com/blankcanvas/spatial/core/mesh/LiveMeshMonitor.kt)和[暂停处理](../app/src/main/java/com/blankcanvas/spatial/core/MotionStudio.kt)待头显验证。 2026-12-17 [局部透传独立验证](../verification/local-occlusion/README.md)在 PICO 模拟器中通过[材质对照](../verification/local-occlusion/matrix.png)、[合成人形移动](../verification/local-occlusion/motion.mp4)与[椅子网格](../verification/local-occlusion/chair.png)。冷启动测试页残留的对照矩阵已通过等待挂载解决，重测两种方案各三帧一致。约 363 秒内 252 次回调未提供人体或几何变化，尚未证明能自动发现真人。未接入普通创作，真机动态轮廓、延迟及局部拾取仍待测。 2026-12-17 [独立试验版](../verification/contour-trial/README.md)接入创作画布，普通版入口不变。复测发现静态顶点散列碰撞、分区扫描隐藏区误报、近处平面仅量顶点距离而漏判、首批回调超时。改用邻格查重、待显示区排除和沿视线测距，首次等待 10 秒。模拟器静止订阅 92 次无误开，合成人形遮挡与输入拦截通过。无标签挡板有 10/110 仅部分显示，潮汐主题恢复后取样差 8 个像素。真机轮廓、延迟、漏检、复杂材质仍待测。 [本轮设备试验](../verification/hmd-input/release7-hmd.log)出现 4 个近处人体标记和 3 个相连面，不能形成可靠轮廓，触发 PERSON 保护暂停。无法推断当时有人或无人。对照[模拟器](../verification/hmd-input/release7-emu.log)可启动和停止。 2026-12-18 空间面板显示前景提醒或局部透传的开关状态，55% 档标明画布透明效果。暂时使用局部透传后只恢复此前主动选择的全屏提醒，退到后台时停止试验，发生感知故障不自动恢复。HeadsetRegressionTest 核对开关切换，真实移动遮挡仍需佩戴验证。 | 动态场景复核 |
 | **BUG-111** | 扫描期间人体语义未单独处理 | 初扫或补扫时若设备返回人体网格，可能出现临时白模或可涂表面 | 本地 PICO Spatial SDK 6.3.4 包含 HUMAN，应用语义转换将其归入 OTHER，未专门排除人体。设备实际返回的标签和持续时间尚未验证。第 44 轮在构造房间前剔除带人体顶点的三角形，压紧剩余顶点及标签，排除人体平面。未标注的人仍可能进入网格。 | 回放带人体标签的独立网格、墙面与人体混合网格和未标记物体，检查临时遮挡能否退出，锁定、保存、重新载入后不保留人体，邻近墙面和正常家具仍可画。混合输入应只保留非人体面，检查不使用的顶点不再影响范围。 | [语义映射](../app/src/main/java/com/blankcanvas/spatial/core/mesh/SemanticCategory.kt#L41)、[空间网格语义](https://developer.picoxr.com/zh/document/spatial-sdk/spatial-mesh/)。代码审查风险，未做头显实测。第 44 轮[过滤单测](../app/src/test/java/com/blankcanvas/spatial/MovingRoomTest.kt)覆盖纯人体、混合标签、孤立顶点、越界索引和无标签过滤的对照输入。[接入位置](../app/src/main/java/com/blankcanvas/spatial/core/mesh/RealMeshSource.kt)已接入扫描流程。设备是否提供标签及端到端保存恢复待验证。 [真机订阅](../verification/hmd-input/release7-hmd.log)确实收到人体标签。未验证真人移动、被遗漏的标签或保存后完整排除。 2026-12-18 初扫继续剔除人体顶点。局部排除区用于限制额外深度表面，详见 BUG-123。 | 动态场景复核 |
 | **BUG-112** | 细边笔迹预览不完整 | 第 44 轮在卧室细枝上落一个圆点，随物预览仅带走 10 个扇形三角中的 4 个。另一侧紧贴家具时还可能将圆点拆给两个物件 | 每片按重心找支撑面，边缘超出叶片。MovingArtwork 对连续共心的扇形按实际落笔中心判定，其他笔面保留最近支撑和邻面排除 | 在细枝和间距 1 毫米的两块相邻表面分别落点，要求每点 10 片且不串色，原画不变 | [修复前](../verification/moving-ink/bedroom_day-compact.txt)、[修复后](../verification/moving-ink/bedroom_day-edge.txt)、[边缘单测](../app/src/test/java/com/blankcanvas/spatial/MovingInkTest.kt)。本机网格与合成输入通过，真机和复杂多环喷溅待测 2026-12-18 [细枝原始](../verification/precision-scan/motion/bedroom_day-r2.txt)与[加噪](../verification/precision-scan/motion/bedroom_day-noise-r2.txt)均为 10/10，间距 1 毫米邻面单测每侧 10 片且颜色独立。 | 动态感知 44 |
@@ -140,7 +140,7 @@
 | **BUG-125** | 双目测点输入类型 | StereoService 用 FLOAT32 传像素坐标，与 PICO 6.2.8 的 uvTo3DInCameraSpace 文档要求 INT32 不一致。尚未证实当前系统会拒绝 | 待核实 SDK 6.3.4 与设备端的数据约定，核对 Point2ArrayInitInfo 和共享缓冲区的写入类型 | 经用户授权后在头显检查中心点、边缘点的有效率及重投影误差，另测拒绝权限仍可深度扫描 | 2026-12-18 仅对照接口及代码，未改实现，待真机验证 2026-12-18 77c1fe07 已将 StereoService 的 Point2ArrayInitInfo 和坐标缓冲改为 INT32。新增 AI 模式走独立 rectifiedVSTAccess 路径，两种处理均需相机授权。已通过 Kotlin 构建、APK 权限和模型哈希检查，未验证头显上能否读到图像、矩阵及旧通道测点。 | 4d601672 |
 | **BUG-126** | 快速擦除 | 同一面墙或画板上快速擦过一串笔迹，两个采样点之间的笔迹仍然留下 | 普通橡皮和画板橡皮只在离散落点擦除，未处理同一次拖动的连续轨迹 | EraserDragTest 的墙面、画板、跨开口和抬笔用例。真机快速拖动并撤销 | 2026-12-18 修改前墙面及画板用例均复现，尚未头显实测 SurfacePaintCanvas 以单趟线段距离检查替代重复逐点扫描，InkEditor 限定同画板或同一连续表面，通过多点射线排除开口。墙上快擦、画板、抬笔、离面、锁定及恢复测试通过。 3494db55 模拟器艺术画廊[五点折线](../verification/ux-1218/3494db55/canvas.json)预期的 432 列全部在路径 20 像素内，撤销清零，重做无像素差异。330 毫秒横擦[四个交点](../verification/ux-1218/3494db55/g-erased.png)都被擦过，13647 个青色像素剩 6745。按下位置错位时未触发，见 BUG-104。[再次重做](../verification/ux-1218/3494db55/g-redo-check.png)及[再撤销](../verification/ux-1218/3494db55/g-undo-check.png)分别与擦后、擦前掩码一致。切口仍有细碎残留，见 BUG-134。 975335f4 在 PICO 模拟器同一幅[画廊草稿](../verification/ux-1218/975335f4/before.png)复发。相同 330 毫秒横擦[首次](../verification/ux-1218/975335f4/g-erased.png)擦过四处，[第二次](../verification/ux-1218/975335f4/pass2.png)和[第三次](../verification/ux-1218/975335f4/pass3.png)均漏掉中段，改为 [930 毫秒](../verification/ux-1218/975335f4/pass4.png)恢复。每轮重新撤销到原图。[输入记录](../verification/ux-1218/975335f4/events.jsonl)仅为模拟器请求，未直接测到手柄逐帧三维位置。正在复核稀疏采样下的 45 厘米连线限制。 补充[逐次检查](../verification/ux-1218/975335f4/sweeps.json)点按前后四次横擦在四交点中心带分别剩 0、708、581、0 像素，撤销后青色掩码均复原。旧逻辑在 64 厘米连续墙面同样[漏擦](../verification/ux-1218/975335f4/sparseOld.log)。InkEditor 现对长间隔核实夹角、同一平面与可见路径，限长 1.25 米，空中仍保留 45 厘米限制。BlankCanvasCoordinator 仅在同一动作持续时回放系统合并的移动，释放临时橡皮后不补画。94 厘米、双向、1 至 18 段的 14 种采样组合和开口保护均纳入[352 项 JVM 检查](../verification/ux-1218/sparse/sparseFinal.log)。 5ca775c9 体验版 [38 组共 352 项测试](../verification/ux-1218/5ca775c9/checks.json)无跳过或失败，其中 17 项为 EraserDragTest。[离线回放](../verification/ux-1218/5ca775c9/GallerySweepCheck.kt)将 975335f4 截图的原始青色形状投至 gallery_studio.json 正面墙，尝试 3 种每像素距离、正反方向、均匀采样和 100 至 260 毫秒的模拟缺帧。[改前 Debug](../verification/ux-1218/5ca775c9/galleryPrev.log)在 138 组中 70 组有残留，[新版体验包对应类](../verification/ux-1218/5ca775c9/galleryNew.log)为 0，离中心线超过 5 厘米的抽检面积无变动。缺帧位置和相机参数为假设，未用头显传感器。 5ca775c9 PICO 模拟器在同一[原图](../verification/ux-1218/5ca775c9/before.png)连续擦除、撤销五次。[三次 330 毫秒、一次 930 毫秒、一次 175 毫秒](../verification/ux-1218/5ca775c9/sweeps.json)均未漏擦四个交点，各轮撤销与原图青色掩码零差异。[前四次掩码完全相同](../verification/ux-1218/5ca775c9/verified.json)，175 毫秒那次边缘相差 88 像素，未多出孤立碎片。[输入与对战日志](../verification/ux-1218/5ca775c9/session.log)可见合并移动已采纳。未测头显。 | 日常体验定向检查 |
 | **BUG-127** | 擦除范围 | 空间笔迹贴近墙面时，擦除空间笔迹会同时擦掉墙上的画，反向也可能误擦 | eraseAt 仅过滤图层和画板编号，未区分同层的悬空与贴面笔迹 | EraserDragTest 在完全重叠的位置各画一笔，分别用空间和贴面橡皮擦除，核对剩余属性 | 2026-12-18 修改前单测应剩一笔，实为零。未做真机操作 InkEditor 统一普通与镜像橡皮路径，SurfacePaintCanvas 分开筛选空间笔迹、贴面、画板以及目标图层。完全重叠双向擦除用例通过。 | 日常体验定向检查 |
-| **BUG-128** | 桌上物件轮廓与粘连 | 首版物件算法在两次白色鼠标取景中均没有输出。错时双目还会缩小部分物件边缘，准星中值有时落到鼠标后方的桌面。 | ItemScan 在多角度桌面参考上分离凸起，按低连接处分开键盘，保留原始深度支撑，初始失败时复核同帧附近的前景。 | 对比同批 TUM 白鼠标、银黑鼠标和手柄的投影，检查三段保留原朝向的录像。另测空桌、人形排除区和视角不足。 | 2026-12-18 离线开发样本中四段鼠标的平均轮廓交并比由 32.98% 到 70.04%。另三段原朝向从全未提取到 72.60%、67.94% 及 3 帧不足拒绝。仍存在轮廓短缺和初始对准偏差，未测头显。见 [交互回放](../verification/hybrid-scan/scan-review.html)。 2026-12-18 0e6b408f [真机局部模式](../verification/hybrid-scan/space-pro/README.md)在当前摆放下 0 个有效取景，中央近深度与俯角哪一项不足尚未定位。已核对取消后房间仍锁定，鼠标真机轮廓、描边与填色未测。 2026-12-18 真机 22:22 记录为局部补面 mode 3，7 视角，4 相连，1138 补面三角形，双目 0 帧，未采用。与用户反馈鼠标和算力盒漏建一致。f444291a 增设明确的 AI 扫桌上物件入口、取景计数和预览参与提示。桌面物件真实轮廓待本人复核。 12 月 18 日离线定向修复。桌面窄缝误连、扫过的邻件漏选和双目点遍历顺序会改变网格。新逻辑用原生顶面证据约束，并只计实际采用的独立顶点。113 组正反顺序一致，36 个公开片段的 14 个标注物件从 7 个匹配到 8 个。公开样例 P95 有轻微回退，斜放相邻物件仍仅 2/6 分开。未验用户的鼠标和算力盒。 | 77c1fe07 |
+| **BUG-128** | 桌上物件轮廓与粘连 | 首版物件算法在两次白色鼠标取景中均没有输出。错时双目还会缩小部分物件边缘，准星中值有时落到鼠标后方的桌面。 | ItemScan 在多角度桌面参考上分离凸起，按低连接处分开键盘，保留原始深度支撑，初始失败时复核同帧附近的前景。 | 对比同批 TUM 白鼠标、银黑鼠标和手柄的投影，检查三段保留原朝向的录像。另测空桌、人形排除区和视角不足。 | 2026-12-18 离线开发样本中四段鼠标的平均轮廓交并比由 32.98% 到 70.04%。另三段原朝向从全未提取到 72.60%、67.94% 及 3 帧不足拒绝。仍存在轮廓短缺和初始对准偏差，未测头显。见 [交互回放](../verification/hybrid-scan/scan-review.html)。 2026-12-18 0e6b408f [真机局部模式](../verification/hybrid-scan/space-pro/README.md)在当前摆放下 0 个有效取景，中央近深度与俯角哪一项不足尚未定位。已核对取消后房间仍锁定，鼠标真机轮廓、描边与填色未测。 2026-12-18 真机 22:22 记录为局部补面 mode 3，7 视角，4 相连，1138 补面三角形，双目 0 帧，未采用。与用户反馈鼠标和算力盒漏建一致。f444291a 增设明确的 AI 扫桌上物件入口、取景计数和预览参与提示。桌面物件真实轮廓待本人复核。 12 月 18 日离线定向修复。桌面窄缝误连、扫过的邻件漏选和双目点遍历顺序会改变网格。新逻辑用原生顶面证据约束，并只计实际采用的独立顶点。113 组正反顺序一致，36 个公开片段的 14 个标注物件从 7 个匹配到 8 个。公开样例 P95 有轻微回退，斜放相邻物件仍仅 2/6 分开。未验用户的鼠标和算力盒。 12 月 19 日 00:45 体验版 395ebbf2，真人走动 USB 回传进入画布后独立桌面候选为 0。不能据此推断整屋网格的鼠标轮廓。两个公开完整 TUM 录像的桌面独立候选发现 7/7，用不同时间深度拟成的粗参考网格走完整追加路径 3/7。现有表面挡住候选和配准选择差异都会造成损失，不能据此归因这次真人体验。 | 77c1fe07 |
 | **BUG-129** | 桌上物件四面共边 | 手柄两段离线回放出现两条和一条边分别连接四个三角面。初次平滑又使少数顶面翻向。 | ItemScan 为仅对角接触的格子分配独立顶点，限制轮廓每轴偏移不超过格长的 20%，上下接触边一起移动。 | TableReplay 对三角形有向边去重，要求每条无向边恰有两面相接、面积非零，且顶面朝上、底面朝下。 | 2026-12-18 两种输入方式共 14 份桌面网格均通过。额外原朝向片段的两份有效网格也通过，未做真机渲染和上色验收。 | 77c1fe07 |
 | **BUG-130** | 虚拟房间未切换 | 从已锁定卧室切到练习或画廊，选项变了，画面、面积和恢复提示仍属于卧室。 | 新来源的 isScanning 初值为 false，先于清场和新几何被误判为完成。与 BUG-027 的物理来源回调不同。 | 卧室锁定后依次选择练习和画廊，核对批次、面积和恢复提示，再快速换房。 | 2026-12-18 模拟器 765a783c79fa 的 3904 进程，20:54:56、20:55:25 两次均锁回 35 块、22,885 顶点、124.2 平方米的卧室。 见[练习房间](../verification/ux-1218/765a783c/practice-stage.png)、[画廊](../verification/ux-1218/765a783c/gallery-space.png)及[房间日志](../verification/ux-1218/765a783c/guest-205627.log)。 改为收到 RoomReady 且完成全部房间数据处理后再锁定。3494db55 模拟器从[原卧室](../verification/ux-1218/3494db55/space-pre.png)切到[练习房间](../verification/ux-1218/3494db55/practice-stage.png)和[艺术画廊](../verification/ux-1218/3494db55/gallery-space.png)，分别显示 124.2、139.8 和 143.6 平方米。来回切换后[合批记录](../verification/ux-1218/3494db55/room.log)依次为 11、7、35 块，画廊草稿按房间恢复。无头显实测。 975335f4 模拟器从自动检测切到练习，在准备画布阶段再次切入[画廊](../verification/ux-1218/975335f4/gallery.png)，再回自动检测。[渲染顺序](../verification/ux-1218/975335f4/room.log)为 35、11、7、35，画廊可恢复对应草稿。 | 765a783c |
 | **BUG-131** | 虚拟房间补扫 | 练习和画廊显示继续补扫，点击后可能清掉当前创作。 | 虚拟来源使用接口默认 resumeScan，重新调用 start 会发布 Cleared。 | 检查虚拟房间不提供补扫且误调不重载，真实来源保留正常补扫。 | 2026-12-18 模拟器复现入口，代码确认会清场，未用已有作品测试清场结果。 3494db55 模拟器[练习房间](../verification/ux-1218/3494db55/practice-stage.png)和[艺术画廊](../verification/ux-1218/3494db55/gallery-space.png)隐藏补扫及视线扫描模拟，保留重置房间和返回创作。VirtualRoomTest 覆盖补扫请求无清场事件，带笔迹切换显示[确认提示](../verification/ux-1218/3494db55/ask-practice.png)。 975335f4 模拟器[画廊](../verification/ux-1218/975335f4/gallery.png)未显示继续补扫，带笔迹切回自动检测先出现[确认卡](../verification/ux-1218/975335f4/confirm-auto.png)。 | 765a783c |
@@ -151,16 +151,32 @@
 | **BUG-136** | 高图层细擦 | 第三层用 4 mm 极细笔点画，再在同一位置用最细橡皮擦除，笔迹可能仍在。 | 画笔为防止重叠闪烁而沿法线向前偏移，原橡皮从真实接触点量距离，忽略层高。 | 逐层检查极细笔的原位擦除和跨层隔离，确认背面或更远平面不受影响。 | 2026-12-18 EraserDragTest 的第三层原位擦除用例在 3494db55 对应版本的 JVM 代码返回零。未在头显复现。 975335f4 区分当前画层与空中笔迹，仅给贴面和画板补偿向前的渲染偏移。极细笔原位擦除及不改动背后 3 厘米平面用例已通过。 | 空间工作室 |
 | **BUG-137** | 双目首次取景与迟授权 | 双目已开启但计数停在零，授权弹窗耗时可能超过原有补拍时限。 | 头显两次冷启动都出现首对左右图完全相同。PicoStereoInput 清零后等 32 毫秒再读一次。DepthCapture 以启用时刻重开 8 秒补拍窗口，仍校验新深度、时延和位姿。 | 在近物前静置超过 8 秒后开启，检查单一视角只能贡献一票。移动、过期、失配及权限拒绝应回退。 | 2026-12-18 Space Pro 6.3.1 [试一](../verification/hybrid-scan/sensor-214513.log)与[试二](../verification/hybrid-scan/sensor-214653.log)首对相同、随后可读。旧包授权弹窗约 13 秒。当时近景也不足，不能单归因于超时。 修复包 0e6b408f [真机冷启动](../verification/hybrid-scan/sensor-215858.log)首次调用 131 ms 返回有效双目，迟授权用单测覆盖，未撤销已有权限。 | 77c1fe07 |
 | **BUG-138** | 远景双目采集提示 | 瞄准远处时双目计数为 0，界面只提示侧移，用户无法判断是否读到图像。 | DepthBursts 在中央采样范围内要求至少 55 个近景点。DepthCapture 沿用相同判据提示靠近，保留原有对齐筛选。 | 远景应提示靠近，移向桌面应能采集。分别核对帧对、通过点与实际生成的网格。 | 2026-12-18 两次静置仅 31、30 个近景点，单独验证未通过对齐。移动后[实拍记录](../verification/hybrid-scan/hmd-17538.log)显示有双目点通过。 修复包 0e6b408f 在中央仅 11 个近景点时真机界面显示「双目需要近景 · 靠近到约一米再侧移」。 | 77c1fe07 |
-| **BUG-139** | 双目标定与房间不一致 | 真机双目初检通过 3 对，已锁定房间中参与点却为 0。 | 原来先按默认 57.05/64 对齐，房间选用 57/57 时整层作废。ScanSession、WalkScan 先标定，StereoSolve 使用同一投影。保留错误投影拒绝，并记录最终体素采样时双目读取次数。 | 构造非默认 57/57 房间检查标定只用一次、读取次数大于零、错误投影拒绝。真机检查 walkLens、最后一次 walkVolume 及 applied=1 的 verifiedSites。 | 2026-12-18 [原版实拍](../verification/hybrid-scan/hmd-17538.log) 90 视角，6 对缓存，3 对通过单帧校验，锁定后 0 点。0e6b408f 两种构建的定向用例通过。 2026-12-18 [新包实拍](../verification/hybrid-scan/space-pro/README.md)保留 9 层，融合最终读取 2,057 次，锁定后 144,677 个有效候选点。此次实拍选用默认投影，非默认投影待同条件实拍。 2026-12-18 一次 180 视角中有 12 对双目，记录了 144677 个校验点，最终间距 55 毫米。不能用点数替代成网质量。电脑路径原先没有消费这些图像，现由头显先计算，再输出经过筛选的深度。未对实际房间做强制上传或电脑实测。 12 月 18 日深夜，头显上 7 对真实近景全部未校准。固定视角连续两次测得中心约 3.1 米，近处 11 个采样点不足 55，亦无可融合点。这两轮只用于诊断远景和冷启动，未测近景精度。 真机默认裁剪 384×288 固定机位仅覆盖原生深度域约 11%，三次 CFast 单独建面在共同视线重测差中位数 18/25 毫米。移动伪双目公开样例中，同视域深度和标定后纯 AI 在三者共同面上 20 毫米命中率 62.306% 和 41.363%。仍作为可选补测。 同帧全幅缩放 640×480 至 384×288，与中央裁剪相比，原生采样方向投影覆盖约 11.19%→30.33%。中央共同方向的原生复测分歧中位数 70→106 毫米，全幅平移达搜索边界。此远景单帧结果不作绝对精度。 | 77c1fe07 |
+| **BUG-139** | 双目标定与房间不一致 | 真机双目初检通过 3 对，已锁定房间中参与点却为 0。 | 原来先按默认 57.05/64 对齐，房间选用 57/57 时整层作废。ScanSession、WalkScan 先标定，StereoSolve 使用同一投影。保留错误投影拒绝，并记录最终体素采样时双目读取次数。 | 构造非默认 57/57 房间检查标定只用一次、读取次数大于零、错误投影拒绝。真机检查 walkLens、最后一次 walkVolume 及 applied=1 的 verifiedSites。 | 2026-12-18 [原版实拍](../verification/hybrid-scan/hmd-17538.log) 90 视角，6 对缓存，3 对通过单帧校验，锁定后 0 点。0e6b408f 两种构建的定向用例通过。 2026-12-18 [新包实拍](../verification/hybrid-scan/space-pro/README.md)保留 9 层，融合最终读取 2,057 次，锁定后 144,677 个有效候选点。此次实拍选用默认投影，非默认投影待同条件实拍。 2026-12-18 一次 180 视角中有 12 对双目，记录了 144677 个校验点，最终间距 55 毫米。不能用点数替代成网质量。电脑路径原先没有消费这些图像，现由头显先计算，再输出经过筛选的深度。未对实际房间做强制上传或电脑实测。 12 月 18 日深夜，头显上 7 对真实近景全部未校准。固定视角连续两次测得中心约 3.1 米，近处 11 个采样点不足 55，亦无可融合点。这两轮只用于诊断远景和冷启动，未测近景精度。 真机默认裁剪 384×288 固定机位仅覆盖原生深度域约 11%，三次 CFast 单独建面在共同视线重测差中位数 18/25 毫米。移动伪双目公开样例中，同视域深度和标定后纯 AI 在三者共同面上 20 毫米命中率 62.306% 和 41.363%。仍作为可选补测。 同帧全幅缩放 640×480 至 384×288，与中央裁剪相比，原生采样方向投影覆盖约 11.19%→30.33%。中央共同方向的原生复测分歧中位数 70→106 毫米，全幅平移达搜索边界。此远景单帧结果不作绝对精度。 12 月 19 日 00:45，B3110 体验版 395ebbf2 佩戴行走：180 个视角、12 对双目，推理 10 对，8 对有校准结果，4 对修正电脑输入 4704 个深度位置。有效深度 3235879 点，检查中位偏差 33 毫米、P95 为 77 毫米。电脑返回 84721 面，应用采用其中 63210 面，applied=1，独立真值未测。 | 77c1fe07 |
 | **BUG-140** | 跨画板误擦 | 按住橡皮离开第一幅画板，到第二幅后再回到第一幅，两个落点之间原本没有经过的笔迹可能被擦掉。 | 切换到其他画板或失去画板命中时，编辑器仍保留上次落点。 | 在两幅画板中央各留一笔，按住橡皮从第一幅左侧经过第二幅再回第一幅右侧，核对两笔都在。然后只在第一幅连续横擦一次。 | 2026-12-18 对照 975335f4 的 JVM 代码，EraserDragTest 中两笔[实际只剩一笔](../verification/ux-1218/975335f4/sparseOld.log)。尚未在设备复现。 参考图挡在两落点之间但未收到中间事件时，42 厘米短擦在 JVM 上[也会误擦](../verification/ux-1218/sparse/shortGuardOld.log)。现于离板、切换画板和命中只读参考图时断开橡皮轨迹，插值段沿视线检测前景和其他画板。校验跨板再返回、长擦同板、短擦及长擦被前景遮挡、同层空中隔离均通过，见[单元测试](../verification/ux-1218/sparse/sparseFinal.log)。 | 日常体验定向检查 |
-| **BUG-141** | 电脑重建后前景穿孔 | 无噪声平面简化后，15 条前景射线中 11 条穿过画板命中后墙 | 同一 9 视角合成输入，Open3D 原始提取和二次误差简化后分别命中 15/15，电脑脚本直接删除长边面后仅 4/15。1、3、8 毫米扰动样本均命中 15/15。 | MeasuredRoom 前景位于 1.65 米，检查中心 15 条射线、背墙、禁区、空洞、顶点和面数预算及头显回传；保留头显 0.30 米边长上限 | 2026-12-18 初次离线复现，原始 131789 面，简化至 89999，过滤后 89638。待修复及回归。 2026-12-18 在保留边长和面数上限的前提下，使用原始 TSDF 支持的中点拆分长三角形。试用包 f347f235 的 B3110 合成 9 视角经 USB 传输，电脑修复后两组前景均 15/15 命中，撤销、重做和清理检查通过。证据见 pc2repaired-exact.log、pc2repaired-jitter.log，待最终包复测。 1205e834 在 B3110 上复跑两组隔离合成采集，经 USB 导出、电脑重建、回传各 15/15 命中，试画、撤销、重做和文件清理通过。 12 月 19 日体验版 395ebbf2，B3110 经 USB 等待一次，3 毫米扰动的九视角合成样本回传，导入 85295 面，前景 15/15，试画、撤销、重做及清理通过。见 pc6-standby.log。 | pc_rebuild.py 3264f278 |
+| **BUG-141** | 电脑重建后前景穿孔 | 无噪声平面简化后，15 条前景射线中 11 条穿过画板命中后墙 | 同一 9 视角合成输入，Open3D 原始提取和二次误差简化后分别命中 15/15，电脑脚本直接删除长边面后仅 4/15。1、3、8 毫米扰动样本均命中 15/15。 | MeasuredRoom 前景位于 1.65 米，检查中心 15 条射线、背墙、禁区、空洞、顶点和面数预算及头显回传；保留头显 0.30 米边长上限 | 2026-12-18 初次离线复现，原始 131789 面，简化至 89999，过滤后 89638。待修复及回归。 2026-12-18 在保留边长和面数上限的前提下，使用原始 TSDF 支持的中点拆分长三角形。试用包 f347f235 的 B3110 合成 9 视角经 USB 传输，电脑修复后两组前景均 15/15 命中，撤销、重做和清理检查通过。证据见 pc2repaired-exact.log、pc2repaired-jitter.log，待最终包复测。 1205e834 在 B3110 上复跑两组隔离合成采集，经 USB 导出、电脑重建、回传各 15/15 命中，试画、撤销、重做和文件清理通过。 12 月 19 日体验版 395ebbf2，B3110 经 USB 等待一次，3 毫米扰动的九视角合成样本回传，导入 85295 面，前景 15/15，试画、撤销、重做及清理通过。见 pc6-standby.log。 12 月 19 日 00:45，395ebbf2 经一次授权接受真实扫描，电脑用时 24.4 秒，最终 64960 面，回传成功，未独立判定桌边是否有孔。 | pc_rebuild.py 3264f278 |
 | **BUG-142** | 海滨画室沙盘按钮失效 | 进入只读沙盘后，模拟右手柄可瞄准底栏，但缩放、左转、右转、复位及回到创作均未见响应，无法从可见按钮返回画室。 | 待定位。进入沙盘前同一手柄在空间菜单收到正常坐标，沙盘内底栏中央的按下和抬起均报 y=-2739。需检查沙盘碰撞体、面板命中和事件路由。 | 免扫描进入海滨画室，画一笔，开空间沙盘。逐个点按缩放、旋转、复位并核对画面，再点回到创作，检查原笔迹可继续编辑。另测备用退出及再次进入。 | 2026-12-18 PICO 模拟器 ecf811b8 复现。底栏五次命中中心区域均无可见变化，其中两次点击回到创作。上下边缘重试亦失败。复位在初始视角，效果无法独立判断。证据 `work/emulator/qa-ecf811b8/` 中的 diorama.png、mini.png、left.png、diorama-exit.png、exit-retry.png、edge-exit.png 和 panel-3697.log。待新包复测，头显未测。 补充核对 `comparison.json` 的 model_excluding_pointer 区域，去掉指针后从进入到各次点击的十张截图内容逐像素相同。Android 的 KEYCODE_BUTTON_B 使应用转到后台，未验证头显手柄 B 键。 2026-12-18 进入沙盘时移除房间碰撞体并增设上方退出。头显自动测试 atelier4 验证沙盘只读、退出后挂回碰撞体和笔迹完整。尚需系统指针点按测试。 12 月 18 日 23:38，模拟器 06dee265 定向通过缩放、旋转、复位、两个出口及退出后绘制和撤销。三笔存档在增画两笔后成功恢复。 | 海滨画室 ecf811b8 |
 | **BUG-143** | 窗口展开后徒手无法继续创作 | 体验者反馈打开菜单和调色盘后无法用指枪朝画面喷涂。 | 原有门控在工具箱挂载时停掉整套徒手输入，色盘外的射线也被吞掉。已按当前任务、UI 命中、按下及释放重新分流。 | 创作时开菜单，移动至面板外向画布开火。分别用捏合、指枪点击色盘并移出。命中 UI 后不穿透，不在松开前自动续画，移到画布重新按可画。另测左右手和战斗暂停。 | 2026-12-18 用户实测 f347f235。f444291a 头显合成输入 atelier4.log 的 drawWithTray、drawWithWindow、noInkOnWindow、noInkOnKeyGrace 通过，待真人。 12 月 19 日 B3110 体验版 395ebbf2，atelier6.log 记录了色盘和窗口展开时朝画布落笔、指向窗口阻止落笔。自动输入，待真人验证。 | 试用 f347f235 |
-| **BUG-144** | 行走重建后白模丢失轮廓 | 真实房间切回一体机后，表面仍在，轮廓却消失。 | 走动融合生成的三角网格缺乏独立边线，替换部分原网格时也会丢旧线。 | 同时检查行走、本机局部、桌面预览、PC 回传与旧面删减，留意平面内部是否出现三角线。 | 12 月 18 日 23 时 B3110 体验反馈，单次融合 52080 个新增面。待修复复测。 12 月 18 日定向 JVM 128 项和 1 项独立电脑导入通过。三份公开离线网格的轮廓边覆盖率为 4.06%～9.02%，未见非法索引或重复。 12 月 19 日 B3110 体验版 395ebbf2，lab6.log 中合成大平面、七视角房间、桌面一对物体的轮廓输出分别为 1380、3654、256 条。桌面 2/2 命中且间隙保持。真人走动重建后的线条完整性待复查。 | 体验版 f444291a |
+| **BUG-144** | 行走重建后白模丢失轮廓 | 真实房间切回一体机后，表面仍在，轮廓却消失。 | 走动融合生成的三角网格缺乏独立边线，替换部分原网格时也会丢旧线。 | 同时检查行走、本机局部、桌面预览、PC 回传与旧面删减，留意平面内部是否出现三角线。 | 12 月 18 日 23 时 B3110 体验反馈，单次融合 52080 个新增面。待修复复测。 12 月 18 日定向 JVM 128 项和 1 项独立电脑导入通过。三份公开离线网格的轮廓边覆盖率为 4.06%～9.02%，未见非法索引或重复。 12 月 19 日 B3110 体验版 395ebbf2，lab6.log 中合成大平面、七视角房间、桌面一对物体的轮廓输出分别为 1380、3654、256 条。桌面 2/2 命中且间隙保持。真人走动重建后的线条完整性待复查。 有真实折线的行走精扫层不再叠加背面外扩壳，保留轮廓和折痕。局部独立物件和没有有效折线的整屋层仍走原路径。依据为离线几何投影，非佩戴观感验证。 | 体验版 f444291a |
 | **BUG-145** | 桌面无支撑时仍长时间等待双目 | 已采集 60 视角和 7 对双目，计算 88.7 秒后没有新物体。 | 模型加载在桌面支撑检验之前，各对均未通过几何校验。具体失败点仍需实测。 | 观察无有效桌面时是否避免模型启动，有支撑时仍能用双目，允许用户中途跳过。 | 12 月 18 日 B3110 的 mode 5 记录，linked=0、verifiedSites=0。 体验包 1205e834 增加相同位姿、相同排除区域的深度预检。合成无桌面不再进入 AI，可用时若双目失效则沿用深度初稿，面和点与参考逐元素一致。 12 月 19 日 B3110 体验版 395ebbf2，lab6.log 的合成无桌面场景 43 毫秒，无模型调用。头显原位主视线约 3.1 米，未满足近景支撑，鼠标和算力盒未完成实物复验。 | 体验版 f444291a |
 | **BUG-146** | 普通画笔偏浅 | 模拟器连续测试三种笔色，原色画室和白模上均偏浅。 | 颜料的 sRGB 分量直接交给线性顶点色，显示时再次编码。 | 对照相同画面里工具色、笔迹和保存后恢复的颜色，核对半透明混色。 | 12 月 18 日 06dee265 模拟器取色记录，待修复。 修正顶点上传边界，保留未绘制底色和存档色值。三色离线预测通道最大差 1 级，尚待新模拟器实测。 模拟器 2fd42fff 读取上版五笔作品，原色与白模取色均符合预测，三种不透明实色九通道平均偏差 32.67→0.22，最大 1 级。 | 06dee265 |
 | **BUG-147** | 大片墙面合并后位置轻微偏移 | 大片同高顶点压缩后，平面整体偏移约 3.8 毫米。 | DepthIslands 合计 77280 个坐标时单精度误差累积。 | 常量深度大墙降面前后核对顶点坐标、轮廓与面数约束。 | 合成 -3.57 米平面测得 -3.5661995 米。 候选改为双精度累计后 5 项单测通过。 12 月 18 日试验，公开三房间同一批 218813 条留出射线，平坦区优先简化后，20 毫米内比例 56.549%→57.311%，P95 145.35→139.70 毫米。跳变边缘 22.293%→21.655%，低于总体，仍须检查。 | 12 月 18 日几何回放 |
 | **BUG-148** | 首次进入两层文字重叠 | PICO 空间数据系统弹窗叠在白界欢迎卡上，说明文字、画室入口和按钮互相干扰。模拟器第一次点拒绝后弹窗仍在。 | 启动 Activity 时就在申请空间数据，独立空间欢迎窗也在渲染。改为扫描时按需请求，系统弹窗出现时收起欢迎卡与操作条。 | 全新安装无授权时直接开画室。另从首页发起扫描，确认只有一层授权说明。拒绝后仍能选画室，允许后使用真实空间。旧画作与已开画室不能被迟到的回调替换。 | 12 月 19 日签名版 cf0b9785 的隔离 PICO 模拟器，permission-stable.detail.png 和 after-deny.detail.png。第二次点拒绝后仍可进画室、选色、绘画。下一版待测。 | 参赛版 cf0b9785 |
+| **BUG-149** | 冷启动后仅见房间 | 在头显未佩戴时远程开体验版，佩戴后只见房间，找不到菜单或采集栏。 | 尚未定位。与开场卡局部空白及展开后的独立工具窗口消失不同。此时系统网格持续更新，约 90 帧，未见深度采集开始。 | 比较佩戴前后启动、熄屏后恢复以及重新进入前台。确认上方采集引导和下方交互条均可见可点，手势和手柄都能重新找到扫描入口。 | 12 月 19 日 00:38，B3110 体验版 395ebbf2 用户反馈。确认未开始深度采集后按用户要求冷启动同包，进入行走精扫并完成 USB 回传。未确认重启之外的恢复机制。 | 体验版 395ebbf2 |
+| **BUG-150** | 电脑重建散落小片 | 回传后已扫区域仍可见大量孤立或尖角相连的小三角，模型缺乏连贯表面。 | 按共边重算连通组，限小于等于 4 面、包围盒对角线 12 cm、面积 30 cm² 的开口组或两张完全重合的面，整组面积移除上限 1%。闭合小物、长条和原网格匹配均保护。 | 回放遮挡、重复面、小物与连片，检查画笔拾取和保留面积。 | 12 月 19 日离线回放一次经许可的最终画布，仅电脑层 63,210 面中的 552 面被筛除，单面组 228 → 5，面积变化 0.53%。非重扫，未证明几何精度达标。 | 1.0.2 候选 |
+| **BUG-151** | 橡皮擦缺乏使用提示 | 体验者找不到橡皮擦的作用范围及退出方式。 | 原按钮未说明笔迹和底色区别。候选增加当前层与擦除笔迹的说明、半径和恢复上支笔。 | 画底色和两层笔迹，擦除一层后撤销，退出检查颜色和宽度。 | 已有离线状态测试，待实际操作。 | 1.0.2 候选 |
+| **BUG-152** | 切换透明度后指尖无响应 | 体验者切换半透明后，指尖绘画无法继续。 | 窗口悬停和实际按下可能混淆。仅在真机分离两者，按下时保留防穿透。与用户原序列是否同因仍待核实。 | 依次调到 80%、55%、100%，复测指尖、指枪、手柄和按下拖出。 | 已做合成状态验证，未获佩戴复现。 | 1.0.2 候选 |
+| **BUG-153** | 快速画线出现多余线段 | 模拟器按住拖动画帆船并重做后，可见请求轨迹之外的颜色。 | 首次松手后还有一次由底栏发出的拖动，尚未定位到产品或输入注入。 | 重放 UI 按下拖出、快速落笔、松开与撤销重做，区分单笔与第二次按下。 | 12 月 19 日 00:49 临时模拟器 c6568180。 已隔离复现从底栏持续按住拖出仍向画布传点的分支。增加整次按压归属和无空间坐标拦截，离线 19 个有效点保留，底栏动作接触从 2 次降到 0。仍需整包复测。 | 1.0.1 |
+| **BUG-154** | Vibe Lab 自动打包失败 | 平台 Linux 读取 gradlew 的首行时把回车纳入解释器名称。 | 仓库内原为 CRLF，已修为 LF，并用 .gitattributes 固化和保留可执行位。 | 校验远端提交与 gradlew 索引，执行脚本再看平台实际构建。 | 12 月 19 日任务 29309 在执行 Gradle 前退出。本机 sh 已启动 Gradle 8.10.2，修复提交 df1bd23 已重提。 | 1.0.1 |
+| **BUG-155** | 平台版无法单次等待 | Vibe Lab 标准发行包使用基础包名，原电脑工具仅允许本地签名包和体验包免抄编号。 | 增加明确的标准发行版选项，保留设备与时间限制，拒绝同包名调试程序或标记未知，跨三个包检查锁冲突。 | 无设备时使用模拟 USB 校验三包、真实 Windows 子进程、授权和撤销。实机还要检查发行包 package flags。 | 12 月 19 日 25 项电脑离线测试通过，未额外发起 USB 扫描。 | 1.0.2 工具 |
+| **BUG-156** | 平台版缺少深度与电脑入口 | 首次提交 V1.0.1 的标准 Release 版本可用系统网格，但精扫入口依赖 contour 构建标记，无法打开行走、局部与电脑重建。 | 精扫改查 API、真实设备、空间权限与房间源。AI 双目仍限包含后端的构建，标准包不显示相机操作。 | 同时测标准、体验两种变体。检查无权限、模拟器、真机与不含模型的标准版。 | 12 月 19 日跨构建代码审查发现。首版在审，后续构建需独立核实。 核查指引页发现，标准版仍推荐未提供的双目相机选项。须按实际构建能力提示。 | 1.0.2 候选 |
+| **BUG-157** | 精扫抽检口径与重建来源 | 电脑任务中断后不易理解最终是电脑还是本机结果。180 视角实际抽检 12 帧，但原报告只显示对齐视角 9。 | 新增抽检分母、融合视角、电脑实际采用与回退提示；未锚定的整屋在报告提示检查重影，电脑双目改变量用输入深度占比表达。 | 复核电脑成功、回退、未参与、弱对齐、采样少于 12 的情况。 | 真机日志与离线报告初查。数值为内部一致性，不表示模型精度。 电脑新增按当前进度分流的交互式向导。首次使用、待机、已出编号、版本、取消和校正选择与现有授权路径共用，含向导的 36 项离线测试通过。未再次读取真实房间。 | 1.0.2 候选 |
+| **BUG-158** | 启动页名称不统一 | 应用图标已经显示零色空间，启动欢迎卡和部分系统权限提示仍显示旧工作名。 | 统一主标题、权限、工具箱、导入及使用指南。独立玩法仍沿用白界争锋。 | 检查中英文资源及模拟器无权限开场卡文字与截断。 | 标准包及本地包字符串检查，待新构建复测。 | 1.0.2 候选 |
+| **BUG-159** | 长时间行走精扫复用深度或挤掉有效视角 | 180 帧窗口大于近期去重记录，旧深度数据可能和新位置绑定。满帧时原地歪头可能替换受保护的近景视角。 | 为保留帧维护独立摘要，二次核对内容，保护唯一平移对与孤立近景对，限满帧时过滤几乎原地的轻微侧歪。 | 超过 96 次读取后重投旧深度，测试刷新、清理、孤立近景、转头和真实平移。 | 独立 36 项测试原版 8 项失败，修订后通过。三间公开房间共 15 组回放投影逐字节一致。尚无证据表明用户真机有此异常。 | 1.0.2 候选 |
+| **BUG-160** | 单件立体回放丢失动态笔迹 | 画布中能看到魔法笔刷动效，打开单件立体展览回放后只剩静态笔迹。 | 预览时画布动效隐藏，展品生成未带入对应锚点。正在验证稀疏锚点重放。 | 分别检查五类笔迹、半程回放、回放后、减弱动效、关闭展览和重开存档。 | 代码路径定位，待验证。 | 1.0.2 候选 |
+| **BUG-161** | 扫描服务启动失败时仍提示环顾 | 房间和网格服务同时启动失败时扫描面板被隐藏，用户仍可能看到环顾提示，难以返回。 | 未启动与扫描中没有分开处理。 | 同时模拟两路失败，检查重试、画室和补扫返回原画。 | 代码审阅确认，独立修订中。未确认用户此前冷启动反馈是否同因。 | 1.0.2 候选 |
+| **BUG-162** | 设置授权返回时重置会话 | 从系统设置完成授权后，处于补扫、预览或重建的未锁定会话可能被再次启动房间源而清空历史。 | 新增授权即启动的条件比首页显式请求更宽。 | 检查欢迎页与所有进行中状态。授权变化只允许启动用户刚请求的空闲会话。 | 代码路径定位，待测试。 | 1.0.2 候选 |
+| **BUG-163** | 电脑重建工作目录异常 | 系统拒绝打开外部文件目录时，电脑重建可能在准备阶段抛出异常而无法退回本机。 | 取目录的操作早于保护范围。 | 拒绝目录访问时可改用本机，原画与权限保持不变。 | 代码路径定位，待测试。 | 1.0.2 候选 |
+| **BUG-164** | 原地转头使局部精扫满额但不可重建 | 纯旋转可能占满局部精扫视角，未满足平移条件却提示继续侧移，采集已经停止。 | 保留数量达到上限和具备多视角条件混淆。 | 原地转头填满窗口，应提示重新取景，保留原画和相机选择权。 | 静态追踪到采集与提示条件不一致。 | 1.0.2 候选 |
 
 ---
 
@@ -1374,3 +1390,329 @@ B3110 独立安装后回读文件 SHA-256 完全匹配，启动返回成功并�
 | BUG-146 | 未测 | 模拟器珊瑚色笔迹与 #FF5F3B 一致。尚未验证本包半透明混色与存档后色值。 |
 | BUG-147 | 未测 | — |
 | BUG-148 | 复发 | 首次发现。无授权冷启动时系统弹窗和欢迎卡文字重叠。见 qa-cf0b9785 的 permission-stable.detail.png。 |
+| BUG-149 | 未测 | 在体验版中发现，cf0b9785 未复现该路径。 |
+
+
+### 评审包 c65681803bcbccd3545579c0266e0cdb76ca3948d3008596171b5e1fc152f622
+
+| 编号 | 结果 | 本次证据或原因 |
+|---|---|---|
+| BUG-001 | 未测 | — |
+| BUG-002 | 未测 | — |
+| BUG-003 | 未测 | — |
+| BUG-004 | 未测 | — |
+| BUG-005 | 未测 | — |
+| BUG-006 | 未测 | — |
+| BUG-007 | 未测 | — |
+| BUG-008 | 未测 | — |
+| BUG-009 | 未测 | — |
+| BUG-010 | 未测 | — |
+| BUG-011 | 未测 | — |
+| BUG-012 | 未测 | — |
+| BUG-013 | 未测 | — |
+| BUG-014 | 未测 | — |
+| BUG-015 | 未测 | — |
+| BUG-016 | 未测 | — |
+| BUG-017 | 未测 | — |
+| BUG-018 | 未测 | — |
+| BUG-019 | 未测 | — |
+| BUG-020 | 未测 | — |
+| BUG-021 | 未测 | — |
+| BUG-022 | 未测 | — |
+| BUG-023 | 未测 | — |
+| BUG-024 | 未测 | — |
+| BUG-025 | 未测 | — |
+| BUG-026 | 未测 | — |
+| BUG-027 | 未测 | — |
+| BUG-028 | 未测 | — |
+| BUG-029 | 未测 | — |
+| BUG-030 | 未测 | — |
+| BUG-031 | 未测 | — |
+| BUG-032 | 未测 | — |
+| BUG-033 | 未测 | — |
+| BUG-034 | 未测 | — |
+| BUG-035 | 通过 | 模拟器普通退出后跨进程恢复原画室的蓝笔筒及四色帆船。未测异常中断。 |
+| BUG-036 | 未测 | — |
+| BUG-037 | 未测 | — |
+| BUG-038 | 未测 | — |
+| BUG-039 | 未测 | — |
+| BUG-040 | 未测 | — |
+| BUG-041 | 未测 | — |
+| BUG-042 | 未测 | — |
+| BUG-043 | 未测 | — |
+| BUG-044 | 未测 | — |
+| BUG-045 | 未测 | — |
+| BUG-046 | 未测 | — |
+| BUG-047 | 未测 | — |
+| BUG-048 | 未测 | — |
+| BUG-049 | 未测 | — |
+| BUG-050 | 未测 | — |
+| BUG-051 | 未测 | — |
+| BUG-052 | 阻塞 | 模拟器快画拖动有额外线段，另一段拖动来自底栏。历史点是否为成因待核。 |
+| BUG-053 | 未测 | — |
+| BUG-054 | 未测 | — |
+| BUG-055 | 未测 | — |
+| BUG-056 | 未测 | — |
+| BUG-057 | 未测 | — |
+| BUG-058 | 未测 | — |
+| BUG-059 | 未测 | — |
+| BUG-060 | 未测 | — |
+| BUG-061 | 未测 | — |
+| BUG-062 | 未测 | — |
+| BUG-063 | 未测 | — |
+| BUG-064 | 未测 | — |
+| BUG-065 | 未测 | — |
+| BUG-066 | 未测 | — |
+| BUG-067 | 未测 | — |
+| BUG-068 | 未测 | — |
+| BUG-069 | 未测 | — |
+| BUG-070 | 未测 | — |
+| BUG-071 | 未测 | — |
+| BUG-072 | 未测 | — |
+| BUG-073 | 未测 | — |
+| BUG-074 | 未测 | — |
+| BUG-075 | 未测 | — |
+| BUG-076 | 未测 | — |
+| BUG-077 | 通过 | 模拟器保留自动草稿并成功恢复，作品库有对应时间。未测写失败和慢盘。 |
+| BUG-078 | 未测 | — |
+| BUG-079 | 未测 | — |
+| BUG-080 | 未测 | — |
+| BUG-081 | 未测 | — |
+| BUG-082 | 未测 | — |
+| BUG-083 | 未测 | — |
+| BUG-084 | 未测 | — |
+| BUG-085 | 未测 | — |
+| BUG-086 | 未测 | — |
+| BUG-087 | 未测 | — |
+| BUG-088 | 未测 | — |
+| BUG-089 | 未测 | — |
+| BUG-090 | 未测 | — |
+| BUG-091 | 未测 | — |
+| BUG-092 | 未测 | — |
+| BUG-093 | 未测 | — |
+| BUG-094 | 未测 | — |
+| BUG-095 | 未测 | — |
+| BUG-096 | 未测 | — |
+| BUG-097 | 未测 | — |
+| BUG-098 | 未测 | — |
+| BUG-099 | 未测 | — |
+| BUG-100 | 未测 | — |
+| BUG-101 | 未测 | — |
+| BUG-102 | 未测 | — |
+| BUG-103 | 未测 | — |
+| BUG-104 | 阻塞 | 首点画室未进入，日志无首对按下抬起事件，移动后重试成功。非旧锁定序列。 |
+| BUG-105 | 未测 | — |
+| BUG-106 | 通过 | 手动作品跨进程恢复青色笔筒。遮挡区外画架像素差为零，未覆盖跨主题。 |
+| BUG-107 | 通过 | 临时模拟器无权限首屏欢迎卡及两个入口可见。 |
+| BUG-108 | 未测 | — |
+| BUG-109 | 未测 | — |
+| BUG-110 | 未测 | — |
+| BUG-111 | 未测 | — |
+| BUG-112 | 未测 | — |
+| BUG-113 | 未测 | — |
+| BUG-114 | 未测 | — |
+| BUG-115 | 未测 | — |
+| BUG-116 | 未测 | — |
+| BUG-117 | 未测 | — |
+| BUG-118 | 未测 | — |
+| BUG-119 | 未测 | — |
+| BUG-120 | 未测 | — |
+| BUG-121 | 未测 | — |
+| BUG-122 | 未测 | — |
+| BUG-123 | 未测 | — |
+| BUG-124 | 未测 | — |
+| BUG-125 | 未测 | — |
+| BUG-126 | 未测 | — |
+| BUG-127 | 未测 | — |
+| BUG-128 | 未测 | — |
+| BUG-129 | 未测 | — |
+| BUG-130 | 阻塞 | 初次进海滨画室可用，未覆盖已锁定卧室后切换。 |
+| BUG-131 | 未测 | — |
+| BUG-132 | 未测 | — |
+| BUG-133 | 未测 | — |
+| BUG-134 | 未测 | — |
+| BUG-135 | 未测 | — |
+| BUG-136 | 未测 | — |
+| BUG-137 | 未测 | — |
+| BUG-138 | 未测 | — |
+| BUG-139 | 未测 | — |
+| BUG-140 | 未测 | — |
+| BUG-141 | 未测 | — |
+| BUG-142 | 通过 | 沙盘底栏缩小、旋转、放大、复位、回到创作并撤销通过。双手未测。 |
+| BUG-143 | 未测 | — |
+| BUG-144 | 未测 | — |
+| BUG-145 | 未测 | — |
+| BUG-146 | 未测 | — |
+| BUG-147 | 未测 | — |
+| BUG-148 | 通过 | 全新安装后无弹窗。点击扫描房间才出现单一授权框，拒绝回到可用首页，再进画室可恢复草稿。仅模拟器。 |
+| BUG-149 | 未测 | — |
+
+
+### 评审包 8dc61b0dc59c768f4d14afdc6960f5c2f53c84e76d50bbb88a685f5816f8ea2e
+
+| 编号 | 结果 | 本次证据或原因 |
+|---|---|---|
+| BUG-001 | 未测 | — |
+| BUG-002 | 未测 | — |
+| BUG-003 | 未测 | — |
+| BUG-004 | 未测 | — |
+| BUG-005 | 未测 | — |
+| BUG-006 | 未测 | — |
+| BUG-007 | 未测 | — |
+| BUG-008 | 未测 | — |
+| BUG-009 | 未测 | — |
+| BUG-010 | 未测 | — |
+| BUG-011 | 未测 | — |
+| BUG-012 | 未测 | — |
+| BUG-013 | 未测 | — |
+| BUG-014 | 未测 | — |
+| BUG-015 | 未测 | — |
+| BUG-016 | 未测 | — |
+| BUG-017 | 未测 | — |
+| BUG-018 | 未测 | — |
+| BUG-019 | 未测 | — |
+| BUG-020 | 未测 | — |
+| BUG-021 | 未测 | — |
+| BUG-022 | 未测 | — |
+| BUG-023 | 未测 | — |
+| BUG-024 | 未测 | — |
+| BUG-025 | 未测 | — |
+| BUG-026 | 未测 | — |
+| BUG-027 | 未测 | — |
+| BUG-028 | 未测 | — |
+| BUG-029 | 未测 | — |
+| BUG-030 | 未测 | — |
+| BUG-031 | 未测 | — |
+| BUG-032 | 未测 | — |
+| BUG-033 | 未测 | — |
+| BUG-034 | 未测 | — |
+| BUG-035 | 未测 | — |
+| BUG-036 | 未测 | — |
+| BUG-037 | 未测 | — |
+| BUG-038 | 未测 | — |
+| BUG-039 | 未测 | — |
+| BUG-040 | 未测 | — |
+| BUG-041 | 未测 | — |
+| BUG-042 | 未测 | — |
+| BUG-043 | 未测 | — |
+| BUG-044 | 未测 | — |
+| BUG-045 | 未测 | — |
+| BUG-046 | 未测 | — |
+| BUG-047 | 未测 | — |
+| BUG-048 | 未测 | — |
+| BUG-049 | 未测 | — |
+| BUG-050 | 未测 | — |
+| BUG-051 | 未测 | — |
+| BUG-052 | 未测 | — |
+| BUG-053 | 未测 | — |
+| BUG-054 | 未测 | — |
+| BUG-055 | 未测 | — |
+| BUG-056 | 未测 | — |
+| BUG-057 | 未测 | — |
+| BUG-058 | 未测 | — |
+| BUG-059 | 未测 | — |
+| BUG-060 | 未测 | — |
+| BUG-061 | 未测 | — |
+| BUG-062 | 未测 | — |
+| BUG-063 | 未测 | — |
+| BUG-064 | 未测 | — |
+| BUG-065 | 未测 | — |
+| BUG-066 | 未测 | — |
+| BUG-067 | 未测 | — |
+| BUG-068 | 未测 | — |
+| BUG-069 | 未测 | — |
+| BUG-070 | 未测 | — |
+| BUG-071 | 未测 | — |
+| BUG-072 | 未测 | — |
+| BUG-073 | 未测 | — |
+| BUG-074 | 未测 | — |
+| BUG-075 | 未测 | — |
+| BUG-076 | 未测 | — |
+| BUG-077 | 未测 | — |
+| BUG-078 | 未测 | — |
+| BUG-079 | 未测 | — |
+| BUG-080 | 未测 | — |
+| BUG-081 | 未测 | — |
+| BUG-082 | 未测 | — |
+| BUG-083 | 未测 | — |
+| BUG-084 | 未测 | — |
+| BUG-085 | 未测 | — |
+| BUG-086 | 未测 | — |
+| BUG-087 | 未测 | — |
+| BUG-088 | 未测 | — |
+| BUG-089 | 未测 | — |
+| BUG-090 | 未测 | — |
+| BUG-091 | 未测 | — |
+| BUG-092 | 未测 | — |
+| BUG-093 | 未测 | — |
+| BUG-094 | 未测 | — |
+| BUG-095 | 未测 | — |
+| BUG-096 | 未测 | — |
+| BUG-097 | 未测 | — |
+| BUG-098 | 未测 | — |
+| BUG-099 | 未测 | — |
+| BUG-100 | 未测 | — |
+| BUG-101 | 未测 | — |
+| BUG-102 | 未测 | — |
+| BUG-103 | 未测 | — |
+| BUG-104 | 阻塞 | 本轮只读模拟器两次启动时主机余量不足，安装前退出。待后续签名包复验。 |
+| BUG-105 | 未测 | — |
+| BUG-106 | 未测 | — |
+| BUG-107 | 阻塞 | 本轮只读模拟器两次启动时主机余量不足，安装前退出。待后续签名包复验。 |
+| BUG-108 | 未测 | — |
+| BUG-109 | 未测 | — |
+| BUG-110 | 未测 | — |
+| BUG-111 | 未测 | — |
+| BUG-112 | 未测 | — |
+| BUG-113 | 未测 | — |
+| BUG-114 | 未测 | — |
+| BUG-115 | 未测 | — |
+| BUG-116 | 未测 | — |
+| BUG-117 | 未测 | — |
+| BUG-118 | 未测 | — |
+| BUG-119 | 未测 | — |
+| BUG-120 | 未测 | — |
+| BUG-121 | 未测 | — |
+| BUG-122 | 未测 | — |
+| BUG-123 | 未测 | — |
+| BUG-124 | 未测 | — |
+| BUG-125 | 未测 | — |
+| BUG-126 | 未测 | — |
+| BUG-127 | 未测 | — |
+| BUG-128 | 未测 | — |
+| BUG-129 | 未测 | — |
+| BUG-130 | 未测 | — |
+| BUG-131 | 未测 | — |
+| BUG-132 | 未测 | — |
+| BUG-133 | 未测 | — |
+| BUG-134 | 未测 | — |
+| BUG-135 | 未测 | — |
+| BUG-136 | 未测 | — |
+| BUG-137 | 未测 | — |
+| BUG-138 | 未测 | — |
+| BUG-139 | 未测 | — |
+| BUG-140 | 未测 | — |
+| BUG-141 | 未测 | — |
+| BUG-142 | 未测 | — |
+| BUG-143 | 未测 | — |
+| BUG-144 | 未测 | — |
+| BUG-145 | 未测 | — |
+| BUG-146 | 未测 | — |
+| BUG-147 | 未测 | — |
+| BUG-148 | 阻塞 | 本轮只读模拟器两次启动时主机余量不足，安装前退出。待后续签名包复验。 |
+| BUG-149 | 未测 | — |
+| BUG-150 | 未测 | — |
+| BUG-151 | 阻塞 | 本轮只读模拟器两次启动时主机余量不足，安装前退出。待后续签名包复验。 |
+| BUG-152 | 阻塞 | 模拟器未成功启动，且无法验证真人接触与透视切换。 |
+| BUG-153 | 阻塞 | 本轮只读模拟器两次启动时主机余量不足，安装前退出。待后续签名包复验。 |
+| BUG-154 | 未测 | 本包为独立本地签名测试包，与平台从 Git 提交构建的标准版分开验收。 |
+| BUG-155 | 未测 | — |
+| BUG-156 | 未测 | — |
+| BUG-157 | 未测 | — |
+| BUG-158 | 未测 | — |
+| BUG-159 | 未测 | — |
+| BUG-160 | 未测 | — |
+| BUG-161 | 未测 | — |
+| BUG-162 | 未测 | — |
+| BUG-163 | 未测 | — |
+| BUG-164 | 未测 | — |

@@ -422,14 +422,21 @@ fun Modifier.registerSpatialUiSurface(surfaceId: String): Modifier = composed {
                 when (event.type) {
                     PointerEventType.Enter,
                     PointerEventType.Move -> {
-                        BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, true)
+                        // A pressed drag does not establish a passive hover.
+                        // Preserve a separate hovering pointer on the same panel.
+                        val down = event.changes.any { it.pressed }
+                        if (down) BlankCanvasCoordinator.pressUiSurface(surfaceId)
+                        if (event.changes.isEmpty() || event.changes.any { !it.pressed && !it.previousPressed })
+                            BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, true)
+                        if (event.changes.any { !it.pressed && it.previousPressed })
+                            BlankCanvasCoordinator.releaseUiSurface(surfaceId, down)
                     }
                     PointerEventType.Press -> {
-                        BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, true)
+                        BlankCanvasCoordinator.pressUiSurface(surfaceId)
                         BlankCanvasCoordinator.notifyUiInteraction(320L)
                     }
                     PointerEventType.Release -> {
-                        BlankCanvasCoordinator.releaseUiSurface(surfaceId)
+                        BlankCanvasCoordinator.releaseUiSurface(surfaceId, event.changes.any { it.pressed })
                     }
                     PointerEventType.Exit -> {
                         BlankCanvasCoordinator.setUiSurfaceHovered(surfaceId, false)

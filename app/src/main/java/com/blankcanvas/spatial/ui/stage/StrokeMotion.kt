@@ -19,10 +19,14 @@ import com.blankcanvas.spatial.core.paint.MotionSamples
  */
 @OptIn(ExperimentalComposeUiApi::class)
 internal class StrokeMotion {
+    val guard = StrokeGuard()
+    var down: PointerInputChange? = null
+        private set
     private var pending: PointerInputChange? = null
     private var reports = 0
 
     fun observe(change: PointerInputChange?) {
+        down = change?.takeIf { it.pressed && !it.previousPressed }
         pending = change?.takeIf { it.previousPressed && it.historical.isNotEmpty() }
     }
 
@@ -78,8 +82,7 @@ internal class StrokeMotion {
 
 internal fun PointerInputChange.viewPoint(): Vec3f? = runCatching {
     val p = position3d()
-    if (p.z == 0f || !p.z.isFinite() || !p.x.isFinite() || !p.y.isFinite()) null
-    else Vec3f(p.x, p.y, p.z)
+    StrokeGuard.screenPoint(p.x, p.y, p.z)
 }.getOrNull()
 
 internal fun Modifier.observeMotion(motion: StrokeMotion, world: (Vec3f) -> Vec3f?) = pointerInput(motion) {
@@ -87,6 +90,10 @@ internal fun Modifier.observeMotion(motion: StrokeMotion, world: (Vec3f) -> Vec3
     awaitPointerEventScope {
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
+            for (i in event.changes.indices) {
+                val c = event.changes[i]
+                motion.guard.observe(c.id.value, c.previousPressed, c.pressed)
+            }
             val change = event.changes.singleOrNull()
             motion.observe(change)
             // detectSpatialPointerEvent waits for DOWN. The initial pass can also see

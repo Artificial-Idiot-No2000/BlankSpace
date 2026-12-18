@@ -41,6 +41,9 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
     private val hashes=LinkedHashSet<Int>()
     private val views=ArrayList<DepthFrame>(initial)
     private val partners=BooleanArray(capacity)
+    // The 96-entry sensor history also contains rejected reads. A retained WALK
+    // observation can outlive it. Keep one compact hash alongside each view.
+    private val keptHashes=if(mode==DetailMode.WALK) IntArray(capacity) else null
     var translated=0
         private set
     var missedTarget=0
@@ -49,7 +52,9 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
     init {
         require(initial.size<capacity)
         for((index,frame) in initial.withIndex()) {
-            hashes.add(frame.pixels.contentHashCode())
+            val hash=frame.pixels.contentHashCode()
+            hashes.add(hash)
+            keptHashes?.set(index,hash)
             link(index)
         }
     }
@@ -109,9 +114,26 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         return true
     }
     fun snapshot()=views.toList()
+    private fun retained(pixels:FloatArray,hash:Int,end:Int):Boolean {
+        val kept=keptHashes ?: return false
+        for(i in 0 until end) if(kept[i]==hash && views[i].pixels.contentEquals(pixels)) return true
+        return false
+    }
+
+    // Refresh may reuse the last pose but must not re-date someone else's
+    // depth buffer as a new observation at a different position.
+    fun freshForPair(pixels:FloatArray):Boolean =
+        keptHashes==null || !retained(pixels,pixels.contentHashCode(),views.lastIndex)
+
     fun covered(p:DepthPose):Boolean = views.any {
         !it.referenceOnly && when {
             item -> it.pose.near(p,.021f,.9985f)
+            // At capacity a modest roll at the same position and direction
+            // contributes no parallax. Don't evict a translated observation
+            // just to change the orientation of the image corners.
+            walking && views.size==capacity -> it.pose.near(p,.054f,.995f) ||
+                (it.pose.eye.distanceSquaredTo(p.eye)<=.011f*.011f &&
+                    it.pose.forward.dot(p.forward)>=.99984f && it.pose.up.dot(p.up)>=.952f)
             walking -> it.pose.near(p,.054f,.995f)
             else -> it.pose.near(p,.115f,.976f)
         }
@@ -154,11 +176,12 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         val previous=views.last()
         require(previous.rgb?.released!=false)
         if(refresh!=null) {
-            require(canRefresh(refresh.pose,enabledAt) && nearForStereo(refresh))
+            require(canRefresh(refresh.pose,enabledAt) && nearForStereo(refresh) && freshForPair(refresh.pixels))
             require(refresh.pixels.count(DepthFrame::usable)>=DepthFrame.COUNT/10)
         }
         views[views.lastIndex]=(refresh ?: previous).copy(rgb=pair)
         if(refresh!=null) {
+            keptHashes?.set(views.lastIndex,refresh.pixels.contentHashCode())
             partners.fill(false);translated=0
             for(i in views.indices) link(i)
         }
@@ -170,6 +193,23 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         fun separation(a:DepthPose,b:DepthPose):Float =
             a.eye.distanceSquaredTo(b.eye)+.8f*(1f-a.forward.dot(b.forward)).coerceAtLeast(0f)+
                 .16f*(1f-a.up.dot(b.up)).coerceAtLeast(0f)
+        fun removable(index:Int):Boolean = views[index].rgb?.released!=false && views[index].layer==null &&
+            !(translated==2 && partners[index])
+        // Be conservative only for an isolated two-view near detail.
+        // Both already have a real partner. If no third pose can be in
+        // either camera neighbourhood, they can only support each other.
+        fun isolated(i:Int,j:Int):Boolean {
+            if(!partners[i] || !partners[j]) return false
+            val a=views[i].pose
+            val b=views[j].pose
+            fun nearby(p:DepthPose):Boolean =
+                (p.eye.distanceSquaredTo(a.eye)<=1.21f && p.forward.dot(a.forward)>=.50f) ||
+                (p.eye.distanceSquaredTo(b.eye)<=1.21f && p.forward.dot(b.forward)>=.50f)
+            if(nearby(frame.pose)) return false
+            for(k in views.indices) if(k!=i && k!=j && !views[k].referenceOnly &&
+                nearby(views[k].pose)) return false
+            return nearForStereo(views[i]) && nearForStereo(views[j])
+        }
         var nearest=Float.MAX_VALUE
         for(f in views) nearest=min(nearest,separation(f.pose,frame.pose))
         var lowest=nearest*.95f
@@ -177,18 +217,20 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         for(i in 1 until views.size) for(j in 0 until i) {
             val dist=separation(views[i].pose,views[j].pose)
             if(dist>=lowest) continue
-            val pick=if(views[j].rgb?.released!=false && views[j].layer==null) j else i
-            if(views[pick].rgb?.released==false || views[pick].layer!=null) continue
+            // Do not lose the only translation pair that enables a solve.
+            val pick=if(removable(j)) j else i
+            if(!removable(pick) || isolated(i,j)) continue
             drop=pick;lowest=dist
         }
         if(drop<0) return false
+        keptHashes?.let { it.copyInto(it,drop,drop+1,views.size) }
         views.removeAt(drop)
         partners.fill(false);translated=0
         for(i in views.indices) link(i)
         return true
     }
 
-    private fun moving(frame:DepthFrame,end:DepthPose,requestMs:Long):Boolean {
+    private fun moving(frame:DepthFrame,end:DepthPose,requestMs:Long,hash:Int):Boolean {
         val p=frame.pose
         val last=views.lastOrNull()?.pose
         if(ready || requestMs !in 0L..80L || frame.referenceOnly || !p.valid() || !end.valid() ||
@@ -205,6 +247,7 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         if(item && (center<20 || p.forward.y>-.22f)) { missedTarget++;rejected++;return false }
         if(good<DepthFrame.COUNT/10) { rejected++;return false }
         if(views.size==capacity && !makeRoom(frame)) { rejected++;return false }
+        keptHashes?.set(views.size,hash)
         views.add(frame);link(views.lastIndex)
         return true
     }
@@ -217,8 +260,9 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         val hash=frame.pixels.contentHashCode()
         if (!hashes.add(hash)) { repeated++;return false }
         if (hashes.size>96) hashes.remove(hashes.first())
+        if(retained(frame.pixels,hash,views.size)) { repeated++;return false }
         unique++
-        if(walking) return moving(frame,end,requestMs)
+        if(walking) return moving(frame,end,requestMs,hash)
         if (ready || requestMs !in 0..105 || !a.valid() || !end.valid() ||
             end.ms-a.ms !in 0..160 || !a.near(end) || covered(a)) {
             resetPose()

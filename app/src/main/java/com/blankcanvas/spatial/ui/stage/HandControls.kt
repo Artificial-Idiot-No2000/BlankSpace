@@ -39,7 +39,7 @@ internal fun HandAccessKeys(explain: Boolean = false, settings: Boolean = true) 
                 HandSession.Access.FIRST -> "捏合点按 · 徒手画画请开启手势"
                 HandSession.Access.ASKING -> "请在系统窗口确认"
                 HandSession.Access.DENIED -> "仍可点按菜单 · 画画需手部追踪"
-                HandSession.Access.SETTINGS -> "请允许白界使用手部追踪"
+                HandSession.Access.SETTINGS -> "请允许零色空间使用手部追踪"
             }
             Label(note, 14, Modifier.padding(start=6.dp), color=Mist)
         }
@@ -84,6 +84,10 @@ internal fun HandPaletteControls() {
                     Studio.notifyUiInteraction()
                     Studio.selectColor(swatch)
                 }
+            }
+            StudioKey(if (selected.isEraser) "画笔" else "橡皮", active=selected.isEraser) {
+                Studio.toggleEraser()
+                Studio.setSpatialPalette3DVisible(false)
             }
         }
         StudioKey(if (placing) "选色" else "摆放") { placing = !placing }

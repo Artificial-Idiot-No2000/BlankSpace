@@ -348,7 +348,7 @@ internal class InkEditor(
         if (erasing) {
             val before = previous
             previous = point
-            val r = size*1.65f
+            val r = EraserTool.radius(size)
             var count = canvas.eraseStroke(eraseFrom(before, point, r, origin), point, r, state.layer)
             var blocked = canvas.capacityBlocked
             plane?.let {
@@ -553,7 +553,7 @@ internal class InkEditor(
     private var cachedGuide: InkMesh? = null
 
     fun guide(cursor: Contact?, size: Float, erase:Boolean=false): InkMesh? {
-        if (selection==null && plane==null && !state.guides && start==null) return null
+        if (!erase && selection==null && plane==null && !state.guides && start==null) return null
         val a = start
         val b = end
         val contact = b ?: cursor
@@ -573,14 +573,14 @@ internal class InkEditor(
         if (contact != null) {
             val n = contact.normal
             val lift = n*.024f
-            if (a!=null && b!=null && (state.tool.shape || state.tool == CanvasTool.SELECT)) {
+            if (!erase && a!=null && b!=null && (state.tool.shape || state.tool == CanvasTool.SELECT)) {
                 val points = path(a,b)
                 mesh.outline(points.map { it + a.normal*.024f },a.normal,.004f,color)
-            } else if (state.tool==CanvasTool.LASSO && contour.size>1) {
+            } else if (!erase && state.tool==CanvasTool.LASSO && contour.size>1) {
                 mesh.outline((contour+contour.first()).map { it+lift },n,.0028f,color)
-            } else if (state.guides && !state.tool.transform) {
+            } else if (erase || state.guides && !state.tool.transform) {
                 val (u,v)=SurfacePaintBuffer.buildTangentBasis(n)
-                val r=if(erase) size*1.65f else size
+                val r=if(erase) EraserTool.radius(size) else size
                 val ring=List(37) { i ->
                     val angle=i*PI.toFloat()/18
                     contact.pos+lift+(u*cos(angle)+v*sin(angle))*r

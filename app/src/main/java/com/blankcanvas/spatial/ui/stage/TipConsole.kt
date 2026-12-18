@@ -21,6 +21,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.blankcanvas.spatial.core.BlankCanvasCoordinator as Studio
 import com.blankcanvas.spatial.core.paint.BrushSizeRange
+import com.blankcanvas.spatial.core.paint.EraserTool
 import com.blankcanvas.spatial.ui.theme.*
 import com.pico.spatial.ui.foundation.layout.offset as depthOffset
 import kotlin.math.*
@@ -78,6 +79,7 @@ internal fun TipConsole() {
     val s by Studio.tools.collectAsState()
     val brush by Studio.brushRadiusMeters.collectAsState()
     val color by Studio.selectedColor.collectAsState()
+    val fill by Studio.semanticFillEnabled.collectAsState()
     val shape=RoundedCornerShape(32.dp)
     Column(Modifier.width(537.dp).registerSpatialUiSurface("tip_console").background(StudioGlass,shape)
         .border(1.dp,Ice.copy(.29f),shape).padding(24.dp,18.dp),
@@ -85,15 +87,29 @@ internal fun TipConsole() {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Label("旋转调节",21,bold=true)
             Spacer(Modifier.weight(1f))
-            Label(color.nameZh,17,color=Mist)
+            Label(if (color.isEraser) "橡皮 · 第${s.layer+1}层" else color.nameZh,17,color=Mist)
             Spacer(Modifier.width(15.dp))
             IconKey(Glyph.Close){ Studio.closeContext() }
         }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
-            Dial("笔刷半径",BrushSizeRange.formatLabel(brush),BrushSizeRange.radiusToSlider(brush),Ice) {
+        if (color.isEraser && fill) Column(Modifier.height(206.dp),
+            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp,Alignment.CenterVertically)) {
+            Label("擦底色按高亮范围生效",18,bold=true)
+            StudioKey("改擦笔迹，调节大小") { Studio.setSemanticFillEnabled(false) }
+            StudioKey("回到画笔") { Studio.toggleEraser(); Studio.closeContext() }
+        } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
+            Dial(if (color.isEraser) "橡皮半径" else "笔刷半径",
+                if (color.isEraser) EraserTool.label(brush) else BrushSizeRange.formatLabel(brush),
+                BrushSizeRange.radiusToSlider(brush),Ice) {
                 Studio.setBrushRadiusMeters(BrushSizeRange.sliderToRadius(it))
             }
-            Dial("不透明度","${(s.opacity*100).roundToInt()}%",(s.opacity-.1f)/.9f,Color(0xffD1B0FF)) {
+            if (color.isEraser) Column(Modifier.size(206.dp),verticalArrangement=Arrangement.spacedBy(10.dp,Alignment.CenterVertically)) {
+                Label("沿左边圆环调大小",17,bold=true)
+                Label("擦错可点底栏撤销",15,color=Mist)
+                StudioKey("回到画笔", Modifier.fillMaxWidth()) {
+                    Studio.toggleEraser()
+                    Studio.closeContext()
+                }
+            } else Dial("不透明度","${(s.opacity*100).roundToInt()}%",(s.opacity-.1f)/.9f,Color(0xffD1B0FF)) {
                 Studio.changeTools(s.copy(opacity=.1f+it*.9f))
             }
         }

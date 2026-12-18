@@ -7,23 +7,44 @@ import kotlin.math.abs
 /**
  * A PICO desktop pointer can leave an attachment without an Exit when that attachment
  * moves or is removed. Physical hands still own a hovered panel until they leave it.
- * Press/release grace is handled separately from these passive hover observations.
+ * A direct tap can have a press, dragged moves and a release with no
+ * hover lifecycle at all. Keep it separate from a genuine panel hover.
+ * The coordinator applies its normal grace before relinquishing a press.
  */
 internal class UiHoverState {
     private val surfaces = ConcurrentHashMap.newKeySet<String>()
+    private val presses = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var lastContact = 0L
 
     fun update(id: String, inside: Boolean, now: Long) {
         if (inside) {
             lastContact = now
             surfaces.add(id)
-        } else surfaces.remove(id)
+        } else {
+            // Exit, disposal and an explicit panel relocation all invalidate
+            // the old hit area. Other panels keep their own claims.
+            surfaces.remove(id)
+            presses.remove(id)
+        }
+    }
+
+    fun press(id: String, now: Long) {
+        lastContact = now
+        presses.add(id)
+    }
+
+    fun release(id: String, emulator: Boolean, stillPressed: Boolean) {
+        if (stillPressed) presses.add(id) else presses.remove(id)
+        if (emulator) surfaces.remove(id)
     }
 
     fun blocks(emulator: Boolean, now: Long): Boolean =
-        surfaces.isNotEmpty() && (!emulator || now - lastContact in 0L..320L)
+        (surfaces.isNotEmpty() || presses.isNotEmpty()) && (!emulator || now - lastContact in 0L..320L)
 
-    fun clear() = surfaces.clear()
+    fun clear() {
+        surfaces.clear()
+        presses.clear()
+    }
 }
 
 /** Coordinates are local to the actual dock attachment, after any pose/pitch changes. */

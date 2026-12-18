@@ -41,7 +41,7 @@ enum class CanvasOpacityMode(
     val labelZh: String,
     val alpha: Float,
 ) {
-    IMMERSIVE("沉浸100%", "沉浸白界 (100%)", 1.0f),
+    IMMERSIVE("沉浸100%", "沉浸画布 (100%)", 1.0f),
     LIGHT_PASSTHROUGH("轻透视80%", "轻透视 (80%)", 0.80f),
     SAFETY_PASSTHROUGH("透视55%", "画布不透明度 55%", 0.55f),
 }
@@ -953,12 +953,8 @@ class WhiteOutlineRenderer {
         return attached
     }
 
-    private fun shouldUseSilhouette(chunk: PaintableChunk): Boolean {
-        if (chunk.data.sourceGroupId.startsWith("plane_")) return false
-        return chunk.primaryCategory != SemanticCategory.FLOOR &&
-            chunk.primaryCategory != SemanticCategory.CEILING &&
-            chunk.primaryCategory != SemanticCategory.WALL
-    }
+    private fun shouldUseSilhouette(chunk: PaintableChunk): Boolean =
+        RoomMeshData.usesSilhouette(chunk.data)
 
     private fun buildCanvasCollisionComponent(fillMesh: MeshResource): CollisionComponent =
         CollisionComponent(

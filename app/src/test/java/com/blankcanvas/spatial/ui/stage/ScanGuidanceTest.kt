@@ -7,6 +7,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ScanGuidanceTest {
+    @Test fun systemDepthAndPcDoNotRequireTheOptionalCameraOrTrialBuild() {
+        val feature = com.blankcanvas.spatial.core.scan.ScanCapabilities
+        assertTrue(feature.depth(27, true, false, false))
+        assertFalse(feature.depth(26, true, false, false))
+        assertFalse(feature.depth(34, false, false, false))
+        assertFalse(feature.depth(34, true, true, false))
+        assertFalse(feature.depth(34, true, false, true))
+        assertEquals(com.blankcanvas.spatial.BuildConfig.BUILD_TYPE == "contour", feature.stereo)
+        val walk = DepthHint(true,7,translated=3,mode=DetailMode.WALK)
+        val ready = checkNotNull(walk.walkPlan(true,true,null,stereoOption=false))
+        assertTrue(ready.note.contains("系统深度"))
+        assertFalse(ready.note.contains("双目"))
+        assertTrue(walk.copy(mode=DetailMode.ITEM).cameraNote(null,false).contains("系统深度"))
+        assertTrue(walk.cameraNote(null,true).contains("AI 双目"))
+    }
+
     @Test fun earlyTableWarningIsAdviceOnlyAndClearsOnMeasuredSupport() {
         val h=DepthHint(true,5,translated=3,mode=DetailMode.ITEM,
             stats=CaptureStats(checkedTables=5,seenTables=1))

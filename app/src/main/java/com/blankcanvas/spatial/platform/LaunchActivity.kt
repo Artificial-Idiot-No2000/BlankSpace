@@ -84,7 +84,7 @@ class LaunchActivity : SpatialLaunchActivity() {
         val general = android.content.Intent(android.provider.Settings.ACTION_SETTINGS)
         if (runCatching { startActivity(if (system) general else app) }.isSuccess) return
         if (!system && runCatching { startActivity(general) }.isSuccess) return
-        BlankCanvasCoordinator.showWelcomeToast("请在系统设置中允许白界使用手部追踪或空间数据")
+        BlankCanvasCoordinator.showWelcomeToast("请在系统设置中允许零色空间使用手部追踪或空间数据")
     }
 
     // The user can choose a controller without ever granting hand tracking.
@@ -197,7 +197,8 @@ class LaunchActivity : SpatialLaunchActivity() {
     private var stereoTicket:Long?=null
 
     private fun askForStereo(ticket:Long) {
-        if(isFinishing || isDestroyed || BlankCanvasCoordinator.simulatedHardware || stereoTicket!=null) return
+        if(isFinishing || isDestroyed || !BlankCanvasCoordinator.hasStereoOption ||
+            BlankCanvasCoordinator.simulatedHardware || stereoTicket!=null) return
         if (requestingHands || requestingSpatial) {
             BlankCanvasCoordinator.stereoPermission(ticket, false)
             return

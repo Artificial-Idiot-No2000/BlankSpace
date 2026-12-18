@@ -91,10 +91,10 @@ internal fun FirstLight(tour: TourState) {
             .then(if (stereo) Modifier.depthOffset(19.dp) else Modifier).padding(start=52.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 Mark(Glyph.Pen, aqua, 22)
-                Label("B L A N K   C A N V A S", 14, color=aqua, bold=true)
+                Label("B L A N K   S P A C E", 14, color=aqua, bold=true)
             }
             Spacer(Modifier.height(16.dp))
-            Label("白界", 70, bold=true)
+            Label("零色空间", 62, bold=true)
             Label("把身边的世界变成画布", 24, color=Color(0xffe3edf5))
             Spacer(Modifier.height(36.dp))
             Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -107,7 +107,10 @@ internal fun FirstLight(tour: TourState) {
                     else -> "开始创作"
                 }, true) {
                     if (offerScan) LaunchActivity.enableRoom(fromWelcome = true)
-                    else Studio.enterStudio(false)
+                    else {
+                        Studio.enterStudio(false)
+                        if (real && !locked && fresh) Studio.requestWalkAtEntry()
+                    }
                 }
                 LaunchKey(if (tour.resume != null) "继续教程" else "新手教程", false) { Studio.enterStudio(true) }
             }
@@ -117,7 +120,9 @@ internal fun FirstLight(tour: TourState) {
                 Label(when {
                     offerScan && access == RoomAccess.State.SETTINGS -> "请在设置中允许空间数据，或直接进入画室"
                     offerScan && access == RoomAccess.State.RETRY -> "未开启扫描 · 可重试或直接进入画室"
-                    offerScan && !allowScan -> "扫描需允许空间数据 · 画室无需扫描"
+                    offerScan && !allowScan -> "扫描需空间权限 · 画室可直接进入"
+                    !Studio.simulatedHardware && (offerScan || (real && !locked && fresh)) ->
+                        "扫描后跟随金环取景 · 可切换快速扫描"
                     offerScan -> "已允许空间数据 · 点按开始扫描"
                     tour.quick && real && !locked -> "即将进入扫描 · 请留意周围环境"
                     tour.quick -> "即将进入 · 请留意周围环境"

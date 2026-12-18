@@ -11,12 +11,24 @@ internal class RoomAccess {
     val state = access.asStateFlow()
     val granted get() = access.value == State.GRANTED
 
+    // A welcome button can be pressed before the room source is ready.
+    // The on-screen scan controls consume this exactly once. A permission
+    // callback, a foreground resume or a quick tour never arms it on its own.
+    private val guide = MutableStateFlow(false)
+    val pendingGuide = guide.asStateFlow()
+    fun requestGuide() { guide.value = granted }
+    fun cancelGuide() { guide.value = false }
+    fun takeGuide(canBegin: Boolean): Boolean =
+        granted && canBegin && guide.compareAndSet(true, false)
+
     fun refresh(allowed: Boolean) {
+        if (!allowed) cancelGuide()
         if (allowed) access.value = State.GRANTED
         else if (granted) access.value = State.ASK
     }
 
     fun result(allowed: Boolean, canAskAgain: Boolean) {
+        if (!allowed) cancelGuide()
         access.value = when {
             allowed -> State.GRANTED
             canAskAgain -> State.RETRY

@@ -28,7 +28,8 @@ internal data class ScanResult(
     val summary:String="",
     val durationMs:Long=0L,
     val mode:DetailMode?=null,
-    val stereoRequested:Boolean=false
+    val stereoRequested:Boolean=false,
+    val roomSamples:Int=0
 ) {
     fun description():String = when {
         !requested -> ""

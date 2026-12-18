@@ -69,7 +69,7 @@ internal class PaletteFinish {
         sample.inset(1.5f, 1.5f)
         rect(sample, 19.5f, LinearGradient(48f, 34f, 78f, 48f,
             0xffaebbc6.toInt(), 0xff101a25.toInt(), Shader.TileMode.CLAMP))
-        text("空间色盘", 174f, 41f, 24f, dark, true)
+        text("空间色盘", 174f, 41f, 28f, dark)
         // The six recessed dots mark the movable title bar.
         repeat(3) { col -> repeat(2) { row ->
             val x = 241f + 9f * col
@@ -97,12 +97,12 @@ internal class PaletteFinish {
     /** A lit meniscus around an unmodified colour sample. */
     private fun pigment(r: RectF, color: Int) {
         rect(r, 18f, gradient(r, 0xffffefca.toInt(), 0xff986f42.toInt(), 0xffe9c38d.toInt()))
-        r.inset(1.6f, 1.6f)
-        rect(r, 16.4f, gradient(r, mix(color, black, .6f), mix(color, black, .3f), mix(color, ivory, .32f)))
-        r.inset(1.6f, 1.6f)
-        rect(r, 14.8f, gradient(r, mix(color, ivory, .45f), color, mix(color, dark, .36f)))
-        r.inset(2.6f, 2.6f)
-        rect(r, 12.2f, RadialGradient(r.centerX() - 4f, r.top + 6f, 46f,
+        r.inset(2.4f, 2.4f)
+        rect(r, 15.6f, gradient(r, mix(color, black, .6f), mix(color, black, .3f), mix(color, ivory, .32f)))
+        r.inset(2f, 2f)
+        rect(r, 13.6f, gradient(r, mix(color, ivory, .45f), color, mix(color, dark, .36f)))
+        r.inset(2f, 2f)
+        rect(r, 11.6f, RadialGradient(r.centerX() - 4f, r.top + 6f, 46f,
             intArrayOf(mix(color, Color.WHITE, .3f), color, color, mix(color, dark, .13f)),
             floatArrayOf(0f, .24f, .69f, 1f), Shader.TileMode.CLAMP))
         val x = r.left
@@ -122,43 +122,48 @@ internal class PaletteFinish {
         val selected = index == Layout.DEEP + tone
         val x = r.centerX()
         val y = r.centerY()
+        canvas.save()
+        canvas.scale(PaletteAtlas.CONTROL_SCALE, PaletteAtlas.CONTROL_SCALE, x, y)
         val radius = r.height() / 2
         val fg = if (selected) dark else ivory
         val rim = if (selected) gradient(r, ivory, gold, 0xffad7840.toInt())
-            else gradient(r, 0xff97a5b1.toInt(), 0xff455463.toInt(), 0xff0b141e.toInt())
+            else gradient(r, 0xffc1cdd7.toInt(), 0xff8194a3.toInt(), 0xff506070.toInt())
         rect(r, radius, rim)
-        r.inset(1.8f, 1.8f)
+        r.inset(2.7f, 2.7f)
         val surface = if (selected) gradient(r, ivory, 0xffffe7be.toInt(), 0xffefc888.toInt())
-            else gradient(r, 0xff495968.toInt(), 0xff324150.toInt(), 0xff263342.toInt())
-        rect(r, radius - 1.8f, surface)
+            else gradient(r, 0xff304153.toInt(), 0xff202f40.toInt(), 0xff172433.toInt())
+        rect(r, radius - 2.7f, surface)
         when (index) {
             Layout.CLOSE -> {
-                line(x - 7, y - 7, x + 7, y + 7, 3f, fg)
-                line(x - 7, y + 7, x + 7, y - 7, 3f, fg)
+                line(x - 8, y - 8, x + 8, y + 8, 4f, fg)
+                line(x - 8, y + 8, x + 8, y - 8, 4f, fg)
             }
             Layout.THEME -> {
-                text(theme, x - 13f, y, 19f, ivory, true)
-                val cx = x + 24
-                canvas.drawArc(RectF(cx - 8, y - 8, cx + 8, y + 8), 15f, 282f, false, stroke(2.2f, gold))
-                line(cx + 4, y - 12, cx + 5, y - 6, 2.2f, gold)
-                line(cx + 5, y - 6, cx - 1, y - 5, 2.2f, gold)
+                text(theme, x - 14f, y, 23f, ivory)
+                val cx = x + 27
+                canvas.drawArc(RectF(cx - 8, y - 8, cx + 8, y + 8), 15f, 282f, false, stroke(3f, gold))
+                line(cx + 4, y - 12, cx + 5, y - 6, 3f, gold)
+                line(cx + 5, y - 6, cx - 1, y - 5, 3f, gold)
             }
             Layout.ERASER -> {
                 canvas.save()
-                canvas.rotate(40f, x - 36, y)
-                rect(RectF(x - 44, y - 12, x - 28, y + 12), 3.5f, ivory)
-                rect(RectF(x - 44, y - 12, x - 28, y + 2), 3f, 0xfffc968f.toInt())
-                line(x - 43f, y + 2f, x - 29f, y + 2f, 2f, dark)
+                // Leave the upper right corner clear for the selected-key badge.
+                val cx = x - 44
+                canvas.rotate(40f, cx, y)
+                rect(RectF(cx - 7, y - 10, cx + 7, y + 10), 3.5f, ivory)
+                rect(RectF(cx - 7, y - 10, cx + 7, y + 2), 3f, 0xfffc968f.toInt())
+                line(cx - 6, y + 2f, cx + 6, y + 2f, 2f, dark)
                 canvas.restore()
-                text("橡皮擦", x + 13f, y, 18f, ivory)
+                text("橡皮擦", x + 4f, y, 22f, ivory)
             }
             else -> {
                 val k = index - Layout.DEEP
                 circle(x - 24, y, 8.5f, if (selected) dark else gold)
                 circle(x - 24, y, 6.7f, intArrayOf(0xff132438.toInt(), 0xff129edf.toInt(), 0xffc7ecff.toInt())[k])
-                text(listOf("深色", "原色", "柔色")[k], x + 11, y, 18f, fg, selected)
+                text(listOf("深色", "原色", "柔色")[k], x + 11, y, 23f, fg)
             }
         }
+        canvas.restore()
     }
 
     private fun ink(color: Int) = paint.apply {
@@ -173,9 +178,9 @@ internal class PaletteFinish {
         strokeCap = Paint.Cap.ROUND
     }
 
-    private fun text(s: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean = false) {
+    private fun text(s: String, x: Float, y: Float, size: Float, color: Int) {
         val p = ink(color)
-        p.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        p.typeface = Typeface.DEFAULT_BOLD
         p.textAlign = Paint.Align.CENTER
         p.textSize = size
         canvas.drawText(s, x, y - (p.ascent() + p.descent()) / 2f, p)

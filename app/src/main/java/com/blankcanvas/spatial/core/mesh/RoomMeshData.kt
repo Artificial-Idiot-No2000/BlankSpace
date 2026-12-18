@@ -16,6 +16,19 @@ internal class RoomMeshData private constructor(val packed: IntArray, val indice
     }
 
     companion object {
+        /** The joined walk mesh is an open field of depth observations.
+         * A front-culled inflated copy crosses folded boundaries, rendering
+         * spurious ink triangles. Keep its explicit rim and crease strokes. */
+        fun usesSilhouette(data: SpatialMeshChunkData): Boolean {
+            if (data.sourceGroupId.startsWith("plane_")) return false
+            if (data.sourceGroupId == com.blankcanvas.spatial.core.scan.CrossViewDepth.ID &&
+                data.hasExtractedContours && data.contourEdges.size >= 2) return false
+            return when (data.primaryCategory) {
+                SemanticCategory.FLOOR, SemanticCategory.CEILING, SemanticCategory.WALL -> false
+                else -> true
+            }
+        }
+
         fun solid(positions: FloatArray, colors: ByteArray): RoomMeshData {
             val size = positions.size / 3
             require(positions.size % 9 == 0 && colors.size == size * 4)

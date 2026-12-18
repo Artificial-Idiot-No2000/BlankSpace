@@ -13,9 +13,12 @@ internal object DepthContours {
 
     /** One entry per undirected edge. Non-manifold edges have no reliable
      * outside or dihedral angle. Store indices into the triangle list. */
-    private const val OPEN = -1
+    internal const val OPEN = -1
     private const val SKIP = -2
-    private class Edges(private val t: IntArray) {
+    internal fun interface Contact { fun join(a: Int,b: Int) }
+    internal fun linkedEdges(t: IntArray, contact: Contact): IntArray = Edges(t, contact).peer
+
+    private class Edges(private val t: IntArray, contact: Contact? = null) {
         private val heads = IntArray(t.size) { -1 }
         private val links = IntArray(t.size)
         val peer = IntArray(t.size) { OPEN }
@@ -44,6 +47,7 @@ internal object DepthContours {
                     links[e] = heads[slot]
                     heads[slot] = e
                 } else {
+                    contact?.join(other/3, e/3)
                     peer[other] = if (peer[other] == OPEN) e else SKIP
                     peer[e] = SKIP
                 }

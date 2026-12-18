@@ -6,9 +6,12 @@ import com.blankcanvas.spatial.core.palette.PaletteLayout as Layout
 internal object PaletteAtlas {
     const val WIDTH = 640
     const val HEIGHT = 1280
-    val badge = Layout.Slot(522f, 411f, 32f, 32f, 16f)
+    // Keep the 960 × 1920 upload. Tighter pigment rows leave enough room for
+    // 2 px/mm on the controls, while pigments and the shell stay at 1.5 px/mm.
+    const val CONTROL_SCALE = 4f / 3f
+    val badge = Layout.Slot(600f, 426f, 32f, 32f, 16f)
 
-    // The shell ends at 316 and the first button row starts at 328. These independent
+    // The shell ends at 316 and the first button row starts below 329. These independent
     // horizontal ramps fill the gutter, so a side wall never interpolates across a label.
     const val EDGE_Y = 322f
     enum class Edge(val center: Float, val low: Int, val high: Int) {
@@ -19,16 +22,19 @@ internal object PaletteAtlas {
         GOLD(432f, 0xffd2a669.toInt(), 0xfffff9e6.toInt()),
     }
 
+    /** Centres in atlas units, sizes in physical mm. Only the front UVs get scaled. */
     fun cell(index: Int, theme: Int, tone: Int): Layout.Slot {
         val slot = Layout.slots[index]
         return when (index) {
             in 0 until Layout.COLORS -> {
                 val id = if (index < 6) (theme * 3 + tone) * 6 + index else 108 + tone * 6 + index - 6
-                slot.copy(x = 32f + (id % 10) * 64f, y = 474f + (id / 10) * 64f)
+                slot.copy(x = 32f + (id % 10) * 64f, y = 490f + (id / 10) * 63f)
             }
-            Layout.THEME -> slot.copy(x = 560f, y = 32f + theme * 50f)
-            Layout.CLOSE -> slot.copy(x = 560f, y = 350f)
-            else -> slot.copy(y = if (index == Layout.DEEP + tone) 409f else 351f)
+            Layout.THEME -> slot.copy(x = 560f, y = 32f + theme * 60f)
+            Layout.CLOSE -> slot.copy(x = 430f, y = 360f)
+            Layout.ERASER -> slot.copy(x = 476f, y = 426f)
+            else -> slot.copy(x = 66f + (index - Layout.DEEP) * 128f,
+                y = if (index == Layout.DEEP + tone) 426f else 360f)
         }
     }
 }

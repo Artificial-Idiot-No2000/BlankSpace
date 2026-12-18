@@ -57,6 +57,7 @@ internal object PaletteProfiles {
         val shell = slot == Layout.shell
         val badge = slot == PaletteAtlas.badge
         val pan = slot.h == Layout.slots.first().h
+        val uvScale = if (shell || badge || pan) 1f else PaletteAtlas.CONTROL_SCALE
         // The skirt remains inside the case at full lift. The contact plane stays at z = 0.
         val depth = when {
             shell -> 20f
@@ -87,7 +88,7 @@ internal object PaletteProfiles {
                     val i = if (edge != null) {
                         val light = (-sin(a) - .38f * cos(a)) * 34f
                         b.point(x, y, z, -(edge.center + light), PaletteAtlas.EDGE_Y)
-                    } else b.point(x, y, z, slot.x + x, slot.y + y)
+                    } else b.point(x, y, z, slot.x + x * uvScale, slot.y + y * uvScale)
                     if (first == -1) first = i
                 }
             }

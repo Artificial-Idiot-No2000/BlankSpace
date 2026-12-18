@@ -165,7 +165,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier, inStage:Boolean=false) {
                 4 -> BoardsPanel(locked, ask)
                 else -> Drawing(locked) { go(Page.COLOR) }
             }
-            Page.COLOR -> Mixing(locked)
+            Page.COLOR -> Mixing(locked, ask)
             Page.HISTORY -> History(ask)
             Page.ROOM -> if (settings) InteractionPanel(locked) else Room(locked, ask)
             Page.BATTLE -> Battle(battle, inMatch)
@@ -192,11 +192,22 @@ private fun ColumnScope.Drawing(locked: Boolean, mix: () -> Unit) {
     Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Pane(Modifier.weight(1f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Label("笔触", 18, bold = true)
+                StudioKey(if (color.isEraser) "回到画笔" else "橡皮擦", Modifier.width(105.dp),
+                    active = color.isEraser, enabled = locked) { Studio.toggleEraser() }
                 Spacer(Modifier.weight(1f))
-                Label(if (fill) "整块填色中" else if (color.isEraser) "橡皮擦" else if (current.tool!=CanvasTool.BRUSH) current.tool.title else if(current.materialBrush) current.coat.title+"笔" else if(current.finish!=InkFinish.INK) current.finish.title else brush.labelZh, 15, color = Mist)
+                Label(if (color.isEraser && fill) "擦底色" else if (fill) "整块填色中" else if (color.isEraser) "第${current.layer+1}层 · 擦笔迹" else if (current.tool!=CanvasTool.BRUSH) current.tool.title else if(current.materialBrush) current.coat.title+"笔" else if(current.finish!=InkFinish.INK) current.finish.title else brush.labelZh, 15, color = Mist)
             }
-            Row(Modifier.weight(1f),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (color.isEraser) Column(Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
+                Label(when {
+                    fill -> "点高亮范围擦除物件底色"
+                    !current.writable -> "请在「画层」选择可编辑层"
+                    current.mirror -> "对称开启 · 会同时擦除两侧"
+                    else -> "按住扳机，拖过笔迹"
+                }, 17, bold = true)
+                if (fill) StudioKey("改擦笔迹") { Studio.setSemanticFillEnabled(false) }
+                else Label("指枪压拇指 · 指尖或笔尖贴住拖动", 15, color = Mist)
+            } else Row(Modifier.weight(1f),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BrushType.entries.forEach { type ->
                     val on = brush == type && current.tool==CanvasTool.BRUSH && !fill && !color.isEraser
                     val shape = RoundedCornerShape(16.dp)
@@ -204,7 +215,6 @@ private fun ColumnScope.Drawing(locked: Boolean, mix: () -> Unit) {
                         .background(if (on) Ice.copy(.12f) else Ink.copy(.6f))
                         .border(if (on) 2.dp else 1.dp, if (on) Ice else Color.White.copy(.08f),shape)
                         .clickable {
-                            if (color.isEraser) Studio.selectColor(Studio.recentColors.value.firstOrNull { !it.isEraser } ?: BlankCanvasPalette.swatches.first())
                             Studio.setSemanticFillEnabled(false)
                             Studio.selectBrushType(type)
                         }.padding(horizontal = 10.dp, vertical = 6.dp),horizontalAlignment = Alignment.CenterHorizontally,
@@ -215,15 +225,16 @@ private fun ColumnScope.Drawing(locked: Boolean, mix: () -> Unit) {
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Label("笔刷半径", 16, color = Mist)
+                Label(if (color.isEraser) "橡皮半径" else "笔刷半径", 16, color = Mist)
                 Spacer(Modifier.weight(1f))
-                Label(BrushSizeRange.formatLabel(radius), 18, color = Ice, bold = true)
+                Label(if (color.isEraser) EraserTool.label(radius) else BrushSizeRange.formatLabel(radius), 18, color = Ice, bold = true)
             }
             GlassTrackSlider(BrushSizeRange.radiusToSlider(radius),
                 { Studio.setBrushRadiusMeters(BrushSizeRange.sliderToRadius(it)) }, accentColor = Ice, thumbColor = Pearl, trackHeight = 7.dp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BrushSizeRange.quickPresetsMeters.forEach { (name, r) ->
-                    StudioKey(name.substringAfter(' '),Modifier.weight(1f),abs(r-radius)<.001f) { Studio.setBrushRadiusMeters(r) }
+                    StudioKey(if (color.isEraser) EraserTool.label(r) else name.substringAfter(' '),
+                        Modifier.weight(1f),abs(r-radius)<.001f) { Studio.setBrushRadiusMeters(r) }
                 }
             }
         }
@@ -292,7 +303,7 @@ private fun ColumnScope.Drawing(locked: Boolean, mix: () -> Unit) {
 }
 
 @Composable
-private fun ColumnScope.Mixing(locked: Boolean) {
+private fun ColumnScope.Mixing(locked: Boolean, confirm: Confirm) {
     val color by Studio.selectedColor.collectAsState()
     val recent by Studio.recentColors.collectAsState()
     val fill by Studio.semanticFillEnabled.collectAsState()
@@ -321,14 +332,18 @@ private fun ColumnScope.Mixing(locked: Boolean) {
                 modifier = Modifier.align(Alignment.CenterHorizontally),wheelSize = 184.dp)
             GlassTrackSlider(((value-.12f)/.88f).coerceIn(0f,1f),{ value=.12f+it*.88f;applyColor() },
                 gradientColors = listOf(Color.Black,Color(BlankCanvasPalette.hsvToArgb(hue,sat,1f))), thumbColor = Pearl)
-            StudioKey(if (color.isEraser) "切回画笔" else "橡皮擦",Modifier.fillMaxWidth(), color.isEraser) {
-                if (color.isEraser) pick(ink) else Studio.selectColor(BlankCanvasPalette.eraserSwatch)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioKey(if (color.isEraser) "回到画笔" else "橡皮擦", Modifier.weight(1f), color.isEraser) {
+                    if (color.isEraser) pick(ink) else Studio.toggleEraser()
+                }
+                if (color.isEraser && !fill) StudioKey("调大小",Modifier.weight(1f)) { Studio.toggleConsole() }
             }
         }
         Pane(Modifier.weight(1f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SpatialPigmentOrb(Color(color.argb), Modifier.depthOffset(18.dp), color.isEraser, 42.dp)
-                Label(color.nameZh, 17, modifier=Modifier.weight(1f),bold = true)
+                Label(if (color.isEraser) (if (fill) "点物件擦底色" else "拖过笔迹来擦") else color.nameZh,
+                    17, modifier=Modifier.weight(1f),bold = true)
                 if (materials || pen) StudioKey(if (pen) "退出材质笔" else "材质笔",
                     active=pen,enabled=locked && (pen || coating!=SurfaceFinish.FLAT)) {
                     Studio.setMaterialPen(if (pen) SurfaceFinish.FLAT else coating)
@@ -393,20 +408,28 @@ private fun ColumnScope.Mixing(locked: Boolean) {
         }
     }
     Row(Modifier.fillMaxWidth().height(32.dp),verticalAlignment = Alignment.CenterVertically) {
-        Label(if(pen) settings.coat.title + "笔" else if(coating == SurfaceFinish.FLAT || color.isEraser) "整块填色" else coating.title + "填色", 17, bold = true)
+        Label(if (color.isEraser) "擦底色" else if(pen) settings.coat.title + "笔" else if(coating == SurfaceFinish.FLAT) "整块填色" else coating.title + "填色", 17, bold = true)
         Spacer(Modifier.width(18.dp))
         StudioKey("部件", Modifier.width(74.dp),active = !whole) { Studio.changeFillScope(false) }
         Spacer(Modifier.width(6.dp))
         StudioKey("整件", Modifier.width(74.dp),active = whole) { Studio.changeFillScope(true) }
         Spacer(Modifier.weight(1f))
-        Label(if (pen) "切换为填色" else if (color.isEraser) "擦除底色" else if (whole) "合并匹配部件" else "只填选中区域", 15, color = Mist)
+        Label(if (pen) "切换为填色" else if (color.isEraser) {
+            if (fill) "点高亮范围擦底色" else "当前只擦笔迹"
+        } else if (whole) "合并匹配部件" else "只填选中区域", 15, color = Mist)
         Spacer(Modifier.width(12.dp))
         Switch(checked = fill,onCheckedChange = { Studio.setSemanticFillEnabled(it) })
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         listOf(SemanticCategory.TABLE to "桌面",SemanticCategory.SOFA to "沙发",SemanticCategory.BED to "床铺",
             SemanticCategory.WALL to "墙面",SemanticCategory.FLOOR to "地面").forEach { (cat,name) ->
-            StudioKey("全部$name",Modifier.weight(1f),enabled = locked) { Studio.quickSemanticFill(cat) }
+            StudioKey(if (color.isEraser) "擦全部$name" else "全部$name",Modifier.weight(1f),
+                enabled = locked && (!color.isEraser || fill)) {
+                if (color.isEraser) confirm("擦掉全部${name}底色？", "会清除房间内全部${name}的底色和材质，保留手绘笔迹。") {
+                    if (Studio.selectedColor.value.isEraser && Studio.semanticFillEnabled.value)
+                        Studio.quickSemanticFill(cat)
+                } else Studio.quickSemanticFill(cat)
+            }
         }
     }
 }
@@ -558,12 +581,12 @@ private fun ColumnScope.ScanDetails(data:com.blankcanvas.spatial.core.scan.ScanR
         }
         if(data.usedDepth) {
             Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                listOf("采样视角" to data.views,"对齐视角" to data.aligned,
-                    "视角匹配" to data.linked,"新增三角面" to data.faces).forEach { (key,value) ->
+                listOf("保留视角" to data.views.toString(),data.alignmentTitle to data.alignmentValue,
+                    "融合视角" to data.linked.toString(),"新增三角面" to data.faces.toString()).forEach { (key,value) ->
                     Column(Modifier.weight(1f).fillMaxHeight().background(Ice.copy(.075f),RoundedCornerShape(16.dp)),
                         verticalArrangement=Arrangement.spacedBy(6.dp,Alignment.CenterVertically),
                         horizontalAlignment=Alignment.CenterHorizontally) {
-                        Label(value.toString(),24,color=Ice,bold=true)
+                        Label(value,24,color=Ice,bold=true)
                         Label(key,14,color=Mist)
                     }
                 }
@@ -572,7 +595,7 @@ private fun ColumnScope.ScanDetails(data:com.blankcanvas.spatial.core.scan.ScanR
         } else {
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) { Mark(Glyph.Room,Ice,76) }
         }
-        Label(data.tip,15,color=Mist)
+        Label(data.tip,15,color=if (data.verifyAlignment) Ice else Mist)
     }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
         StudioKey("返回空间",Modifier.weight(1f)) { back() }
@@ -728,12 +751,20 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
                         Label("选窗框对角 · 占一块画板",13,color=Mist)
                     }
                 }
-            } else if (Studio.tracksRealRoom) Label("收起菜单，可选行走精扫和电脑重建",14,color=Mist)
+            } else if (Studio.tracksRealRoom) {
+                val capture by Studio.depthHint.collectAsState()
+                Label(when {
+                    !Studio.canUseDepth -> "环顾四周，等想画的表面出现后再锁定"
+                    !capture.enabled -> "开启行走精扫，把桌沿或椅背放在视野中央"
+                    capture.ready -> "已有 ${capture.count} 个视角，可选重建方式"
+                    else -> "看向同一处，往旁边挪半步再停稳"
+                },14,color=Mist)
+            }
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         StudioKey("退出画室",Modifier.weight(1f),enabled = canChange && assembly==0) {
-            confirm("退出白界", "当前草稿保存完成后退出应用。") { Studio.exitAfterSaving() }
+            confirm("退出零色空间", "当前草稿保存完成后退出应用。") { Studio.exitAfterSaving() }
         }
         if (locked) {
             val resetLabel = if (virtual) "重置房间" else "清空重扫"
@@ -761,6 +792,24 @@ private fun ColumnScope.Room(locked: Boolean, confirm: Confirm) {
         } else {
             val depth by Studio.depthHint.collectAsState()
             StudioKey("继续扫描",Modifier.weight(1f),true,enabled=assembly==0) { Studio.closeToolboxWindow() }
+            if (Studio.canUseDepth && !depth.enabled) {
+                StudioKey("行走精扫",Modifier.weight(1f),enabled=assembly==0) {
+                    if (!Studio.depthHint.value.enabled) Studio.toggleDepth(walk=true)
+                    Studio.closeToolboxWindow()
+                }
+            } else if (Studio.canUseDepth && depth.enabled &&
+                depth.mode == com.blankcanvas.spatial.core.scan.DetailMode.WALK) {
+                StudioKey("电脑重建…",Modifier.weight(1f),enabled=assembly==0 && stats.chunkCount>0 && depth.ready) {
+                    val captureSerial = Studio.depthHint.value.serial
+                    confirm("准备电脑重建", "仅将这次的深度和位姿交给你的电脑。接好 USB，电脑已选择「等待一次」可自动接收，否则请按头显编号启动。") {
+                        if (Studio.depthHint.value.serial == captureSerial && Studio.depthHint.value.ready &&
+                            !Studio.isSpaceLocked.value && Studio.assembly.value == 0) {
+                            Studio.closeToolboxWindow()
+                            Studio.lockSpaceOnPc()
+                        }
+                    }
+                }
+            }
             StudioKey(if(depth.enabled) "本机重建" else "锁定房间",Modifier.weight(1f),
                 enabled=stats.chunkCount>0 && assembly==0 && (!depth.enabled || depth.ready)) {
                 Studio.lockCurrentSpace()

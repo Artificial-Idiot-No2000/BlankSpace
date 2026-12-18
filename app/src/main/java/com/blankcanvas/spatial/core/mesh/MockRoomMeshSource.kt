@@ -78,7 +78,7 @@ class MockRoomMeshSource(
             val chunks = loadChunks()
             chunks.forEach { chunk -> _events.tryEmit(SpatialMeshEvent.ChunkAdded(chunk)) }
             _isScanning.value = false
-            _statusMessage.value = "白界重构完成（已识别 ${chunks.size} 块环境白模）"
+            _statusMessage.value = "房间重建完成（已识别 ${chunks.size} 块环境白模）"
             _events.tryEmit(SpatialMeshEvent.RoomReady)
             return
         }
@@ -233,7 +233,7 @@ class MockRoomMeshSource(
                 addBox(Vec3f(legX, 0.365f, deskZ - legZOffset), legSize, 0.12f, skipBottom = true)
                 addBox(Vec3f(-legX, 0.365f, deskZ + legZOffset), legSize, 0.12f, skipBottom = true)
                 addBox(Vec3f(legX, 0.365f, deskZ + legZOffset), legSize, 0.12f, skipBottom = true)
-            }.build("mock_desk", "白界书桌")
+            }.build("mock_desk", "练习书桌")
 
             // 8. Studio Chair (CHAIR)
             chunks += studioChair()

@@ -89,6 +89,7 @@ internal object PcRebuild {
         require(good.size >= 2)
 
         val base = ScanResult(room, requested = true, views = valid.size, aligned = good.size,
+            roomSamples = sample.size,
             correctionMm = alignment.correctionMm, rotationMdeg = alignment.milliDegrees,
             checkMm = alignment.checkMm, checkP95Mm = alignment.checkP95Mm, constrained = alignment.constrained,
             fitMm = good.map { it.fit.medianMm }.sorted()[good.size / 2],
@@ -391,26 +392,32 @@ internal object PcRebuild {
                 add(c)
             }
             require(used >= 3 * 48 && used * 2 >= t.size)
-            val coords = xyz.copyOf(vertices * 3)
-            val triangles = t.copyOf(used)
-            val patch = SpatialMeshChunkData(CrossViewDepth.ID, "电脑重建", coords,
-                RealMeshSource.computeSmoothNormals(coords, triangles), triangles,
-                Array(vertices) { SemanticCategory.OTHER }, SemanticCategory.OTHER)
+            val accepted = PcFragments.Surface(xyz.copyOf(vertices * 3), t.copyOf(used))
+            val cleaned = PcFragments.clean(accepted, t.size / 3)
             // After quadric simplification, vertex spacing is often much
             // larger than the TSDF voxel. Match the native triangles to the
-            // median longest retained edge (bounded by WalkVolume's 65 mm).
+            // median longest validated edge (bounded by WalkVolume's 65 mm).
             // The fusion grid in the receipt remains unchanged.
             var cumulative = 0
             val spacing = sizes.indices.first { mm ->
                 cumulative += sizes[mm]
                 cumulative * 6 >= used
             }
-            val join = WalkJoin(patch, spacing)
-            val merged = join.merge(base.room)
-            require(join.replaced > 0 || base.constrained)
-            val surface = merged.last()
-            return base.copy(room = merged, patch = surface, added = vertices,
-                volume = base.volume.copy(patch = surface, rejected = (t.size - used) / 3))
+            fun join(data: PcFragments.Surface): ScanResult? {
+                val (coords, triangles) = data
+                val count = coords.size / 3
+                val patch = SpatialMeshChunkData(CrossViewDepth.ID, "电脑重建", coords,
+                    RealMeshSource.computeSmoothNormals(coords, triangles), triangles,
+                    Array(count) { SemanticCategory.OTHER }, SemanticCategory.OTHER)
+                val join = WalkJoin(patch, spacing)
+                val merged = join.merge(base.room)
+                if (join.replaced == 0 && !base.constrained) return null
+                val surface = merged.last()
+                return base.copy(room = merged, patch = surface, added = count,
+                    volume = base.volume.copy(patch = surface, rejected = (t.size - triangles.size) / 3))
+            }
+            // A lost overlap must never prevent a previously valid import.
+            return requireNotNull(join(cleaned) ?: if (cleaned !== accepted) join(accepted) else null)
         }
     }
 }

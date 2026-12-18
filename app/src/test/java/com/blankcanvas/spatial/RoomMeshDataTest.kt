@@ -38,6 +38,21 @@ class RoomMeshDataTest {
         assertArrayEquals(intArrayOf(0,1,2),data.indices)
     }
 
+    @Test fun joinedWalkSurfaceKeepsInkWithoutInflatingTheSheet() {
+        fun sample(source: String, lines: Boolean, tag: SemanticCategory = SemanticCategory.OTHER) =
+            SpatialMeshChunkData("tile", "paint",pos,normals,intArrayOf(0,1,2),Array(3) { tag },tag,
+                if (lines) intArrayOf(1,2) else intArrayOf(),true,source)
+        val depth = sample("depth_pair",true)
+        assertFalse(RoomMeshData.usesSilhouette(depth))
+        val layer = RoomMeshData.offset(listOf(VertexPaintEngine().upsertChunk(depth)),true,.0024f)
+        assertArrayEquals(intArrayOf(1,2),layer.indices)
+        assertTrue(RoomMeshData.usesSilhouette(sample("depth_pair",false)))
+        assertTrue(RoomMeshData.usesSilhouette(sample("depth_focus_2",true)))
+        assertTrue(RoomMeshData.usesSilhouette(sample("table",true,SemanticCategory.TABLE)))
+        assertFalse(RoomMeshData.usesSilhouette(sample("plane_wall",false)))
+        assertFalse(RoomMeshData.usesSilhouette(sample("real_wall",true,SemanticCategory.WALL)))
+    }
+
     @Test fun outlinesAndShellsOffsetLocalIndicesAcrossChunks() {
         val engine = VertexPaintEngine()
         val tag = SemanticCategory.TABLE

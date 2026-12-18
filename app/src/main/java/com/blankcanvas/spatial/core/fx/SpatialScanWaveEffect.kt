@@ -2,6 +2,7 @@ package com.blankcanvas.spatial.core.fx
 
 import com.blankcanvas.spatial.core.mesh.ScanGuideTracker
 import com.blankcanvas.spatial.core.mesh.Vec3f
+import com.blankcanvas.spatial.core.palette.SpatialPalette3D
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.TransformComponent
@@ -56,6 +57,7 @@ class SpatialScanWaveEffect {
 
     private var initialized = false
     private var scanVisible = false
+    private var walkVisible = false
     private val scanner = Entity()
     private var sweepPhase = 0f
     private var clockSec = 0f
@@ -183,6 +185,8 @@ class SpatialScanWaveEffect {
         isScanning: Boolean,
         userOrigin: Vec3f? = null,
         sectorCoverage: List<Boolean> = emptyList(),
+        walkMode: Boolean = false,
+        walkTarget: Vec3f? = null,
     ) {
         if (!initialized || (!isScanning && !scanVisible && lockWaveProgress < 0f)) return
         val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
@@ -230,6 +234,37 @@ class SpatialScanWaveEffect {
         updateScanRing(ringEntity, primaryMaterial, sweepPhase, 0.56f, r = 0.0f, g = 0.86f, b = 1.0f)
         updateScanRing(secondaryRingEntity, secondaryMaterial, (sweepPhase + 0.5f) % 1.0f, 0.36f, r = 0.10f, g = 0.94f, b = 0.78f)
 
+        // System mesh coverage and WALK observations are different evidence.
+        // Reuse the first unlit torus without adding colliders or a second HUD.
+        if (walkMode) {
+            val marker = beacons.first()
+            if (!walkVisible) {
+                for (b in beacons) hideEntity(b.root)
+                marker.ringMat.setBaseColor(Color4(1f, .66f, .08f, .96f))
+                marker.coreMat.setBaseColor(Color4(0f, 0f, 0f, 0f))
+                walkVisible = true
+            }
+            if (walkTarget == null || userOrigin == null) {
+                hideEntity(marker.root)
+            } else {
+                val face = userOrigin - walkTarget
+                val scale = face.length() * .21f
+                marker.root.components[TransformComponent::class.java]?.apply {
+                    position = Vector3(walkTarget.x, walkTarget.y, walkTarget.z)
+                    setQuaternion(SpatialPalette3D.lookRotationZ(face))
+                    setScaleVector(Vector3(scale, scale, scale))
+                }
+            }
+            return
+        }
+        if (walkVisible) {
+            beacons.first().root.components[TransformComponent::class.java]?.setQuaternion(Quat.identity())
+            for (b in beacons) {
+                b.wasCovered = sectorCoverage.getOrElse(b.index) { false }
+                b.confirmProgress = -1f
+            }
+            walkVisible = false
+        }
         // Update 8 floating 3D unscanned-region beacons
         val eyeY = (userOrigin?.y ?: 1.48f) - 0.18f
         for (b in beacons) {
@@ -327,6 +362,7 @@ class SpatialScanWaveEffect {
         lockMaterial = null
         if (scanVisible) rootEntity.removeChild(scanner)
         scanVisible = false
+        walkVisible = false
         lockWaveProgress = -1f
         initialized = false
     }

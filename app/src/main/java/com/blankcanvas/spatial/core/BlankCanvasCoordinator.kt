@@ -24,8 +24,10 @@ import com.blankcanvas.spatial.core.mesh.MockRoomMeshSource
 import com.blankcanvas.spatial.core.mesh.PaintColor
 import com.blankcanvas.spatial.core.mesh.RealMeshSource
 import com.blankcanvas.spatial.core.scan.DepthCapture
+import com.blankcanvas.spatial.core.scan.ScanCapabilities
 import com.blankcanvas.spatial.core.scan.StereoService
 import com.blankcanvas.spatial.core.scan.DetailMode
+import com.blankcanvas.spatial.core.scan.WalkStep
 import com.blankcanvas.spatial.core.scan.FocusPatch
 import com.blankcanvas.spatial.core.scan.WalkObjects
 import com.blankcanvas.spatial.core.scan.FocusStage
@@ -55,6 +57,7 @@ import com.blankcanvas.spatial.core.paint.SurfaceFinish
 import com.blankcanvas.spatial.core.paint.BlankCanvasPalette
 import com.blankcanvas.spatial.core.paint.BrushSize
 import com.blankcanvas.spatial.core.paint.BrushSizeRange
+import com.blankcanvas.spatial.core.paint.EraserTool
 import com.blankcanvas.spatial.core.paint.BrushType
 import com.blankcanvas.spatial.core.paint.CreativeTimelineGraph
 import com.blankcanvas.spatial.core.paint.MeshRaycastHit
@@ -344,7 +347,7 @@ object BlankCanvasCoordinator {
             viewer.open || _focus.value.active || _assembly.value != 0 ||
             handControlCapturesInput() || blocksStudioTools() || isResultMounted || console.value ||
             (_appMode.value == AppMode.BATTLE && !battleState.value.playing)
-        val interval = if (_brushType.value == BrushType.BOMB) 220L else 38L
+        val interval = if (bombDelay()) 220L else 38L
         val wasMain = mainTrigger.down
         val wasOther = otherTrigger.down
         val shoot = mainTrigger.sample(primary.firing, blocked, now, interval)
@@ -631,6 +634,7 @@ object BlankCanvasCoordinator {
     }
 
     fun beginWelcome() {
+        roomAccess.cancelGuide()
         val p = preferences() ?: return
         _introMotion.value = p.getBoolean("introMotion",true)
         tour.launch(p.getBoolean("seenOpening",false),p.getBoolean("learned",false),
@@ -638,6 +642,7 @@ object BlankCanvasCoordinator {
     }
 
     fun showOpening() {
+        roomAccess.cancelGuide()
         if (battleState.value.phase == BattlePhase.ACTIVE) return
         checkpoint()
         resetControllerState()
@@ -682,7 +687,7 @@ object BlankCanvasCoordinator {
     }
 
     fun chooseTool(tool: CanvasTool) {
-        if (_selectedColor.value.isEraser) selectColor(_recentColors.value.firstOrNull() ?: BlankCanvasPalette.swatches.first())
+        if (_selectedColor.value.isEraser) selectColor(BlankCanvasPalette.drawingInk(_selectedColor.value, _recentColors.value))
         _semanticFillEnabled.value = false
         changeTools(tools.value.copy(tool = tool))
         val hint = when (tool) {
@@ -806,7 +811,7 @@ object BlankCanvasCoordinator {
             QuickAction.PALETTE -> toggleSpatialPalette3D()
             QuickAction.BRUSH -> chooseTool(CanvasTool.BRUSH)
             QuickAction.PICK -> chooseTool(CanvasTool.PICK)
-            QuickAction.ERASER -> selectColor(BlankCanvasPalette.eraserSwatch)
+            QuickAction.ERASER -> toggleEraser()
             QuickAction.UNDO -> undoLastStroke()
             QuickAction.REDO -> redoLastStroke()
             QuickAction.SAVE -> saveCurrentSnapshot()
@@ -1065,7 +1070,7 @@ object BlankCanvasCoordinator {
     private var welcomeToastJob: Job? = null
     private var lastScanGuideRefreshMs: Long = 0L
 
-    private val _statusBanner = MutableStateFlow("正在初始化白界空间...")
+    private val _statusBanner = MutableStateFlow("正在准备零色空间…")
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
 
     private val _gunHoldSource = MutableStateFlow(GunHoldSource.HMD_ASSIST)
@@ -1196,14 +1201,18 @@ object BlankCanvasCoordinator {
         if (!track) depthPose=null
     }
     internal val depthHint get()=depthCapture.state
-    internal val canUseDepth get()=contourTrial && android.os.Build.VERSION.SDK_INT>=27 &&
-        hasSpatialDataPermission && !_gazeScanSimEnabled.value &&
-        (activeMeshSource as? RealMeshSource)?.canUseDepth==true
+    internal val walkStep = MutableStateFlow(WalkStep.NONE)
+    internal val hasStereoOption get() = ScanCapabilities.stereo
+    private val depthDevice get() = ScanCapabilities.depth(android.os.Build.VERSION.SDK_INT,
+        hasSpatialDataPermission, simulatedHardware, _gazeScanSimEnabled.value)
+    internal val canUseDepth get() = depthDevice &&
+        (activeMeshSource as? RealMeshSource)?.canUseDepth == true
     internal val lastScan=MutableStateFlow<ScanReceipt?>(null)
     internal var lastDepthResult=""
         private set
 
     internal fun toggleDepth(walk:Boolean=false) {
+        roomAccess.cancelGuide()
         if (depthHint.value.enabled) depthCapture.finish()
         else if (canUseDepth && _assembly.value==0 && hasSpatialDataPermission)
             depthCapture.start(mainScope,if(walk) DetailMode.WALK else DetailMode.ROOM)
@@ -1211,14 +1220,14 @@ object BlankCanvasCoordinator {
 
     internal fun toggleStereo() {
         val h=depthHint.value
-        if (!h.enabled || !contourTrial || simulatedHardware || _assembly.value!=0) return
+        if (!h.enabled || !hasStereoOption || simulatedHardware || _assembly.value!=0) return
         if(h.stereo) depthCapture.stereo(h.serial,false)
         else com.blankcanvas.spatial.platform.LaunchActivity.enableStereo(h.serial)
     }
 
     internal fun stereoPermission(serial:Long,granted:Boolean) {
         if(depthHint.value.serial!=serial || !depthHint.value.enabled) return
-        val enabled=granted && appContext?.let { StereoService.permitted(it) }==true
+        val enabled=hasStereoOption && granted && appContext?.let { StereoService.permitted(it) }==true
         depthCapture.stereo(serial,enabled)
         if(!enabled) showWelcomeToast("相机未授权 · 继续深度精扫")
     }
@@ -1313,8 +1322,7 @@ object BlankCanvasCoordinator {
     internal fun useNativeNow() {
         if(fusing.value && !_focus.value.active) { preferLocal=true; skipFusion=true }
     }
-    internal val supportsFocus get()=contourTrial && !simulatedHardware && hasSpatialDataPermission &&
-        !_gazeScanSimEnabled.value && android.os.Build.VERSION.SDK_INT>=27 && activeMeshSource is RealMeshSource
+    internal val supportsFocus get() = depthDevice && activeMeshSource is RealMeshSource
 
     private fun canReviseSurface()=_appMode.value==AppMode.CREATIVE &&
         !strokeModifiedThisChain && !editor.active && _timelineState.value.totalCommitCount==1 &&
@@ -1541,6 +1549,7 @@ object BlankCanvasCoordinator {
     }
 
     private fun resetDepth() {
+        roomAccess.cancelGuide()
         clearStereoRun()
         walkPreviewRecord = null
         pendingBatch = null
@@ -1564,7 +1573,26 @@ object BlankCanvasCoordinator {
                 tour.overlay, _meshSourceMode.value,
                 !canUndo.value && !canRedo.value && timelineState.value.totalCommitCount <= 1)) return
         enterStudio(false)
-        if (!tracksRealRoom) selectMeshSourceMode(MeshSourceMode.REAL_DEVICE)
+        if (tracksRealRoom) requestWalkAtEntry()
+        else afterCanvasSaved {
+            if (hasSpatialDataPermission) {
+                _meshSourceMode.value = MeshSourceMode.REAL_DEVICE
+                rebuildRoom(MeshSourceMode.REAL_DEVICE)
+                requestWalkAtEntry()
+            }
+        }
+    }
+
+    internal fun requestWalkAtEntry() {
+        if (tracksRealRoom && depthDevice && !_isSpaceLocked.value &&
+            !depthHint.value.enabled && !_focus.value.active) roomAccess.requestGuide()
+    }
+
+    internal fun beginRequestedWalk() {
+        val ready = canUseDepth && !_isSpaceLocked.value && _isScanning.value &&
+            !depthHint.value.enabled && !_focus.value.active && _assembly.value == 0 &&
+            !tour.overlay && !permissionPanelOpen.value
+        if (roomAccess.takeGuide(ready)) toggleDepth(walk = true)
     }
 
     internal val handsAllowed = MutableStateFlow(false)
@@ -1607,7 +1635,7 @@ object BlankCanvasCoordinator {
             // Create this app's normal USB-visible folder on first launch so a
             // one-shot receiver can be armed before the next WALK. No scan data
             // is created until the user explicitly chooses computer rebuild.
-            if (contourTrial) mainScope.launch(Dispatchers.IO) {
+            if (android.os.Build.VERSION.SDK_INT >= 27 && !simulatedHardware) mainScope.launch(Dispatchers.IO) {
                 try { appContext?.getExternalFilesDir(null) } catch (_:SecurityException) { }
             }
             val system = context.getSystemService(android.app.ActivityManager::class.java)
@@ -2127,7 +2155,7 @@ object BlankCanvasCoordinator {
                         standby?.end()
                         standby=null
                         if (activeMeshSource === source) pcStatus.value = null
-                        val outcome=pcOutcome ?: ScanSession.solve(if(contourTrial) appContext else null,native,frozen.veto,
+                        val outcome=pcOutcome ?: ScanSession.solve(if(hint.enabled || contourTrial) appContext else null,native,frozen.veto,
                             hint,fusionFrames,frozen.allowPair,false,frozen.excluded,{ skipFusion },
                             skipStereo={stereoJob.skip || usePc && preferLocal},
                             feedback={ reportStereo(stereoJob,false,it) }) {
@@ -2167,13 +2195,16 @@ object BlankCanvasCoordinator {
                     // LayoutWatch must compare the SDK's original vertex order on later scans.
                     // Newly reconstructed vertices exist only on the drawing mesh.
                     source.acceptLock(geometry.first.room,geometry.second,geometry.first.veto,geometry.first.excluded)
+                    val scan = ScanReceipt.from(outcome,outcome.durationMs,
+                        computer=pcApplied, fallback=usePc && !pcApplied)
                     lastDepthResult = when {
+                        scan.verifyAlignment -> scan.title + " · 请侧看桌边检查重影"
                         pcApplied -> "电脑重建 · " + outcome.description()
-                        usePc && !skipFusion -> "已改用本机 · " + outcome.description()
+                        usePc && !skipFusion -> scan.title + " · " + outcome.description()
                         else -> outcome.description()
                     }
                     record=outcome.summary
-                    receipt=ScanReceipt.from(outcome,outcome.durationMs)
+                    receipt=scan
                     if (requestedDepth) Log.i("StudioHealth","depthLock views=${outcome.views} " +
                         "aligned=${outcome.aligned} faces=${outcome.rawFaces} added=${outcome.added} pairFaces=${outcome.patch?.triangleCount ?: 0}")
                     paintEngine.commitScan(prepared)
@@ -2213,7 +2244,7 @@ object BlankCanvasCoordinator {
                 identifyRoom()
                 lastScan.value=receipt
                 pendingBatch = if (skipFusion) null else proposal
-                if(contourTrial && record.isNotBlank()) bgScope.launch { ScanReport.record(appContext,record,true) }
+                if((hint.enabled || contourTrial) && record.isNotBlank()) bgScope.launch { ScanReport.record(appContext,record,true) }
                 _isSpaceLocked.value = true
                 boards.show(true)
                 tour.event(Lesson.LOCK)
@@ -2378,7 +2409,35 @@ object BlankCanvasCoordinator {
         syncGunColor()
     }
 
+    private val eraserTool = EraserTool()
+    private var firstRub = false
+
+    private fun bombDelay() = _brushType.value == BrushType.BOMB &&
+        currentActivePaintOwner() != PaintOwner.UNPAINTED
+
+    internal fun toggleEraser() {
+        val current = _selectedColor.value
+        selectColor(if (current.isEraser) BlankCanvasPalette.drawingInk(current, _recentColors.value)
+            else BlankCanvasPalette.eraserSwatch)
+    }
+
     fun selectColor(swatch: PaletteColor) {
+        if (swatch.isEraser != _selectedColor.value.isEraser) {
+            // Seal the previous gesture before changing owner. In particular, a tap on
+            // the eraser must never inherit the previous whole-object fill operation.
+            notifyUiInteraction()
+            if (editor.active || strokeModifiedThisChain) breakFineStrokeChain()
+            setSemanticFillEnabled(false)
+            if (swatch.isEraser && tools.value.tool != CanvasTool.BRUSH)
+                changeTools(tools.value.copy(tool = CanvasTool.BRUSH))
+            val size = _brushRadiusMeters.value
+            val next = if (swatch.isEraser) eraserTool.enter(size) else eraserTool.leave(size)
+            _brushRadiusMeters.value = next
+            _brushSize.value = BrushSizeRange.nearestLegacySize(next)
+            firstRub = swatch.isEraser
+            _statusBanner.value = if (firstRub) "橡皮 · 第${tools.value.layer + 1}层" else "已切回画笔"
+            if (!firstRub) showWelcomeToast("已回到画笔 · ${swatch.nameZh}", 1600L)
+        }
         if (!swatch.isEraser && swatch.argb != _selectedColor.value.argb) tour.event(Lesson.COLOR)
         _selectedColor.value = swatch
         if (!swatch.isEraser) {
@@ -2614,14 +2673,7 @@ object BlankCanvasCoordinator {
                 _statusBanner.value = "已选 ${selection.swatch.nameZh}"
             }
             is Palette3DSelection.ToggleEraser -> {
-                if (_selectedColor.value.isEraser) {
-                    val fallback = BlankCanvasPalette.drawingInk(_selectedColor.value, _recentColors.value)
-                    selectColor(fallback)
-                    _statusBanner.value = "已切回画笔：${fallback.nameZh}"
-                } else {
-                    selectColor(BlankCanvasPalette.eraserSwatch)
-                    _statusBanner.value = "已切换为漂白橡皮擦"
-                }
+                toggleEraser()
                 soundManager.playAt(SpatialSoundManager.SoundEffect.POP, selection.worldPos, 0.6f)
             }
             is Palette3DSelection.CycleTheme -> {
@@ -2659,8 +2711,14 @@ object BlankCanvasCoordinator {
         if (temporaryEraserHeld == held) return
         temporaryEraserHeld = held
         syncGunColor()
-        if (held) {
-            _statusBanner.value = "临时橡皮擦模式（松开握持键恢复画笔）"
+        if (!_selectedColor.value.isEraser) {
+            _statusBanner.value = when {
+                !held -> "已松开临时橡皮"
+                _semanticFillEnabled.value -> "请先退出填色"
+                else -> "握住侧键，扣扳机擦"
+            }
+            if (held) showWelcomeToast(if (_semanticFillEnabled.value) "临时橡皮只擦笔迹 · 请先退出填色"
+                else "按住扳机拖过笔迹 · 松开握持键恢复画笔", 3000L)
         }
     }
 
@@ -2722,9 +2780,14 @@ object BlankCanvasCoordinator {
         uiHover.update(surfaceId, hovered, java.lang.System.currentTimeMillis())
     }
 
-    internal fun releaseUiSurface(surfaceId: String) {
-        if (isSpatialEmulator) setUiSurfaceHovered(surfaceId, false)
+    internal fun pressUiSurface(surfaceId: String) {
+        uiHover.press(surfaceId, java.lang.System.currentTimeMillis())
+    }
+
+    internal fun releaseUiSurface(surfaceId: String, stillPressed: Boolean = false) {
+        // Publish the guard before another frame can see the press end.
         notifyUiInteraction(260L)
+        uiHover.release(surfaceId, isSpatialEmulator, stillPressed)
     }
 
     /**
@@ -3033,7 +3096,9 @@ object BlankCanvasCoordinator {
         _semanticFillEnabled.value = enabled
         if (!enabled) pointedPart.value = null
         if (enabled) {
-            _statusBanner.value = if (wholeObjectFill.value) "整件填色 · 确认高亮后点选" else "部件填色 · 确认高亮后点选"
+            val scope = if (wholeObjectFill.value) "整件" else "部件"
+            val action = if (_selectedColor.value.isEraser) "擦底色" else "填色"
+            _statusBanner.value = "$scope$action · 确认高亮后点选"
         }
     }
 
@@ -3460,6 +3525,8 @@ object BlankCanvasCoordinator {
 
     /** Ends the active continuous precision brush ribbon and records a Git-style timeline commit. */
     fun breakFineStrokeChain() {
+        val reportRub = firstRub && _selectedColor.value.isEraser && tools.value.writable &&
+            (editor.erasingStroke || otherEditor?.erasingStroke == true)
         otherEditor?.cancel()
         course.release()
         replayingSample = false
@@ -3469,6 +3536,14 @@ object BlankCanvasCoordinator {
         if (_appMode.value == AppMode.CREATIVE) {
             editor.finish()
             if (surfaceCanvas.buffer.finishLayerErase()) paintEngine.syncFineSurfaceCoverage(surfaceCanvas.buffer)
+            if (reportRub && !surfaceCanvas.buffer.capacityBlocked) {
+                firstRub = false
+                showWelcomeToast(when {
+                    strokeModifiedThisChain -> "已擦除笔迹 · 擦多了可点撤销"
+                    tools.value.space == PaintSpace.AIR -> "没碰到空中笔迹 · 检查画层和绘制距离"
+                    else -> "没擦到第${tools.value.layer + 1}层笔迹 · 物件底色请到「调色」开「擦底色」"
+                }, 3000L)
+            }
         }
         surfaceCanvas.buffer.breakStrokeChain()
         audioContact = null
@@ -3906,6 +3981,8 @@ object BlankCanvasCoordinator {
     ): Int {
         val creative = _appMode.value == AppMode.CREATIVE
         if (!creative || viewer.open || !_isSpaceLocked.value) return 0
+        // Squeezing a controller while filling must not silently clear an object's base.
+        if (owner == PaintOwner.UNPAINTED && !_selectedColor.value.isEraser) return 0
         if (strokeModifiedThisChain) breakFineStrokeChain()
         val finish = if (owner == PaintOwner.UNPAINTED) SurfaceFinish.FLAT else surfaceFinish.value
         val modified = if (chunkId == null) {
@@ -3914,7 +3991,8 @@ object BlankCanvasCoordinator {
             paintEngine.paintSemanticAtHit(chunkId, category, color, owner, face,wholeObjectFill.value, finish)
         }
         if (creative && modified > 0) {
-            if (!recordCreativeAction("${objectName(category,detail)} · ${finish.title}填色", color.toArgbInt())) return 0
+            val action = if (owner == PaintOwner.UNPAINTED) "擦除底色" else "${finish.title}填色"
+            if (!recordCreativeAction("${objectName(category,detail)} · $action", color.toArgbInt())) return 0
         }
         if(modified>0 && chunkId!=null && owner!=PaintOwner.UNPAINTED && tour.state.value.lesson==Lesson.FILL) {
             setSemanticFillEnabled(false)
@@ -4119,6 +4197,8 @@ object BlankCanvasCoordinator {
 
     private fun restoreBrush(setup:WorkSetup) {
         val p=BrushPreset.parse(setup.brush) ?: return
+        eraserTool.restored()
+        firstRub = p.eraser
         _brushType.value=p.type
         _brushRadiusMeters.value=p.radius
         _selectedColor.value=if (p.eraser) BlankCanvasPalette.eraserSwatch else PaletteColor("loaded","作品色",p.color)
@@ -4334,7 +4414,7 @@ object BlankCanvasCoordinator {
         suppressTriggerUntilRelease = nextSuppressed
 
         if (allowSpray) {
-            val intervalMs = if (_brushType.value == BrushType.BOMB) 220L else 38L
+            val intervalMs = if (bombDelay()) 220L else 38L
             if (nowMs - lastTriggerSprayMs >= intervalMs) {
                 controllerFired=true
                 lastTriggerSprayMs = nowMs
@@ -4420,7 +4500,7 @@ object BlankCanvasCoordinator {
             val holdHit = activeSpatialPointerHitPos
             if (holdHit != null) {
                 val nowHoldMs = java.lang.System.currentTimeMillis()
-                val intervalMs = if (_brushType.value == BrushType.BOMB) 220L else 42L
+                val intervalMs = if (bombDelay()) 220L else 42L
                 if (nowHoldMs - lastSpatialHoldSprayMs >= intervalMs) {
                     lastSpatialHoldSprayMs = nowHoldMs
                     handleSurfaceInteraction(
@@ -4515,11 +4595,21 @@ object BlankCanvasCoordinator {
             }
         }
 
+        val walk = depthHint.value.takeIf { scanningActive && it.enabled && it.mode == DetailMode.WALK }
+        val aim = if (walk != null && !walk.unavailable && (!walk.ready || _scanGuideState.value.chunkCount > 0) &&
+            !isToolboxMounted && !isResultMounted && !permissionPanelOpen.value && !wheelOpen.value &&
+            !console.value && !tour.overlay) {
+            walk.walkGuide?.takeIf { it.visible(depthPose, android.os.SystemClock.elapsedRealtime()) }
+        } else null
+        val nextStep = aim?.step ?: WalkStep.NONE
+        if (walkStep.value != nextStep) walkStep.value = nextStep
         scanWaveFx.update(
             deltaTimeSec = dt,
             isScanning = scanningActive,
             userOrigin = latestEyeOrigin,
             sectorCoverage = _scanGuideState.value.sectorCoverage,
+            walkMode = walk != null,
+            walkTarget = aim?.point,
         )
         worldAtmosphereFx.update(
             dt = dt,

@@ -86,6 +86,30 @@ class PcRebuildTest {
         return raw + MessageDigest.getInstance("SHA-256").digest(raw)
     }
 
+    @Test fun reportSeparatesRoomSampleCountFromFusionAndIdentifiesComputerFallback() {
+        val job = capture()
+        val result = job.apply(ByteArrayInputStream(response(job)))
+        assertEquals(5, result.roomSamples)
+        val walk = result.copy(views = 180, aligned = 9, roomSamples = 12, constrained = false,
+            stereoRequested = true, volume = result.volume.copy(connected = 180, seeds = 3235879, stereoSites = 4704))
+        val receipt = ScanReceipt.from(walk, 156056, computer = true)
+        assertEquals("电脑重建", receipt.title)
+        assertEquals(180, receipt.linked)
+        assertEquals("9 / 12", receipt.alignmentValue)
+        assertTrue(receipt.verifyAlignment)
+        assertTrue(receipt.tip.contains("重影"))
+        assertTrue(receipt.aiReport.contains("0.15%"))
+        assertFalse(receipt.aiReport.contains("毫米"))
+        val local = ScanReceipt.from(walk.copy(constrained = true), 91, fallback = true)
+        assertEquals("已改用本机", local.title)
+        assertFalse(local.verifyAlignment)
+        assertFalse(local.aiReport.contains("%"))
+        val noPatch = ScanReceipt.from(walk.copy(patch = null, volume = VolumeResult()), 15, fallback = true)
+        assertEquals("电脑未采用", noPatch.title)
+        assertFalse(noPatch.verifyAlignment)
+        job.clear()
+    }
+
     @Test fun partialCopyIsNotReadyAndTheFinalMeshIsPaintable() {
         val job = capture()
         assertFalse(job.ready())

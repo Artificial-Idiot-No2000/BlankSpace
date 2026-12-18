@@ -132,7 +132,9 @@ class SpatialPalette3D {
     private suspend fun bindAtlas(mat: UnlitMaterial, bitmap: android.graphics.Bitmap) {
         val atlas = try { com.blankcanvas.spatial.core.mesh.StudioTexture.create(bitmap,"palette") } finally { bitmap.recycle() }
         texture = atlas
-        mat.setBaseColorTextureParameter(MaterialTextureParameter(atlas, MaterialTextureSampler(), 0))
+        // StudioTexture uploads a single level. Keep bilinear filtering on both sides of 1:1.
+        val sampler = MaterialTextureSampler().apply { minFilter = SamplerMinFilter.LINEAR }
+        mat.setBaseColorTextureParameter(MaterialTextureParameter(atlas, sampler, 0))
     }
 
     private fun refreshFaces() {
@@ -166,7 +168,9 @@ class SpatialPalette3D {
             if (it.lengthSquared() > 1e-4f) it.normalized() else Vec3f(0f, 0f, -1f)
         }
         val side = Vec3f(-forward.z, 0f, forward.x)
-        place(eyeOrigin,eyeOrigin + forward * .84f + side * (if (leftHanded) .286f else -.286f) + Vec3f(0f, .014f, 0f))
+        // Bring labels closer while preserving the ~3.7° clearance at the centre of sight.
+        val offset = if (leftHanded) .278f else -.278f
+        place(eyeOrigin, eyeOrigin + forward * .74f + side * offset + Vec3f(0f, .014f, 0f))
     }
 
     fun followHand(eye: Vec3f, hand: Vec3f) {

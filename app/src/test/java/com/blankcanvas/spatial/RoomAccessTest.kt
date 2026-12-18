@@ -7,6 +7,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RoomAccessTest {
+    @Test fun guideWaitsForAnExplicitScanThenConsumesOnce() {
+        val r = RoomAccess()
+        r.requestGuide()
+        r.result(true,false)
+        assertFalse(r.takeGuide(true))
+        r.requestGuide()
+        assertFalse(r.takeGuide(false))
+        assertTrue(r.pendingGuide.value)
+        assertTrue(r.takeGuide(true))
+        assertFalse(r.takeGuide(true))
+        r.refresh(true)
+        assertFalse(r.takeGuide(true))
+    }
+    @Test fun guideDoesNotOutliveTheRoomOrPermission() {
+        val r = RoomAccess()
+        r.refresh(true)
+        r.requestGuide()
+        r.cancelGuide()
+        assertFalse(r.takeGuide(true))
+        r.requestGuide()
+        r.refresh(false)
+        r.refresh(true)
+        assertFalse(r.takeGuide(true))
+        r.requestGuide()
+        r.result(false,true)
+        r.result(true,false)
+        assertFalse(r.takeGuide(true))
+    }
+
     @Test fun launchAndResumeOnlyCheck() {
         val access = RoomAccess()
         repeat(3) { access.refresh(false) }

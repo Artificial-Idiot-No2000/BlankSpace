@@ -7,12 +7,18 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+internal enum class WalkSignal { ACTIVE, HOLD, LOCATING, COVERED, WAITING }
+
 internal data class DepthHint(
     val enabled:Boolean=false,val count:Int=0,val help:String="",val pending:Boolean=false,
     val mode:DetailMode=DetailMode.ROOM,val translated:Int=0,val stereo:Boolean=false,
     val unavailable:Boolean=false,val serial:Long=0,val stats:CaptureStats=CaptureStats(),val priorCount:Int=0,
-    val stereoEnabledAt:Long=-1L
+    val stereoEnabledAt:Long=-1L,
+    // Accepted depth headings only. No inference about surface completeness.
+    val walkHeading:Int=-1,val walkSeen:Int=0,val walkSignal:WalkSignal=WalkSignal.ACTIVE,
+    val walkGuide:WalkGuide?=null
 ) {
+    val rollingWalk get()=mode==DetailMode.WALK && count>=DepthBursts.WALK_LIMIT
     val ready get()=translated>=2 && when(mode) {
         DetailMode.WALK -> count>=5
         DetailMode.ITEM -> count>=4
@@ -94,12 +100,18 @@ internal class DepthCapture(
             var seenTables=0
             var retryAfter=0L
             val aimAfter=SystemClock.elapsedRealtime()+if(mode.local) 1600L else 0L
-            fun show(msg:String,unavailable:Boolean=false) {
+            val walking=mode==DetailMode.WALK
+            val coach = if (walking) WalkCoach() else null
+            var observed: DepthPose? = null
+            fun show(msg:String,unavailable:Boolean=false,signal:WalkSignal=WalkSignal.ACTIVE) {
+                val guide = if (unavailable) null else coach?.update(scan.snapshot(), observed, signal, scan.translated)
                 synchronized(gate) {
                     if (current===scan) {
                         val pending=scan.count==0 && continuity.pending!=null
                         hint.value=hint.value.copy(count=scan.count,help=msg,pending=pending,
                             translated=scan.translated,unavailable=unavailable,
+                            walkHeading=guide?.heading ?: -1,walkSeen=guide?.seen ?: 0,walkGuide=guide,
+                            walkSignal=if(walking) signal else WalkSignal.ACTIVE,
                             stats=CaptureStats(reads,scan.repeated+priorStats.repeated,
                                 scan.rejected+priorStats.rejected,motion,noPose,late,stereoReads,stereoFrames,checkedTables,seenTables))
                     }
@@ -131,6 +143,7 @@ internal class DepthCapture(
                 }
                 val start=SystemClock.elapsedRealtime()
                 val first=pose()?.takeIf { start-it.ms in 0..120 && it.valid() }
+                if(walking) observed=first
                 if (!primed) {
                     primed=true
                     // The first service call can take seconds. Never register that result
@@ -156,7 +169,7 @@ internal class DepthCapture(
                     previous=null
                     scan.pause()
                     continuity.pause()
-                    show("等待稳定定位")
+                    show("等待稳定定位",signal=WalkSignal.LOCATING)
                     if (noPose%16==1) Log.i("StudioHealth","depthWait inactive=$inactive noPose=$noPose motion=$motion")
                     // A sparse foreground mask only. Stop once we have a candidate,
                     // a full burst, or no tracking for several seconds.
@@ -173,7 +186,7 @@ internal class DepthCapture(
                         motion++
                         scan.resetPose()
                         if (continuity.pending==null) continuity.clear()
-                        show("放慢转头 · 对准细节停一秒")
+                        show("放慢转头 · 对准细节停一秒",signal=WalkSignal.HOLD)
                         continue
                     }
                     val state=hint.value
@@ -190,7 +203,7 @@ internal class DepthCapture(
                             mode==DetailMode.TARGET && scan.count<=seed.size -> "请换到新的位置 · 对准同一个物体"
                             mode==DetailMode.TARGET -> "已取景 · 换一侧或开始重建"
                             else -> "换个角度停一秒 · 或融合锁定"
-                        })
+                        },signal=WalkSignal.COVERED)
                         continue
                     }
                 }
@@ -206,6 +219,7 @@ internal class DepthCapture(
                         show("深度暂不可用 · 可退出精扫",true)
                         break
                     }
+                    if(walking) show("等待深度更新 · 请停稳",signal=WalkSignal.WAITING)
                     delay(320)
                     continue
                 } catch (_:LinkageError) {
@@ -217,7 +231,7 @@ internal class DepthCapture(
                 val after=pose()
                 if (!foreground() || now-start !in 0..105) {
                     late++
-                    if(late%5==0) show("等待传感器更新 · 请保持不动")
+                    if(walking || late%5==0) show("等待传感器更新 · 请保持不动",signal=WalkSignal.WAITING)
                     previous=null
                     scan.pause()
                     continuity.pause()
@@ -234,6 +248,7 @@ internal class DepthCapture(
                     motion++
                     previous=null
                     scan.resetPose()
+                    if(walking) show("对准同一处停一秒",signal=WalkSignal.HOLD)
                     continue
                 }
                 reads++
@@ -242,7 +257,7 @@ internal class DepthCapture(
                 val input=DepthFrame(first,pixels)
                 val stereoState=hint.value
                 val retry=moving && stereoState.stereo && scan.canRefresh(first,stereoState.stereoEnabledAt) && now-start<=80 &&
-                    pixels.count(DepthFrame::usable)>=DepthFrame.COUNT/10
+                    pixels.count(DepthFrame::usable)>=DepthFrame.COUNT/10 && scan.freshForPair(pixels)
                 val accepted=retry || scan.push(input,after,now-start)
                 if(!moving && scan.count==0 && continuity.pending==null) {
                     continuity.read(now,pixels,first)
@@ -270,8 +285,8 @@ internal class DepthCapture(
                         scan.translated<2 -> "保持对准 · 向侧面移约 20 厘米"
                         else -> "可开始重建 · 多看几个角度更稳"
                     }
-                    show(advice)
                     val last=if(retry) input else scan.snapshot().last()
+                    show(advice)
                     if(moving && !hint.value.stereo) stereoFrames=0
                     if(moving && stereoState.stereo && foreground() && scan.wantPair(now,if(retry) input else null)) {
                         retryAfter=now+450
@@ -297,7 +312,7 @@ internal class DepthCapture(
                                         completed=scan.snapshot()
                                     }
                                 }
-                            } else show("近景双目需要短暂停稳 · 深度仍在采集")
+                            } else show("近景双目需要短暂停稳 · 深度仍在采集",signal=WalkSignal.HOLD)
                         } catch(cancel:CancellationException) {
                             throw cancel
                         } catch(ex:Exception) {
@@ -355,12 +370,16 @@ internal class DepthCapture(
                         if(ItemScan.seesTable(last)) seenTables++
                         show(hint.value.help)
                     }
+                } else if(walking) {
+                    // Repeats, rejected reads and insufficient valid depth must
+                    // not keep refreshing an old directional suggestion.
+                    show("等待深度更新 · 请停稳",signal=WalkSignal.WAITING)
                 } else if(scan.missedTarget!=missed) {
                     show(if(item) "请俯视桌上物件，保持约半米距离" else "未看清目标 · 对准近处物体中央")
                 } else if(scan.count==0 && scan.missedTarget>0 && scan.settling==previousSettling) {
                     show("重新对准物体中央 · 停一秒")
                 } else if(scan.settling!=previousSettling) {
-                    show("等待深度稳定 · 保持对准")
+                    show("等待深度稳定 · 保持对准",signal=WalkSignal.HOLD)
                 } else if(scan.count==0 && scan.repeated>18 && scan.repeated>(reads-priorStats.reads)*3/4) {
                     show("深度更新较慢 · 换个角度停一秒")
                 } else show("请保持不动 · 正在采样")

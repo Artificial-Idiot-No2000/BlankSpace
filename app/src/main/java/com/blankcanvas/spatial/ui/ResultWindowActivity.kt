@@ -359,7 +359,7 @@ private fun ColumnScope.Gallery(snapshots: List<WorkCard>, ready: Boolean, legac
     if (importing) {
         Pane(Modifier.weight(1f).fillMaxWidth()) {
             Label("导入可编辑工程",21,bold=true)
-            Label("选择白界导出的 .bcp 文件，作品会独立保存到作品库",16,color=Mist)
+            Label("选择零色空间导出的 .bcp 文件，作品会独立保存到作品库",16,color=Mist)
             StudioKey("选择工程文件",Modifier.fillMaxWidth(),true,enabled=!busy) { Studio.pickDocument(project=true);importing=false }
             Label("如果系统没有选择器，可将文件复制到设备的",15,color=Mist)
             Label("Android/data/com.blankcanvas.spatial/files/Import",15,color=Ice)

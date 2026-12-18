@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">零色空间</string>
-    <string name="app_subtitle">空间白界涂鸦与白幕争锋</string>
+    <string name="app_subtitle">空间绘画与涂色对战</string>
     <string name="mode_creative">自由涂鸦</string>
     <string name="mode_battle">白界争锋</string>
     <string name="toolbox_title">零色空间工具箱</string>

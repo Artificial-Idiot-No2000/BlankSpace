@@ -13,6 +13,7 @@ internal class WalkJoin(private val surface:SpatialMeshChunkData,gridMm:Int) {
     private val scores=FloatArray(surface.vertexCount) { Float.MAX_VALUE }
     private val heads=HashMap<Long,Int>()
     private val next=IntArray(surface.vertexCount)
+    private val precise by lazy(LazyThreadSafetyMode.NONE) { RefinedCover(surface) }
     private fun index(x:Float)=floor(x/cell).toInt()
     private fun point(p:FloatArray,i:Int)=Vec3f(p[3*i],p[3*i+1],p[3*i+2])
     var replaced=0
@@ -55,6 +56,7 @@ internal class WalkJoin(private val surface:SpatialMeshChunkData,gridMm:Int) {
         if(m.id.startsWith("repair_") || CrossViewDepth.isDepth(m.id) ||
             DepthReference.excluded(m.primaryCategory)) return m
         val keep=IntArray(m.indices.size)
+        val pending = java.util.BitSet()
         var used=0
         val vertices=ByteArray(m.vertexCount)
         fun present(i:Int,n:Vec3f):Boolean {
@@ -79,8 +81,16 @@ internal class WalkJoin(private val surface:SpatialMeshChunkData,gridMm:Int) {
                     replaced++
                     continue
                 }
+                // A decimated surface can span a native triangle between samples.
+                // Require actual uninterrupted face support, never a wider tolerance.
+                if (wide && precise.covers(p,q,r,n)) pending.set(used/3)
             }
             keep[used++]=a;keep[used++]=b;keep[used++]=c
+        }
+        if (!pending.isEmpty) {
+            val left = trimCovered(keep,used,m.vertexCount,pending)
+            replaced += (used-left)/3
+            used = left
         }
         if(used==0) return null
         if(used==keep.size) return m

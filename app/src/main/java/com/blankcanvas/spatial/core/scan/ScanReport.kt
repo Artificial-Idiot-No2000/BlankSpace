@@ -11,11 +11,16 @@ import java.nio.charset.StandardCharsets
 internal data class ScanReceipt(
     val title:String,val outcome:String,val views:Int,val linked:Int,val aligned:Int,val faces:Int,
     val refined:Int,val stereo:Int,val durationMs:Long,val tip:String,val usedDepth:Boolean,
-    val aiReport:String=""
+    val aiReport:String="", val roomSamples:Int=0, val verifyAlignment:Boolean=false
 ) {
+    val alignmentValue: String get() = when {
+        roomSamples > 0 -> "$aligned / $roomSamples"
+        aligned > 0 -> aligned.toString()
+        else -> "—"
+    }
+    val alignmentTitle: String get() = if (roomSamples > 0) "抽检对齐" else "对齐视角"
     companion object {
-        fun detail(result: ScanResult): String {
-            val grid = result.volume.gridMm
+        fun detail(result: ScanResult, computer: Boolean = false): String {
             val sites = result.volume.stereoSites
             val note = when {
                 !result.requested -> "系统网格 · 未用 AI"
@@ -26,14 +31,26 @@ internal data class ScanReceipt(
                 result.patch == null -> "双目校验 $sites 点 · 未生成新表面"
                 else -> "AI 双目参与 · $sites 点"
             }
-            return if (grid > 0 && result.patch != null) "$note · 网格间距 $grid 毫米" else note
+            // PC seeds and stereoSites count the same exported depth samples.
+            // Local fusion counts different primitives. Never divide those.
+            if (computer && result.patch != null && result.stereoRequested &&
+                sites > 0 && sites <= result.volume.seeds && !result.failed && !result.overBudget) {
+                val fraction = 100.0 * sites / result.volume.seeds
+                val share = if (fraction < .01) "<0.01%" else
+                    String.format(java.util.Locale.ROOT, "%.2f%%",fraction)
+                return "双目微调 $sites 点 · 占输入深度 $share"
+            }
+            return note
         }
 
-        fun from(result:ScanResult,ms:Long):ScanReceipt {
+        fun from(result:ScanResult,ms:Long,computer:Boolean=false,fallback:Boolean=false):ScanReceipt {
             val v=result.volume
+            val check = result.mode == DetailMode.WALK && result.patch != null && !result.constrained
             val title=when {
+                computer -> "电脑重建"
+                fallback -> if (result.volume.patch != null) "已改用本机" else "电脑未采用"
                 result.mode==DetailMode.ITEM -> "桌上物件"
-                result.mode==DetailMode.WALK -> "行走精扫"
+                result.mode==DetailMode.WALK -> "本机行走精扫"
                 result.local -> "局部精扫"
                 result.requested -> "房间精扫"
                 else -> "系统扫描"
@@ -42,6 +59,7 @@ internal data class ScanReceipt(
                 result.mode==DetailMode.ITEM && result.patch!=null -> "底部按桌面估算 · 请从侧面检查贴合"
                 !result.requested -> "局部精扫可单独补上墙前的物体或缺面"
                 result.failed || result.overBudget -> "可以在空间页单独补扫想画的地方"
+                check -> "房间对齐不稳 · 侧看桌边，若有重影可局部精扫"
                 result.volume.relative -> "仅通过视角间校验 · 请从侧面检查贴合"
                 result.patch!=null -> "请从侧面检查贴合，再在新表面试画"
                 result.views<2 -> "保持对准物体，侧移后再停一秒"
@@ -57,14 +75,14 @@ internal data class ScanReceipt(
                 !result.requested -> "已锁定 ${result.room.size} 块表面"
                 result.stereoRequested && result.patch!=null && v.stereoSites==0 ->
                     "已融合 ${v.connected} 个视角 · 双目未参与"
-                result.volume.relative -> "已加入手动确认的局部补面"
+                result.volume.relative && result.local -> "已加入手动确认的局部补面"
                 result.volume.patch!=null -> "已融合 ${v.connected} 个视角"
                 result.patch!=null -> "双视角补面"
                 result.added>0 || result.refined>0 -> "已校正原有表面"
                 else -> "沿用系统扫描"
             }
             return ScanReceipt(title,summary,result.views,v.connected,result.aligned,count,result.refined,
-                v.stereoSites,ms,tip,result.requested,detail(result))
+                v.stereoSites,ms,tip,result.requested,detail(result,computer),result.roomSamples,check)
         }
     }
 }
@@ -89,7 +107,7 @@ internal object ScanReport {
         val geometry=result.room
         return "v=3 mode=$mode method=$method " +
             "meshes=${geometry.count { it.id.startsWith("real_") }} planes=${geometry.count { it.id.startsWith("plane_") }} " +
-            "faces=${geometry.sumOf { it.triangleCount }} reads=${stats.reads} repeats=${stats.repeated} " +
+            "roomSamples=${result.roomSamples} faces=${geometry.sumOf { it.triangleCount }} reads=${stats.reads} repeats=${stats.repeated} " +
             "reject=${stats.rejected} motion=${stats.motion} missingPose=${stats.noPose} late=${stats.late} " +
             "views=${result.views} translated=${hint.translated} aligned=${result.aligned} " +
             "fitMm=${result.fitMm} fit75Mm=${result.fit75Mm} fitSamples=${result.fitSamples} " +

@@ -46,8 +46,9 @@ internal fun DepthHint.capturePrompt(hasRoom: Boolean = true): String = when {
 }
 
 /** Capture counts describe input only. Only the solver's report can say AI contributed. */
-internal fun DepthHint.cameraNote(notice: String? = null): String = when {
+internal fun DepthHint.cameraNote(notice: String? = null, stereoOption: Boolean = true): String = when {
     unavailable && !ready -> ""
+    !stereoOption -> "正在使用系统深度  ·  无需相机权限"
     !stereo && notice?.startsWith("相机未授权") == true -> "相机未授权  ·  仍可只用深度继续扫描"
     !stereo && help.startsWith("双目") && help.contains("不可用") -> help
     !mode.continuous && stereo -> "相机双目测点已开启  ·  已采 ${stats.stereoFrames} 组"

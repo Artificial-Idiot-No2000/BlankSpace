@@ -169,7 +169,7 @@ class FakeStandby:
         self.fault = fault
         self.base = f"/sdcard/Android/data/{package}/files/PcRebuild"
         self.d = self.base + "/standby-v1"
-        self.other = next(s for s in pc.STANDBY_PACKAGES if s != package)
+        self.others = [s for s in pc.STANDBY_PACKAGES if s != package]
         self.payload = packet()
         self.note = f"BREADY01 {self.nonce} 0123ABCD {self.payload[-32:].hex().upper()}"
         self.calls = []
@@ -211,15 +211,25 @@ class FakeStandby:
                 return ""
             assert args[5:] == ("path", self.package)
             return "package:base.apk"
+        if args[4] == "dumpsys":
+            assert args[5:] == ("package", pc.VIBE_PACKAGE)
+            if self.fault == "unknown_flags":
+                return "pkgFlags=[]"
+            if self.fault == "debug":
+                return "  pkgFlags=[ DEBUGGABLE HAS_CODE ]"
+            return "  pkgFlags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]"
         cmd = args[4]
         assert len(args) == 5 and self.d in cmd
-        assert all(x not in cmd for x in ("ls ", "find ", "rm -r", "*", "DCIM", "spatial/files"))
+        assert all(x not in cmd for x in ("ls ", "find ", "rm -r", "*", "DCIM"))
         if "rm -f " in cmd:
             assert "BWAIT001 " + self.nonce in cmd and "rmdir " + self.d in cmd
             assert ".bscan" not in cmd and ".bmesh" not in cmd
             self.events.append("cleanup")
             return ""
-        assert self.other in cmd
+        for other in self.others:
+            path = f"/sdcard/Android/data/{other}/files/PcRebuild/standby-v1"
+            assert f"test ! -e {path} && test ! -L {path}" in cmd
+            assert cmd.count(f"/sdcard/Android/data/{other}/files/") == 2
         if "mkdir " in cmd:
             assert "mkdir " + self.d in cmd and "printf '%s' 'BWAIT001 " + self.nonce + "'" in cmd
             self.events.append("reserve")
@@ -263,7 +273,14 @@ class StandbyTests(unittest.TestCase):
     def setUpClass(cls):
         pc.runtime()
 
-    def test_both_versions_do_one_atomic_handoff_and_clear_temp(self):
+    def test_vibe_release_only_no_invitation_to_debug_or_unknown(self):
+        for fault in ("debug", "unknown_flags"):
+            fake = FakeStandby(pc.VIBE_PACKAGE, fault)
+            with self.assertRaises(ValueError):
+                fake.run()
+            self.assertFalse(fake.events)
+
+    def test_three_versions_do_one_atomic_handoff_and_clear_temp(self):
         for package in pc.STANDBY_PACKAGES:
             fake = FakeStandby(package)
             fake.run()
@@ -285,7 +302,7 @@ class StandbyTests(unittest.TestCase):
             fake.run()
         self.assertFalse(fake.events)
         with patch.object(pc, "find_adb") as adb, patch.object(pc, "runtime") as runtime:
-            for argv in ([], ["--package", "com.blankcanvas.spatial"],
+            for argv in ([], ["--package", pc.VIBE_PACKAGE, "--check"],
                          ["--package", fake.package, "--code", "0123ABCD"],
                          ["--package", fake.package, "--check"],
                          ["--package", fake.package, "local.bscan"]):
@@ -364,6 +381,321 @@ class StandbyTests(unittest.TestCase):
             worker.close.assert_called_once()
         self.assertNotIn("push", fake.events)
         self.assertFalse(fake.source.parent.exists())
+
+
+class Registration(unittest.TestCase):
+    """Analytic depth only. Known camera path, protected patch and thin panel."""
+    @classmethod
+    def setUpClass(cls):
+        pc.np = np
+
+    @staticmethod
+    def _scene(bias_mm, pose_scale=1.):
+        fx, fy = 57.05, 64.
+        y, x = np.indices((128, 160))
+        rays = np.array([(x-79.5)/fx, (y-63.5)/fy, np.ones_like(x)]).reshape(3, -1)
+        world = np.tile(np.eye(4), (64, 1, 1))
+        truth = np.zeros((64, 128, 160))
+        rng = np.random.default_rng(213)
+        planes = np.array([[0, 0, 1], [1, 0, .15], [-1, 0, -.15], [0, 1, 0], [0, -1, 0]])
+        heights = np.array([1.9, 1.4, 1.25, .83, 1.1])
+        for k, a in enumerate(np.arange(64)*(2*np.pi/64)):
+            yaw, pitch = .32*np.sin(a+1.1), .14*np.cos(2*a+.2)
+            s, u = np.sin(yaw), np.cos(yaw)
+            r, v = np.sin(pitch), np.cos(pitch)
+            rot = np.array([[u, 0, s], [0, 1, 0], [-s, 0, u]]) @ np.array([[1, 0, 0], [0, v, -r], [0, r, v]])
+            eye = np.array([.53*np.cos(a), .21*np.sin(2*a), .25*np.sin(a)])
+            directions = rot @ rays
+            dist = (heights-planes@eye)[:, None] / np.maximum(planes@directions, 1e-5)
+            d = np.min(dist, axis=0)
+            panel = (1.1-eye[2]) / np.maximum(directions[2], 1e-6)
+            hit = eye[:, None] + panel*directions
+            q = (np.abs(hit[0]-.1) < .32) & (np.abs(hit[1]+.1) < .4) & (panel < d)
+            d[q] = panel[q]
+            valid = (x >= 40) & (x < 120) & (y >= 34) & (y < 94)
+            valid[45:62, 72:82] = False
+            valid &= rng.random(valid.shape) > .015
+            truth[k][valid] = d.reshape(y.shape)[valid]
+            world[k, :3, :3] = rot
+            world[k, :3, 3] = eye*pose_scale
+        noisy = np.rint((truth + (bias_mm + rng.normal(size=truth.shape)*2)*.001)*10000)
+        pixels = np.where(truth > 0, np.clip(noisy, 3500, 55000), 0).astype('>u2')
+        return fx, fy, np.linalg.inv(world), pixels, truth
+
+    def test_bounded_correction_leaves_inputs_masks_and_contours_alone(self):
+        fx, fy, transforms, pixels, truth = self._scene(-16)
+        saved = transforms.copy(), pixels.copy()
+        pixels.flags.writeable = False
+        transforms.flags.writeable = False
+        fixed = pc.corrected_depth(fx, fy, transforms, pixels)
+        self.assertTrue(np.array_equal(saved[0], transforms))
+        self.assertTrue(np.array_equal(saved[1], pixels))
+        self.assertTrue(np.array_equal(fixed == 0, pixels == 0))
+        self.assertEqual(fixed.dtype, pixels.dtype)
+        delta = fixed.astype(np.int32) - pixels.astype(np.int32)
+        self.assertTrue(np.all((delta >= 0) & (delta <= 80)))
+        self.assertGreater(np.count_nonzero(delta), 10000)
+        for raw, change in zip(pixels, delta):
+            safe = pc._depth_interior(raw.astype(np.float32)*.0001)
+            self.assertFalse(np.any(change.reshape(-1)[~safe]))
+        seen = truth > 0
+        old = np.mean(abs(pixels[seen]*.1 - truth[seen]*1000))
+        new = np.mean(abs(fixed[seen]*.1 - truth[seen]*1000))
+        self.assertLess(new, old-1.)
+
+    def test_no_registration_for_scale_confusion_or_repeated_poses(self):
+        fx, fy, transforms, pixels, _ = self._scene(0, pose_scale=.98)
+        self.assertIs(pc.corrected_depth(fx, fy, transforms, pixels), pixels)
+        self.assertIs(pc.corrected_depth(fx, fy, np.tile(transforms[:1], (64, 1, 1)), pixels), pixels)
+        small = pixels[:25]
+        self.assertIs(pc.corrected_depth(fx, fy, transforms[:25], small), small)
+
+    def test_singular_fit_and_unsupported_direction_rejected(self):
+        rng = np.random.default_rng(72)
+        a = rng.uniform(-.45, .45, 32000)
+        b = rng.uniform(-.5, .5, len(a))
+        i = np.arange(len(a)) % 64
+        j = i//8*8 + (i+2) % 8
+        self.assertEqual(pc._estimate_bias(a, a*.5, a*16), (0., 0.))
+        for x, expected in [(-16, -80), (16, 80), (2, 0), (42, 0)]:
+            obs = np.column_stack([a, b, a*x + b*12, i, j])
+            self.assertEqual(pc._depth_offset(obs), expected)
+        obs = np.column_stack([abs(a), b, abs(a)*16 + b*12, i, j])
+        self.assertEqual(pc._depth_offset(obs), 0)
+        self.assertEqual(pc._depth_offset(obs[:100]), 0)
+
+    def test_projection_requires_four_valid_consistent_target_depths(self):
+        ray = np.array([[0], [0], [1]], np.float32)
+        target = np.full((2, 2), 1.6, np.float32)
+        pose = np.eye(4, dtype=np.float32)
+        intrinsics = (57.05, 64., .5, .5)
+        _, error, slope, _ = pc._project_depth(ray, 1.61, target, pose, intrinsics)
+        self.assertAlmostEqual(float(error[0]), -.01, places=5)
+        self.assertAlmostEqual(float(slope[0]), 1., places=5)
+        for invalid in (0, 2.25):
+            target[1, 1] = invalid
+            self.assertFalse(len(pc._project_depth(ray, 1.61, target, pose, intrinsics)[0]))
+
+    def test_adjusted_extent_failure_preserves_original(self):
+        fx, fy, transforms, pixels, _ = self._scene(-16)
+        with patch.object(pc, 'check_extent', side_effect=ValueError('extent')) as validate:
+            self.assertIs(pc.corrected_depth(fx, fy, transforms, pixels), pixels)
+            validate.assert_called_once()
+
+
+class OptionalRefinement(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pc.runtime()
+
+    def test_file_mode_defaults_off_and_weak_input_round_trips(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pc, "runtime"), \
+                patch.object(pc, "find_adb") as adb, \
+                patch.object(pc, "corrected_depth", wraps=pc.corrected_depth) as correction:
+            outputs = []
+            for enabled in (False, True):
+                folder = Path(tmp) / str(enabled)
+                folder.mkdir()
+                source = folder / "0123ABCD.bscan"
+                source.write_bytes(packet())
+                flags = ["--multi-view-refine"] if enabled else []
+                with patch.object(pc.sys, "argv", ["pc_rebuild.py", str(source), *flags]):
+                    pc.main()
+                self.assertEqual(correction.call_count, int(enabled))
+                outputs.append(source.with_suffix(".bmesh").read_bytes())
+                self.assertEqual(outputs[-1][8:40], packet()[-32:])
+            self.assertEqual(outputs[0], outputs[1])
+            adb.assert_not_called()
+
+    def test_cli_routes_only_explicit_flag_to_usb_and_standby(self):
+        package = pc.STANDBY_PACKAGES[0]
+        with patch.object(pc, "runtime"), patch.object(pc, "Standby") as standby, \
+                patch.object(pc, "transfer") as transfer, patch.object(pc, "find_adb") as adb:
+            for enabled in (False, True):
+                flags = ["--multi-view-refine"] if enabled else []
+                argv = ["pc_rebuild.py", *flags, "--package", package, "--serial", "P1"]
+                with patch.object(pc.sys, "argv", [*argv, "--code", "0123ABCD"]):
+                    pc.main()
+                transfer.assert_called_with("P1", "0123ABCD", package, multi_view_refine=enabled)
+                with patch.object(pc.sys, "argv", [*argv, "--standby-once"]):
+                    pc.main()
+                standby.assert_called_with("P1", package, multi_view_refine=enabled)
+                with patch.object(pc.sys, "argv", [*argv, "--standby-once", "--code", "0123ABCD"]):
+                    with self.assertRaises(ValueError):
+                        pc.main()
+            with patch.object(pc.sys, "argv", ["pc_rebuild.py", "--check", "--multi-view-refine"]):
+                pc.main()
+            self.assertEqual(transfer.call_count, 2)
+            self.assertEqual(standby.return_value.run.call_count, 2)
+            adb.assert_not_called()
+
+    def test_manual_transfer_propagates_opt_in_after_selecting_device(self):
+        def reply(*cmd):
+            if cmd[1] == "devices":
+                return "P1 device"
+            self.assertEqual(cmd[:3], ("fake", "-s", "P1"))
+            return ""
+        with patch.object(pc, "find_adb", return_value="fake"), patch.object(pc, "call", side_effect=reply), \
+                patch.object(pc, "verify_pico", return_value="PICO"), patch.object(pc, "process") as process:
+            process.return_value = Path("result.bmesh")
+            pc.transfer("P1", "0123ABCD", pc.PACKAGES[0], multi_view_refine=True)
+            self.assertEqual(process.call_args.args[1], "0123ABCD")
+            self.assertEqual(process.call_args.kwargs, {"multi_view_refine": True})
+
+    def test_spawn_receives_only_local_flag_and_preserves_job_digest(self):
+        fake = FakeStandby()
+        source = Path("0123ABCD.bscan")
+        with patch.object(pc, "find_adb", return_value="fake"), patch.object(pc, "call", side_effect=fake.call), \
+                patch.object(pc.multiprocessing, "get_context") as pool:
+            worker = pool.return_value.Process.return_value
+            worker.is_alive.return_value = False
+            worker.exitcode = 0
+            for enabled in (False, True):
+                job = pc.Standby(None, fake.package, multi_view_refine=enabled)
+                job.code, job.digest = "0123ABCD", fake.payload[-32:]
+                job.compute(source)
+                pool.assert_called_with("spawn")
+                args = (source, job.code, job.digest, enabled)
+                pool.return_value.Process.assert_called_with(target=pc._compute_once, args=args)
+                with patch.object(pc, "runtime"), patch.object(pc, "process") as process:
+                    pc._compute_once(*args)
+                    process.assert_called_once_with(source, job.code, job.digest, multi_view_refine=enabled)
+
+    def test_enabled_standby_real_worker_and_fake_usb(self):
+        from functools import partial
+        fake = FakeStandby()
+        with patch.object(pc, "Standby", partial(pc.Standby, multi_view_refine=True)):
+            fake.run()
+        self.assertEqual(fake.payload[-32:], fake.upload[8:40])
+        self.assertEqual(fake.events.count("commit"), 1)
+        self.assertFalse(fake.source.parent.exists())
+
+
+class PoseCompensation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pc.np = np
+
+    def test_bounding_box_blocks_hidden_pixel_even_when_both_ends_visible(self):
+        valid = np.ones((10, 16), bool)
+        valid[5, 7] = False
+        indices = np.array([5*16+4, 2*16+4, 6*16+9, 2*16+4])
+        allowed = pc._clear_path(valid, indices, np.array([10., 10., 7.5, 19.]), np.array([5., 2., 5., 2.]))
+        self.assertEqual(allowed.tolist(), [False, True, False, False])
+
+    def test_shifted_rays_must_remain_inside_original_moving_mask(self):
+        t = np.tile(np.eye(4), (5, 1, 1))
+        raw = np.full((5, 128, 160), 10000, dtype='>u2')
+        for i in range(len(raw)):
+            raw[i, :, 54+i:58+i] = 0
+        raw.flags.writeable = False
+        t.flags.writeable = False
+        _, _, _, z, rays, lens = pc._depth_geometry(60., 60., t, raw)
+        shifted = t.copy()
+        shifted[:, 0, 3] = -.035
+        out, limited = pc._pose_support(t, raw, shifted, z, rays, lens)
+        self.assertIs(out, shifted)
+        self.assertFalse(np.any(limited[raw == 0]))
+        for i in range(len(raw)):
+            self.assertTrue(np.all(limited[i, :, 52+i:58+i] == 0))
+        self.assertTrue(np.all((limited == raw) | (limited == 0)))
+        self.assertTrue(np.all(t[:, 0, 3] == 0))
+
+    def test_excessive_mask_losses_revert_both_pose_and_pixels(self):
+        t = np.tile(np.eye(4), (5, 1, 1))
+        raw = np.full((5, 128, 160), 12000, dtype='>u2')
+        raw[:, :, 1::3] = 0
+        _, _, _, z, rays, lens = pc._depth_geometry(60., 60., t, raw)
+        shifted = t.copy()
+        shifted[:, 0, 3] = -.035
+        out, depth = pc._pose_support(t, raw, shifted, z, rays, lens)
+        self.assertIs(out, t)
+        self.assertIs(depth, raw)
+
+    def test_motion_evidence_requires_temporal_consistency(self):
+        world = np.tile(np.eye(4), (70, 1, 1))
+        world[:, 0, 3] = np.arange(70)*.08
+        update = np.zeros((70, 6))
+        update[:, 0] = -.022
+        path, limit = pc._camera_path(world, update)
+        self.assertTrue(np.all(path[1:, 0] < 0))
+        self.assertTrue(np.all(limit <= .043000001))
+        update[1::2, 0] *= -1
+        self.assertIsNone(pc._camera_path(world, update))
+        self.assertIsNone(pc._camera_path(world, np.zeros_like(update)))
+
+    def test_weak_scan_unchanged_and_no_synthetic_views(self):
+        fx, fy, transforms, pixels, _ = Registration._scene(0)
+        for count in (8, 64):
+            t, raw = transforms[:count], pixels[:count]
+            t.flags.writeable = raw.flags.writeable = False
+            a, b = pc.compensated_poses(fx, fy, t, raw)
+            self.assertIs(a, t)
+            self.assertIs(b, raw)
+        fixed = np.tile(transforms[:1], (len(pixels), 1, 1))
+        a, b = pc.compensated_poses(fx, fy, fixed, pixels)
+        self.assertIs(a, fixed)
+        self.assertIs(b, pixels)
+
+    def test_pose_seed_never_displaces_the_room_as_a_whole(self):
+        world = np.tile(np.eye(4), (2, 1, 1))
+        world[:, :3, 3] = [120., 1.4, -350.]
+        changes = np.array([[0., 0., 0., 0., .04, 0.], [.01, 0., 0., 0., 0., 0.]])
+        updated = pc._pose_world(world, changes)
+        self.assertTrue(np.array_equal(world[0, :3, 3], updated[0, :3, 3]))
+        self.assertTrue(np.allclose(updated[1, :3, 3] - world[1, :3, 3], [.01, 0., 0.]))
+        self.assertTrue(np.allclose(np.linalg.det(updated[:, :3, :3]), 1.))
+
+    def test_axial_success_keeps_original_branch_and_skips_pose_solver(self):
+        pc.runtime()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pc, "compensated_poses") as solve, \
+                patch.object(pc, "corrected_depth", side_effect=lambda fx, fy, t, p: p.copy()):
+            source = Path(tmp) / "0123ABCD.bscan"
+            source.write_bytes(packet())
+            pc.process(source, multi_view_refine=True)
+            solve.assert_not_called()
+
+
+class GuidedRouteTests(unittest.TestCase):
+    def run_route(self, entries, interactive=True):
+        with patch.object(pc.sys.stdin, "isatty", return_value=interactive), \
+                patch.object(pc, "runtime") as run, patch.object(pc, "transfer") as transfer, \
+                patch.object(pc, "Standby") as wait, patch("builtins.input", side_effect=entries), \
+                patch("builtins.print"), patch.object(pc.sys, "argv", ["tool", "--guide"]):
+            pc.main()
+            return run, transfer, wait
+
+    def test_guide_manual_cannot_inject_code_or_package(self):
+        for method in ("", "1", "2"):
+            run, transfer, wait = self.run_route(["2", method])
+            run.assert_called_once()
+            wait.assert_not_called()
+            transfer.assert_called_once_with(None, None, None, multi_view_refine=method == "2")
+
+    def test_single_wait_does_not_reuse_consent(self):
+        for i, package in enumerate(("com.blankcanvas.spatial.studio", pc.VIBE_PACKAGE,
+                                     "com.blankcanvas.spatial.contour"), 1):
+            for method in ("", "2"):
+                run, transfer, wait = self.run_route(["1", str(i), method])
+                transfer.assert_not_called()
+                wait.assert_called_once_with(None, package, multi_view_refine=method == "2")
+                wait.return_value.run.assert_called_once_with()
+
+    def test_cancel_invalid_empty_and_offline_do_not_touch_usb(self):
+        for answers in (["0"], ["", "yeS", "0"], ["1", "0"], ["1", "127", "2", "0"],
+                        ["3"], ["2", "not-a-method", "0"]):
+            run, transfer, wait = self.run_route(answers)
+            transfer.assert_not_called()
+            wait.assert_not_called()
+
+    def test_no_redirected_consent_or_extra_options(self):
+        with self.assertRaises(ValueError):
+            self.run_route(["1", "1", "1"], False)
+        with patch.object(pc.sys, "argv", ["tool", "--guide", "--code", "A1234567"]), \
+                patch.object(pc, "guide") as show:
+            with self.assertRaises(ValueError):
+                pc.main()
+            show.assert_not_called()
 
 
 if __name__ == "__main__":

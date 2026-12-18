@@ -26,7 +26,7 @@ internal object WalkScan {
             progress(min(14,++ticks*14/count))
         },report)
         val good=alignment.views.filter { it.usable }
-        val result=original.copy(aligned=good.size,constrained=alignment.constrained,
+        val result=original.copy(aligned=good.size,roomSamples=sample.size,constrained=alignment.constrained,
             correctionMm=alignment.correctionMm,rotationMdeg=alignment.milliDegrees,
             checkMm=alignment.checkMm,checkP95Mm=alignment.checkP95Mm,
             fitMm=good.map { it.fit.medianMm }.sorted().getOrNull(good.size/2) ?: -1,
