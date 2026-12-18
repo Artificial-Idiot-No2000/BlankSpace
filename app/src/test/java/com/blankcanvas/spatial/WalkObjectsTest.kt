@@ -67,8 +67,12 @@ class WalkObjectsTest {
         val native = desk()
         val room = listOf(native)
         val frames = capture()
-        val batch = checkNotNull(WalkObjects.prepare(room, room, emptyList(), frames, TransientExclusion()))
+        val review = WalkReview()
+        val batch = checkNotNull(WalkObjects.prepare(room, room, emptyList(), frames, TransientExclusion(), review))
         assertEquals(2, batch.count)
+        assertEquals(WalkReview.Reason.READY, review.reason)
+        assertEquals(batch.count, review.ready)
+        assertTrue(review.attempts >= review.ready && review.planes >= 4)
         val patch = batch.patch
         assertFalse(patch.revises)
         assertTrue(patch.summary.contains("mode=4 "))
@@ -174,7 +178,13 @@ class WalkObjectsTest {
         val glass = desk(.81f, SemanticCategory.WINDOW)
         assertTrue(WalkObjects.discover(frames, lens, listOf(glass), TransientExclusion()).isEmpty())
         val native = listOf(desk())
-        assertNull(WalkObjects.prepare(native, listOf(desk(.83f)), emptyList(), frames, TransientExclusion()))
+        val above = WalkReview()
+        assertNull(WalkObjects.prepare(native, listOf(desk(.83f)), emptyList(), frames, TransientExclusion(), above))
+        assertEquals(WalkReview.Reason.COVERED, above.reason)
+        assertTrue(above.blocked > 0)
+        val insufficient = WalkReview()
+        assertNull(WalkObjects.prepare(native, native, emptyList(), frames.take(3), TransientExclusion(), insufficient))
+        assertEquals(WalkReview.Reason.LOOK_DOWN, insufficient.reason)
         assertNull(WalkObjects.prepare(native, listOf(desk(label = SemanticCategory.FLOOR)), emptyList(),
             frames, TransientExclusion()))
     }
@@ -183,8 +193,10 @@ class WalkObjectsTest {
         val frames = capture()
         val room = listOf(desk())
         var calls = 0
-        val cancelled = WalkObjects.prepare(room, room, emptyList(), frames, TransientExclusion()) { ++calls > 3 }
+        val stopReason = WalkReview()
+        val cancelled = WalkObjects.prepare(room, room, emptyList(), frames, TransientExclusion(), stopReason) { ++calls > 3 }
         assertNull(cancelled)
+        assertEquals(WalkReview.Reason.STOPPED, stopReason.reason)
         assertTrue(calls >= 4)
         var stop = 0
         assertTrue(WalkObjects.discover(frames, lens, emptyList(), TransientExclusion()) { ++stop > 15 }.isEmpty())

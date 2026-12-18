@@ -128,8 +128,12 @@ internal class InkAnimation {
      * anchors in the submitted prefix, never scan pages or rebuild their bases. */
     fun preview(cues: List<ExhibitCue>, revealed: Int, time: Float, economy: Boolean): Int = paint(1f) {
         val n = min(cues.size, if (economy) LIMIT/2 else LIMIT)
+        // As in InkAnchors.select, reserve the last quarter for recent marks.
+        // Sampling the entire list twice can drop even the very last flower.
+        val older = n - n/4
         for (i in 0 until n) {
-            val cue = cues[i*cues.size/n]
+            val index = if (i < older) i*(cues.size-n/4)/older else cues.size-n+i
+            val cue = cues[index]
             if (cue.triangle >= revealed) break
             draw(cue.light,time)
         }

@@ -11,7 +11,8 @@ import java.nio.charset.StandardCharsets
 internal data class ScanReceipt(
     val title:String,val outcome:String,val views:Int,val linked:Int,val aligned:Int,val faces:Int,
     val refined:Int,val stereo:Int,val durationMs:Long,val tip:String,val usedDepth:Boolean,
-    val aiReport:String="", val roomSamples:Int=0, val verifyAlignment:Boolean=false
+    val aiReport:String="", val roomSamples:Int=0, val verifyAlignment:Boolean=false,
+    val objectHint: String = ""
 ) {
     val alignmentValue: String get() = when {
         roomSamples > 0 -> "$aligned / $roomSamples"
@@ -126,24 +127,31 @@ internal object ScanReport {
         return (valid.takeLast(KEEP-1)+next).joinToString("\n",postfix="\n")
     }
 
-    internal fun publish(previous:String,summary:String,confirmed:Boolean):String {
+    internal fun publish(
+        previous: String, summary: String, confirmed: Boolean, review: WalkReview.Report? = null,
+    ): String {
         if(!confirmed) return append(previous,"$summary applied=0")
         // A preview is not a committed surface. Update exactly its own last
         // matching entry. Never mark a more recent scan as applied.
         val rows=previous.trimEnd().lines().toMutableList()
         val index=rows.indexOfLast { it=="$summary applied=0" }
         if(index<0) return previous
-        rows[index]="$summary applied=1"
+        val counts = review?.let { " " + it.counts }.orEmpty()
+        val detail = "$summary$counts applied=1"
+        // Preserve the original row and commit bit if an older, long record has no spare room.
+        rows[index] = if (detail.length <= 1024) detail else "$summary applied=1"
         return rows.joinToString("\n",postfix="\n")
     }
 
-    @Synchronized fun record(context:Context?,summary:String,confirmed:Boolean=false) {
+    @Synchronized fun record(
+        context: Context?, summary: String, confirmed: Boolean = false, review: WalkReview.Report? = null,
+    ) {
         if(context==null || summary.isBlank()) return
         try {
             val file=AtomicFile(File(context.filesDir,NAME))
             val previous=if(file.baseFile.length() in 1..16384L)
                 String(file.readFully(),StandardCharsets.US_ASCII) else ""
-            val content=publish(previous,summary,confirmed).toByteArray(StandardCharsets.US_ASCII)
+            val content=publish(previous,summary,confirmed,review).toByteArray(StandardCharsets.US_ASCII)
             val output=file.startWrite()
             try {
                 output.write(content)

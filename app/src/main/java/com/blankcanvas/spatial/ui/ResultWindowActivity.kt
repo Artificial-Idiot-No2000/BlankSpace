@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.blankcanvas.spatial.core.BlankCanvasCoordinator as Studio
 import com.blankcanvas.spatial.core.ResultWindowTab
 import com.blankcanvas.spatial.core.battle.*
@@ -28,6 +30,9 @@ import com.blankcanvas.spatial.core.battle.BattlePhase
 import com.blankcanvas.spatial.core.battle.BattleResult
 import com.blankcanvas.spatial.core.paint.BrushType
 import com.blankcanvas.spatial.core.paint.WorkCard
+import com.blankcanvas.spatial.core.paint.WorkVersions
+import com.blankcanvas.spatial.core.paint.StudioFiles
+import androidx.compose.ui.platform.LocalContext
 import com.blankcanvas.spatial.core.paint.SavePhase
 import com.blankcanvas.spatial.ui.theme.*
 import com.pico.spatial.ui.foundation.layout.offset as depthOffset
@@ -251,6 +256,28 @@ private fun ArtworkImage(card: WorkCard, modifier: Modifier) {
 }
 
 @Composable
+private fun VersionKey(
+    work: WorkCard, stamp: String, index: Int, active: Boolean, enabled: Boolean, select: () -> Unit,
+) {
+    val foreground = if (!enabled) Mist.copy(.46f) else if (active) Ink else Pearl
+    val shape = RoundedCornerShape(15.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth().height(62.dp).studioTarget(shape, enabled)
+            .background(if (active && enabled) Ice else Color.White.copy(.085f))
+            .clickable(enabled = enabled) { select(); Studio.buttonCue() }
+            .padding(horizontal = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Label(work.title, 16, modifier = Modifier.weight(1f), color = foreground, bold = active)
+            Label("#$index", 14, color = foreground, bold = active)
+        }
+        Label(stamp, 14, color = if (active) foreground else Mist)
+    }
+}
+
+@Composable
 private fun ColumnScope.Gallery(snapshots: List<WorkCard>, ready: Boolean, legacy: (WorkCard) -> Unit, delete: (WorkCard) -> Unit) {
     var filter by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
@@ -277,29 +304,40 @@ private fun ColumnScope.Gallery(snapshots: List<WorkCard>, ready: Boolean, legac
             IconKey(Glyph.Trash,enabled=!busy) { delete(item) }
         }
         if (extras) {
-            val versions=snapshots.filter { it.family==item.family && !it.draft }
+            val versions = remember(snapshots, item.family) { WorkVersions.of(item, snapshots) }
+            val clock = remember { SimpleDateFormat("MM-dd   HH:mm:ss", Locale.getDefault()) }
+            var exported by remember(item.id) { mutableStateOf<String?>(null) }
+            fun export(animated: Boolean) {
+                exported = null
+                Studio.exportWork(item, animated) { directory -> exported = directory }
+            }
             Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
                 Pane(Modifier.weight(1f).fillMaxHeight()) {
                     Label("已保存的版本   ${versions.size}",17,bold=true)
                     if(versions.isEmpty()) Label("将草稿另存为作品以保留版本",14,color=Mist)
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(7.dp)) {
-                        items(versions,key={it.id}) { work ->
-                            StudioKey(fmt.format(Date(work.timestampMs))+" · "+work.title.take(7),
-                                Modifier.fillMaxWidth(),work.id==item.id,enabled=!busy) {
-                                selection=work.id
-                                extras=false
+                        itemsIndexed(versions, key = { _, work -> work.id }) { index, work ->
+                            VersionKey(work, clock.format(Date(work.timestampMs)),
+                                WorkVersions.number(versions.size, index), work.id == item.id, !busy) {
+                                selection = work.id
                             }
                         }
                     }
                 }
                 Pane(Modifier.weight(1f).fillMaxHeight()) {
                     Label("携带与分享",17,bold=true)
-                    StudioKey("导出可编辑工程",Modifier.fillMaxWidth(),true,enabled=!busy) { Studio.exportWork(item) }
-                    StudioKey("导出笔迹延时 GIF",Modifier.fillMaxWidth(),enabled=!busy) { Studio.exportWork(item,true) }
+                    StudioKey("导出可编辑工程",Modifier.fillMaxWidth(),true,enabled=!busy) { export(false) }
+                    StudioKey("导出笔迹延时 GIF",Modifier.fillMaxWidth(),enabled=!busy) { export(true) }
                     StudioKey("移入当前房间",Modifier.fillMaxWidth(),enabled=ready && item.triangles>0) {
                         Studio.arrangeWorks(listOf(item),true)
                     }
-                    Label("迁移只复制可见笔迹，可重新摆放",14,color=Mist)
+                    val path = exported
+                    if (path == null) {
+                        Label("迁移只复制可见笔迹，可重新摆放",14,color=Mist)
+                    } else {
+                        Label("已导出至", 14, color = Mist)
+                        com.pico.spatial.ui.design.Text(text = path, color = Ice, fontSize = 14.sp, maxLines = 3)
+                    }
                 }
             }
             StudioKey("返回详情",Modifier.fillMaxWidth(),enabled=!busy) { extras=false }
@@ -362,7 +400,7 @@ private fun ColumnScope.Gallery(snapshots: List<WorkCard>, ready: Boolean, legac
             Label("选择零色空间导出的 .bcp 文件，作品会独立保存到作品库",16,color=Mist)
             StudioKey("选择工程文件",Modifier.fillMaxWidth(),true,enabled=!busy) { Studio.pickDocument(project=true);importing=false }
             Label("如果系统没有选择器，可将文件复制到设备的",15,color=Mist)
-            Label("Android/data/com.blankcanvas.spatial/files/Import",15,color=Ice)
+            Label(StudioFiles.inboxPath(LocalContext.current.packageName),15,color=Ice)
             StudioKey("读取文件夹中的最新工程",Modifier.fillMaxWidth(),enabled=!busy) {
                 Studio.pickDocument(project=true,inbox=true);importing=false
             }

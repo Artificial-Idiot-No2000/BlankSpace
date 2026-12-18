@@ -3,6 +3,8 @@ package com.blankcanvas.spatial.core.paint
 import com.blankcanvas.spatial.core.mesh.DynamicColorMesh
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.blankcanvas.spatial.core.mesh.FurniturePose
+import com.blankcanvas.spatial.core.mesh.contourOrder
+import com.pico.spatial.core.ecs.DrawOrderGroup
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.TransformComponent
@@ -25,6 +27,7 @@ internal class ExhibitViewer {
     val open get() = state.value != null
     private var data: Exhibit? = null
     private var lights: InkLightRenderer? = null
+    private var inkOrder: DrawOrderGroup? = null
     private var following = false
     private var hidden = false
 
@@ -79,6 +82,9 @@ internal class ExhibitViewer {
             toGlobal()
         }
         material?.setBlendingMode(mode)
+        // Mixed-alpha pages and lights share a pose and bounds. A distance tie can
+        // draw solid petals over their animation after a page is reattached.
+        if (mode == BlendingMode.TRANSPARENT && exhibit.cues.isNotEmpty()) inkOrder = DrawOrderGroup.create()
         state.value = Viewing(label)
         recenter(eye,look)
     }
@@ -199,6 +205,7 @@ internal class ExhibitViewer {
                 val mesh = DynamicColorMesh("exhibition_$pageId", length*3,xyz,colors,
                     srgbInk = true, visibility = { it+start<revealed })
                 val next = Page(mesh,ModelEntity(mesh.mesh,checkNotNull(material)),take)
+                inkOrder?.let { next.model.contourOrder(it,5) }
                 pages.add(next)
                 root.addChild(next.model)
                 return
@@ -213,7 +220,10 @@ internal class ExhibitViewer {
         // Submit at most one mesh per frame. Page creation and reveal take
         // priority, including on a retry after a failed page upload.
         if (animate && !following && art.cues.isNotEmpty() && art.cues[0].triangle < revealed) {
-            val overlay = lights ?: InkLightRenderer(root,art.cues,backgroundUploads).also { lights = it }
+            val overlay = lights ?: InkLightRenderer(root,art.cues,backgroundUploads).also {
+                it.setGroup(inkOrder)
+                lights = it
+            }
             overlay.preview(economy,revealed)
         }
     }
@@ -221,6 +231,7 @@ internal class ExhibitViewer {
     fun close() {
         lights?.destroy()
         lights = null
+        inkOrder = null
         for (page in pages) {
             if (!hidden && page.drawn>0) root.removeChild(page.model)
             page.model.destroy()

@@ -107,6 +107,39 @@ class ExhibitInkTest {
         assertTrue(frame.positions.drop(InkAnimation.CAPACITY/2*9).all { it==0f })
     }
 
+    @Test fun economyKeepsSparseFinalFlowersThroughRevealReplayAndQualityChanges() {
+        // A mixed work with 63 marks. In the preview's second sampling pass
+        // a uniform stride used to retain only the middle flower.
+        val snap = marks(63)
+        for (i in snap.attributes.indices) {
+            val finish = when {
+                i < 29 -> InkFinish.GALAXY
+                i < 45 -> InkFinish.AURORA
+                i < 55 -> InkFinish.NEON
+                i < 60 -> InkFinish.FIREFLY
+                else -> InkFinish.BLOOM
+            }
+            snap.attributes[i] = ToolOptions(finish=finish)
+                .attributes(false,SemanticCategory.TABLE,i+1) or InkStyle.ANCHOR
+        }
+        val art = view(snap)
+        assertTrue(art.cues.size > InkAnimation.LIMIT/2)
+        val frame = InkAnimation()
+        for (economy in listOf(true,false,true)) {
+            val before = frame.preview(art.cues,60,0f,economy)
+            for (flowers in 1..3) {
+                val n = frame.preview(art.cues,60+flowers,0f,economy)
+                assertEquals(before+16*flowers,n)
+                assertTrue(n <= if (economy) InkAnimation.CAPACITY/2 else InkAnimation.CAPACITY)
+            }
+            val start = frame.positions.copyOfRange(before*9,frame.triangles*9)
+            frame.preview(art.cues,art.size,.93f,economy)
+            assertFalse(start.contentEquals(frame.positions.copyOfRange(before*9,frame.triangles*9)))
+            assertEquals(0,frame.preview(art.cues,0,1f,economy))
+            assertTrue(frame.positions.all { it == 0f })
+        }
+    }
+
     @Test fun boardEdgesAndFixedPaperAreRespectedAndMissingBoardNeverFallsBackToAir() {
         val sheet = ArtBoard(2,Vec3f(.07f,.32f,-.6f),front,.52f,1f,roll=.31f)
         val backdrop = BoardBackdrop(sheet)

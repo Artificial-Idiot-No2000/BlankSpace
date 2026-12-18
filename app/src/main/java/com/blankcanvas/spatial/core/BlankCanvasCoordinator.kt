@@ -30,6 +30,7 @@ import com.blankcanvas.spatial.core.scan.DetailMode
 import com.blankcanvas.spatial.core.scan.WalkStep
 import com.blankcanvas.spatial.core.scan.FocusPatch
 import com.blankcanvas.spatial.core.scan.WalkObjects
+import com.blankcanvas.spatial.core.scan.WalkReview
 import com.blankcanvas.spatial.core.scan.FocusStage
 import com.blankcanvas.spatial.core.scan.FocusState
 import com.blankcanvas.spatial.core.scan.FocusInput
@@ -96,6 +97,7 @@ import com.blankcanvas.spatial.core.paint.VertexPaintEngine
 import com.blankcanvas.spatial.core.palette.Palette3DSelection
 import com.blankcanvas.spatial.core.palette.PaletteFinish
 import com.blankcanvas.spatial.core.palette.PaletteWarmup
+import com.blankcanvas.spatial.core.palette.PaletteWarmupTimer
 import com.blankcanvas.spatial.core.palette.SpatialPalette3D
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.SceneUpdateContext
@@ -1616,6 +1618,7 @@ object BlankCanvasCoordinator {
             else "仍可点按菜单 · 徒手绘画请在应用权限中允许手部追踪")
     }
 
+    private val paletteWarmup = PaletteWarmupTimer(mainScope, tour.state)
     private var paletteBuild: Job? = null
     private var paletteRequested = false
     private var audioLoad: Job? = null
@@ -1782,6 +1785,7 @@ object BlankCanvasCoordinator {
 
     private fun rebuildRoom(mode: MeshSourceMode) {
         if (_isSpaceLocked.value && !canReplaceRoom(mode)) return
+        paletteWarmup.cancel()
         exitDiorama()
         cancelStyleJobs()
         motion.reset()
@@ -2121,6 +2125,7 @@ object BlankCanvasCoordinator {
         pcStatus.value = if (usePc) "准备深度与位姿 · 不传彩色照片" else null
         var pcApplied = false
         var proposal: WalkObjects.Batch? = null
+        var objectReport: WalkReview.Report? = null
         val depthFrames=depthCapture.finish(forSolve=true)
         roomAccess.resetSource()
         source.lockSpace()
@@ -2213,8 +2218,9 @@ object BlankCanvasCoordinator {
                         if (hint.enabled && hint.mode == DetailMode.WALK && frozen.allowPair &&
                             !skipFusion && !outcome.failed && !outcome.overBudget) {
                             val job = kotlinx.coroutines.currentCoroutineContext()[Job]
+                            val review = WalkReview()
                             proposal = try {
-                                WalkObjects.prepare(native, outcome.room, frozen.veto, fusionFrames, frozen.excluded) {
+                                WalkObjects.prepare(native, outcome.room, frozen.veto, fusionFrames, frozen.excluded, review) {
                                     skipFusion || job?.isActive == false
                                 }
                             } catch (cancel: kotlinx.coroutines.CancellationException) {
@@ -2223,7 +2229,8 @@ object BlankCanvasCoordinator {
                                 Log.w("StudioHealth", "walkObjectsSkipped=${ex.javaClass.simpleName}")
                                 null
                             }
-                            Log.i("StudioHealth", "walkObjectProposals=${proposal?.count ?: 0}")
+                            objectReport = review.snapshot()
+                            Log.i("StudioHealth", "walkObjectProposals=${proposal?.count ?: 0} ${objectReport?.counts}")
                         }
                         fusing.value=false
                         Triple(frozen to source.preparePins(outcome.room), outcome, outcome.room.map { mesh ->
@@ -2253,7 +2260,7 @@ object BlankCanvasCoordinator {
                         else -> outcome.description()
                     }
                     record=outcome.summary
-                    receipt=scan
+                    receipt = scan.copy(objectHint = objectReport?.reason?.hint.orEmpty())
                     if (requestedDepth) Log.i("StudioHealth","depthLock views=${outcome.views} " +
                         "aligned=${outcome.aligned} faces=${outcome.rawFaces} added=${outcome.added} pairFaces=${outcome.patch?.triangleCount ?: 0}")
                     paintEngine.commitScan(prepared)
@@ -2293,7 +2300,10 @@ object BlankCanvasCoordinator {
                 identifyRoom()
                 lastScan.value=receipt
                 pendingBatch = if (skipFusion) null else proposal
-                if((hint.enabled || contourTrial) && record.isNotBlank()) bgScope.launch { ScanReport.record(appContext,record,true) }
+                if ((hint.enabled || contourTrial) && record.isNotBlank()) {
+                    val review = objectReport
+                    bgScope.launch { ScanReport.record(appContext, record, true, review) }
+                }
                 _isSpaceLocked.value = true
                 boards.show(true)
                 tour.event(Lesson.LOCK)
@@ -2315,12 +2325,12 @@ object BlankCanvasCoordinator {
                     handsAllowed.value -> "可用手柄绘画 · 手势状态见空间页"
                     else -> "扣动扳机绘画 · 徒手请点「开启手势」"
                 }, 3600)
-                if (!spatialPalette3D.ready) mainScope.launch warm@{
-                    delay(if (constrainedMemory) 2400L else 540L)
+                if (!spatialPalette3D.ready) paletteWarmup.schedule(constrainedMemory) warm@{
                     if (activeMeshSource !== source || !_isSpaceLocked.value ||
-                        _appMode.value != AppMode.CREATIVE || spatialPalette3D.ready) return@warm
-                    if (constrainedMemory && (!studioActive || _focus.value.active ||
-                        _assembly.value != 0 || editor.active || strokeModifiedThisChain ||
+                        _appMode.value != AppMode.CREATIVE || spatialPalette3D.ready ||
+                        paletteRequested || _isPalette3DVisible.value || paletteBuild?.isActive == true) return@warm
+                    if (constrainedMemory && (!studioActive || tour.overlay || permissionPanelOpen.value ||
+                        _focus.value.active || _assembly.value != 0 || editor.active || strokeModifiedThisChain ||
                         !PaletteWarmup.allowed(appContext))) return@warm
                     preparePalette()
                 }
@@ -2691,6 +2701,7 @@ object BlankCanvasCoordinator {
         val allowShow = show && _isSpaceLocked.value && _appMode.value == AppMode.CREATIVE
         paletteRequested = allowShow && !spatialPalette3D.ready
         if (paletteRequested) {
+            paletteWarmup.cancel()
             preparePalette()
             showWelcomeToast("正在准备色盘…", 1300)
             return
@@ -4108,8 +4119,8 @@ object BlankCanvasCoordinator {
         scanAddresses)
 
     internal suspend fun thumbnail(card: WorkCard) = library.thumbnail(card,roomSource())
-    fun exportWork(card:WorkCard,animated:Boolean=false) {
-        library.portable(card,roomSource(),appContext ?: return,animated)
+    fun exportWork(card: WorkCard, animated: Boolean, onExport: (String) -> Unit) {
+        library.portable(card, roomSource(), appContext ?: return, animated, onExport)
     }
     private var viewGeneration = 0
 
@@ -4346,8 +4357,8 @@ object BlankCanvasCoordinator {
             receiveDocument(type,background,{
                 val endings=if(project) setOf("bcp") else setOf("jpg","jpeg","png","webp")
                 StudioFiles.inbox(ctx).listFiles().orEmpty().filter { it.isFile && it.extension.lowercase() in endings }
-                    .maxByOrNull { it.lastModified() }?.inputStream()
-            }) {}
+                    .maxWithOrNull(compareBy<java.io.File> { it.lastModified() }.thenBy { it.name })?.inputStream()
+            }, fromInbox=true) {}
             return
         }
         try {
@@ -4357,7 +4368,7 @@ object BlankCanvasCoordinator {
         } catch(e:Exception) { pickerUnavailable() }
     }
 
-    fun receiveDocument(type:Int,slot:Int,input:()->java.io.InputStream?,done:()->Unit) {
+    fun receiveDocument(type:Int,slot:Int,input:()->java.io.InputStream?,fromInbox:Boolean=false,done:()->Unit) {
         val ctx=appContext
         if(ctx==null || library.busy.value) { done();return }
         val session=importSession
@@ -4381,7 +4392,7 @@ object BlankCanvasCoordinator {
                 val bitmap=photo
                 when {
                     result.exceptionOrNull() is java.io.FileNotFoundException ->
-                        showWelcomeToast("请先放入文件 · Android/data/com.blankcanvas.spatial/files/Import",5000)
+                        showWelcomeToast(StudioFiles.missingFileHint(ctx.packageName,fromInbox,type==1),5000)
                     result.isFailure -> showWelcomeToast("导入失败，请检查文件类型和大小",3200)
                     type==1 -> showWelcomeToast("工程已导入画廊，原作未更改",2700)
                     session!=workSession || roomKey!=library.roomKey || !_isSpaceLocked.value ||
@@ -4891,6 +4902,7 @@ object BlankCanvasCoordinator {
         targetArt.destroy()
         matchEffects.destroy()
         guide.destroy()
+        paletteWarmup.cancel()
         paletteBuild?.cancel()
         paletteBuild = null
         paletteRequested = false

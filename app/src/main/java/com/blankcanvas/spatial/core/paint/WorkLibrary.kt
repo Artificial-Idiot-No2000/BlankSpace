@@ -312,7 +312,10 @@ internal class WorkLibrary(
         }
     }
 
-    fun portable(card:WorkCard,room:RoomSource,context:android.content.Context,animated:Boolean) {
+    fun portable(
+        card: WorkCard, room: RoomSource, context: android.content.Context, animated: Boolean,
+        onExport: (String) -> Unit,
+    ) {
         if(busy.value) return
         busy.value=true
         scope.launch {
@@ -327,7 +330,12 @@ internal class WorkLibrary(
             }
             main.launch {
                 busy.value=false
-                notify(result.fold({ "已导出到 $it" },{ if(animated) "需要同一房间的可见笔迹和足够空间" else "工程导出失败，请检查图片和存储空间" }))
+                result.onSuccess { path ->
+                    onExport(path)
+                    notify(if (animated) "已导出 GIF 动图" else "已导出可编辑工程")
+                }.onFailure {
+                    notify(if (animated) "需要同一房间的可见笔迹和足够空间" else "工程导出失败，请检查图片和存储空间")
+                }
             }
         }
     }

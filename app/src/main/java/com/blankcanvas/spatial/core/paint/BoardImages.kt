@@ -12,6 +12,14 @@ import kotlin.math.*
 
 /** Drawings and images are only exposed via explicit import / export actions. */
 internal object StudioFiles {
+    fun inboxPath(packageName: String) = "Android/data/$packageName/files/Import"
+
+    fun missingFileHint(packageName: String, fromInbox: Boolean, project: Boolean): String {
+        if (!fromInbox) return "文件无法读取，请重新选择"
+        val format = if (project) ".bcp 工程" else "图片"
+        return "请先将$format 放入 · " + inboxPath(packageName)
+    }
+
     fun inbox(context:Context)=File(context.getExternalFilesDir(null) ?: context.filesDir,"Import").apply { mkdirs() }
 
     fun write(context:Context, name:String, mime:String, output:(OutputStream)->Unit):String {

@@ -20,6 +20,8 @@ internal object WalkObjects {
     private const val MAX_TRIES = 56
     private const val MAX_VIEWS = 72
     private const val WIDTH = 160
+    private const val MIN_POINTS = 160
+    private const val MIN_BAND = 100
     private const val SLOPE = .18f
 
     fun prepare(
@@ -28,17 +30,27 @@ internal object WalkObjects {
         veto: List<SpatialMeshChunkData>,
         frames: List<DepthFrame>,
         excluded: TransientExclusion,
+        review: WalkReview = WalkReview(),
         skip: () -> Boolean = { false },
     ): Batch? {
-        if (!excluded.reliable || native.isEmpty() || room.isEmpty() || skip()) return null
+        if (!excluded.reliable || native.isEmpty() || room.isEmpty()) return review.finish(WalkReview.Reason.UNAVAILABLE)
+        if (skip()) return review.finish(WalkReview.Reason.STOPPED)
         val start = System.nanoTime()
         val limit = start + 5_000_000_000L
-        fun stopped() = skip() || System.nanoTime() > limit
+        fun stopped(): Boolean {
+            review.reason = when {
+                skip() -> WalkReview.Reason.STOPPED
+                System.nanoTime() > limit -> WalkReview.Reason.TIME
+                else -> return false
+            }
+            return true
+        }
         val reference = native + veto
         val faces = room.sumOf { it.triangleCount.toLong() }
-        if (reference.sumOf { it.triangleCount.toLong() } > 156_000 || faces > 159_500) return null
+        if (reference.sumOf { it.triangleCount.toLong() } > 156_000 || faces > 159_500) return review.finish(WalkReview.Reason.LIMIT)
         val valid = frames.filter { !it.referenceOnly && it.pose.valid() }.take(DepthBursts.WALK_LIMIT)
-        if (valid.size < 5 || valid.count { it.pose.forward.y <= -.25f } < 4) return null
+        review.down = valid.count { it.pose.forward.y <= -.25f }
+        if (valid.size < 5 || review.down < 4) return review.finish(WalkReview.Reason.LOOK_DOWN)
         val count = min(12, valid.size)
         val sample = List(count) { valid[it * valid.lastIndex / (count - 1)] }
         val alignment = try {
@@ -46,26 +58,38 @@ internal object WalkObjects {
         } catch (_: Stop) {
             return null
         }
-        val lens = alignment.lens ?: return null
-        if (alignment.views.count { it.usable } < 2 || stopped()) return null
+        if (stopped()) return null
+        val lens = alignment.lens ?: return review.finish(WalkReview.Reason.ALIGN)
+        if (alignment.views.count { it.usable } < 2) return review.finish(WalkReview.Reason.ALIGN)
         val registered = valid.map { f ->
             val pose = if (alignment.constrained) alignment.rig.apply(f.pose) else f.pose
             DepthFrame(pose, f.pixels)
         }
-        val found = discover(registered, lens, WalkVolume.guards(reference), excluded, ::stopped)
+        val found = discover(registered, lens, WalkVolume.guards(reference), excluded, review, ::stopped)
+        if (stopped()) return null
+        review.found = found.size
         val objects = ArrayList<ObjectMesh>()
         var available = min(28_000, 160_000 - faces.toInt())
         for (item in found) {
             if (stopped()) return null
-            if (item.data.triangleCount > available || !visible(item, registered, room + veto, excluded)) continue
+            if (item.data.triangleCount > available) {
+                review.overLimit++
+                continue
+            }
+            if (!visible(item, registered, room + veto, excluded)) {
+                review.blocked++
+                continue
+            }
             objects.add(item)
             available -= item.data.triangleCount
         }
-        if (objects.isEmpty() || stopped()) return null
+        if (stopped()) return null
+        if (objects.isEmpty()) return review.finish(review.noMatch())
         val mesh = WalkObjectsMesh.combine(objects.map { it.data })
         val views = objects.flatMap { it.views }.distinct().size
         val result = ScanResult(room + mesh, requested = true, views = valid.size,
-            aligned = alignment.views.count { it.usable }, patch = mesh, added = mesh.vertexCount,
+            aligned = alignment.views.count { it.usable }, roomSamples = sample.size,
+            patch = mesh, added = mesh.vertexCount,
             volume = VolumeResult(patch = mesh, connected = views, components = objects.size, gridMm = 5),
             local = true, mode = DetailMode.ITEM, constrained = alignment.constrained)
         // A new, independent v3 entry is recorded only on confirmation. Reuse
@@ -82,7 +106,10 @@ internal object WalkObjects {
         val summary = ScanReport.encode(result, hint, elapsed, allow = true, localAttempt = true)
         val patch = ScanSession.prepare(result.copy(durationMs = elapsed, summary = summary),
             room.map { it.id }.toSet()) ?: return null
-        return if (stopped()) null else Batch(objects.size, patch)
+        if (stopped()) return null
+        review.ready = objects.size
+        review.reason = WalkReview.Reason.READY
+        return Batch(objects.size, patch)
     }
 
     private class Stop : Exception()
@@ -134,6 +161,9 @@ internal object WalkObjects {
         }
     }
 
+    private class Selection(val frames: List<DepthFrame>, val firstPass: Int = frames.size)
+    private class Observation(val view: View, val seeds: List<Vec3f>)
+
     /** Detect compact raised patches anywhere in the near field. The first
      * frame need not face the desk. Repeated or stationary samples do not
      * create extra votes. Moving proposals age out of their spatial track. */
@@ -142,27 +172,57 @@ internal object WalkObjects {
         lens: DepthLens,
         guards: List<SpatialMeshChunkData>,
         excluded: TransientExclusion,
+        review: WalkReview = WalkReview(),
         skip: () -> Boolean = { false },
     ): List<ObjectMesh> {
         if (!excluded.reliable || frames.size < 4 || skip()) return emptyList()
-        val eligible = frames.asSequence().take(DepthBursts.WALK_LIMIT)
+        val down = frames.asSequence().take(DepthBursts.WALK_LIMIT)
             .filter { !it.referenceOnly && it.pose.valid() && it.pose.forward.y <= -.25f }
             .distinctBy { it.pixels.contentHashCode() }.sortedBy { it.pose.ms }.toList()
-        if (eligible.size < 4) return emptyList()
-        val views = ArrayList<View>()
-        val tracks = ArrayList<Track>()
-        val n = min(eligible.size, MAX_VIEWS)
-        for (k in 0 until n) {
+        review.down = down.size
+        val plan = if (down.size <= MAX_VIEWS) Selection(down)
+            else sample(down, lens, guards.isNotEmpty() || excluded.count > 0, skip)
+        if (plan.frames.size < 4) return emptyList()
+        val observations = ArrayList<Observation>()
+        var original = 0
+        for ((i, frame) in plan.frames.withIndex()) {
             if (skip()) return emptyList()
-            val frame = eligible[k * eligible.lastIndex / (n - 1)]
             val pose = frame.pose
-            if (views.any { pose.ms - it.pose.ms < 65 ||
-                pose.ms - it.pose.ms < 4_500L && it.pose.eye.distanceSquaredTo(pose.eye) < .0004f })
-                continue
+            if (observations.any {
+                val other = it.view.pose
+                val dt = abs(pose.ms - other.ms)
+                dt < 65 || dt < 4_500L && other.eye.distanceSquaredTo(pose.eye) < .0004f
+            }) continue
             val seeds = ArrayList<Vec3f>()
             val view = inspect(frame, lens, guards, excluded, seeds) ?: continue
-            views.add(view)
-            for (p in seeds) {
+            observations.add(Observation(view, seeds))
+            if (i < plan.firstPass) original++
+            review.planes = observations.size
+        }
+        if (observations.size < 4) return emptyList()
+        // Inspect each view only once. Keep all successful original objects
+        // first, then try unused evidence with the remaining search budget.
+        val objects = ArrayList<ObjectMesh>()
+        val used = if (original < 4) 0 else collect(observations.subList(0, original),
+            objects, MAX_TRIES, false, excluded, review, skip)
+        if (used < 0 || skip()) return emptyList()
+        if (original < observations.size && objects.size < MAX_OBJECTS && used < MAX_TRIES) {
+            val combined = observations.sortedBy { it.view.pose.ms }
+            if (collect(combined, objects, MAX_TRIES - used, true, excluded, review, skip) < 0) return emptyList()
+        }
+        return if (skip()) emptyList() else objects
+    }
+
+    private fun collect(
+        observations: List<Observation>, objects: MutableList<ObjectMesh>, budget: Int, extra: Boolean,
+        excluded: TransientExclusion, review: WalkReview, skip: () -> Boolean,
+    ): Int {
+        val views = observations.map { it.view }
+        val tracks = ArrayList<Track>()
+        for (observation in observations) {
+            if (skip()) return -1
+            val pose = observation.view.pose
+            for (p in observation.seeds) {
                 val match = tracks.asSequence().filter { pose.ms - it.first <= 4_500L &&
                     abs(p.y - it.center.y) <= .026f && p.distanceSquaredTo(it.origin) < .0036f }
                     .minByOrNull { p.distanceSquaredTo(it.center) }
@@ -171,12 +231,15 @@ internal object WalkObjects {
                 track.add(p, pose.ms)
             }
         }
-        if (views.size < 4) return emptyList()
-        val objects = ArrayList<ObjectMesh>()
         val candidates = tracks.filter { it.times.size >= 3 }.sortedByDescending { it.times.size }
-        for (track in candidates.take(MAX_TRIES)) {
-            if (skip()) return emptyList()
+        review.tracks = max(review.tracks, candidates.size)
+        val accepted = objects.map { it.data.computeBounds() }
+        for (track in candidates.take(budget)) {
+            if (skip()) return -1
             val center = track.center
+            if (accepted.any { (lo, hi) ->
+                center.x in lo.x..hi.x && center.z in lo.z..hi.z && abs(center.y - lo.y) < .09f
+            }) continue
             val active = views.filter { view ->
                 val p = view.pose
                 val d = center - p.eye
@@ -193,12 +256,81 @@ internal object WalkObjects {
                 abs(a.pose.ms - b.pose.ms) >= 140 && d.lengthSquared() < 1.21f &&
                     d.cross(a.pose.forward).lengthSquared() >= .0036f
             } }) continue
+            review.attempts++
             val obj = WalkObjectsMesh.build(center, active, excluded, skip) ?: continue
             if (objects.any { overlaps(obj.data, it.data) }) continue
+            if (extra && !steady(obj, active)) continue
             objects.add(obj)
             if (objects.size == MAX_OBJECTS) break
         }
-        return if (skip()) emptyList() else objects
+        return min(budget, candidates.size)
+    }
+
+    /** A slow sliding foreground can have a well-supported centre while
+     * both edges move. Require the upper measured surface of an extra
+     * proposal to remain in place across its contributing observations. */
+    private fun steady(item: ObjectMesh, active: List<View>): Boolean {
+        val (lo, hi) = item.data.computeBounds()
+        val p = item.data.positions
+        var peak = 0f
+        for (k in p.indices step 6) peak = max(peak, p[k+1] - p[k+4])
+        // Small patches need another independent look. A weak fragment
+        // near a desk edge may otherwise have just enough cells to pass.
+        if (item.views.size < 5) {
+            val t = item.data.indices
+            var top = 0
+            for (i in t.indices step 3) if (((t[i] or t[i+1] or t[i+2]) and 1) == 0) top++
+            if (top < 2 * 90) return false // two triangles per measured cell
+        }
+        val minimum = max(.009f, peak - .005f)
+        val centers = ArrayList<Vec3f>()
+        val stamps = LongArray(active.size)
+        for (view in active.sortedBy { it.pose.ms }) {
+            if (view.pose.ms !in item.views) continue
+            var x = 0f
+            var z = 0f
+            var count = 0
+            for (v in view.points) {
+                if (v.x !in lo.x - .025f..hi.x + .025f || v.z !in lo.z - .025f..hi.z + .025f ||
+                    view.plane.height(v) !in minimum..peak + .012f) continue
+                x += v.x
+                z += v.z
+                count++
+            }
+            if (count >= 3) {
+                stamps[centers.size] = view.pose.ms
+                centers.add(Vec3f(x / count, 0f, z / count))
+            }
+        }
+        if (centers.size < 3) return false
+        // Bound apparent top motion both across the first/last thirds and
+        // over elapsed time. Use the actual capture intervals, including
+        // skipped views. Allow one grid cell of uncertainty on brief clips.
+        val count = centers.size / 3
+        var delta = Vec3f.ZERO
+        var elapsed = 0L
+        for (i in 0 until count) {
+            val j = centers.lastIndex - i
+            delta += centers[j] - centers[i]
+            elapsed += stamps[j] - stamps[i]
+        }
+        val limit = (.010f * (elapsed * .001f)).coerceIn(.005f * count, .018f * count)
+        if (delta.lengthSquared() > limit * limit) return false
+        val mean = centers.reduce { a, b -> a + b } * (1f / centers.size)
+        val span = stamps[centers.lastIndex] - stamps[0]
+        if (span <= 0) return false
+        var average = 0f
+        for (i in centers.indices) average += (stamps[i] - stamps[0]).toFloat() / span
+        average /= centers.size
+        var trend = Vec3f.ZERO
+        var time = 0f
+        for ((i, center) in centers.withIndex()) {
+            val t = (stamps[i] - stamps[0]).toFloat() / span - average
+            trend += (center - mean) * t
+            time += t*t
+        }
+        val allowance = (.010f * (span * .001f)).coerceIn(.005f, .018f) * time
+        return trend.lengthSquared() <= allowance * allowance
     }
 
     private fun overlaps(a: SpatialMeshChunkData, b: SpatialMeshChunkData): Boolean {
@@ -221,14 +353,35 @@ internal object WalkObjects {
         return false
     }
 
-    private fun inspect(
-        f: DepthFrame, lens: DepthLens, guards: List<SpatialMeshChunkData>,
-        excluded: TransientExclusion, seeds: MutableList<Vec3f>,
-    ): View? {
-        val pose = f.pose
-        val mask = if (guards.isEmpty()) null else DepthReference(guards, pose, excluded)
-        val samples = arrayOfNulls<Vec3f>(DepthFrame.COUNT)
-        val points = ArrayList<Vec3f>()
+    /** A short pass at a table can occupy only four to eight of 180
+     * downward views. Preserve every feasible original inspection. Spend
+     * the slots lost to far walls and floors evenly on remaining views,
+     * including empty tabletop observations that can reject a transient. */
+    private fun sample(
+        down: List<DepthFrame>, lens: DepthLens, masked: Boolean, skip: () -> Boolean,
+    ): Selection {
+        val used = BooleanArray(down.size)
+        val chosen = ArrayList<DepthFrame>(MAX_VIEWS)
+        for (k in 0 until MAX_VIEWS) {
+            if (skip()) return Selection(emptyList())
+            val i = k * down.lastIndex / (MAX_VIEWS - 1)
+            used[i] = true
+            if (possible(down[i], lens, masked)) chosen.add(down[i])
+        }
+        val retained = chosen.size
+        if (retained == MAX_VIEWS) return Selection(chosen)
+        val remaining = down.filterIndexed { i, frame ->
+            if (skip()) return Selection(emptyList())
+            !used[i] && possible(frame, lens, masked)
+        }
+        val slots = min(MAX_VIEWS - chosen.size, remaining.size)
+        for (k in 0 until slots) chosen.add(remaining[(2*k + 1)*remaining.size / (2*slots)])
+        return Selection(chosen, retained)
+    }
+
+    private inline fun near(
+        f: DepthFrame, lens: DepthLens, visit: (Int, Float, Float, Float) -> Unit,
+    ) {
         for (v in 18..109) for (u in 24..135) {
             val i = v * WIDTH + u
             val raw = f.pixels[i]
@@ -237,9 +390,42 @@ internal object WalkObjects {
             val y = v.toFloat()
             if (abs(lens.dx(x)) > .75f || abs(lens.dy(y)) > .67f) continue
             val z = lens.axial(x, y, raw)
-            if (z !in .35f..1.48f || mask != null && mask.protected(mask.index(lens.dx(x), lens.dy(y)))) continue
+            if (z in .35f..1.48f) visit(i, x, y, z)
+        }
+    }
+
+    /** Necessary conditions only. Project Y with the same operation order
+     * as DepthLens.point, without allocating vectors or rasterizing masks.
+     * A mask can raise the inlier fraction but cannot add band votes.
+     * No observation from this test is used by tracking or reconstruction. */
+    private fun possible(f: DepthFrame, lens: DepthLens, masked: Boolean): Boolean {
+        val p = f.pose
+        val bins = IntArray(128)
+        var count = 0
+        var peak = 0
+        near(f, lens) { _, x, y, z ->
+            val worldY = p.eye.y + p.forward.y*z + p.right.y*(lens.dx(x)*z) + p.up.y*(lens.dy(y)*z)
+            val drop = p.eye.y - worldY
+            if (drop !in .14f..1.22f) return@near
+            count++
+            val k = (drop * 100).roundToInt()
+            for (j in k-1..k+1) peak = max(peak, ++bins[j])
+        }
+        return count >= MIN_POINTS && peak >= MIN_BAND && (masked || peak >= count / 6)
+    }
+
+    private fun inspect(
+        f: DepthFrame, lens: DepthLens, guards: List<SpatialMeshChunkData>,
+        excluded: TransientExclusion, seeds: MutableList<Vec3f>,
+    ): View? {
+        val pose = f.pose
+        val mask = if (guards.isEmpty()) null else DepthReference(guards, pose, excluded)
+        val samples = arrayOfNulls<Vec3f>(DepthFrame.COUNT)
+        val points = ArrayList<Vec3f>()
+        near(f, lens) { i, x, y, z ->
+            if (mask != null && mask.protected(mask.index(lens.dx(x), lens.dy(y)))) return@near
             val p = lens.point(pose, x, y, z)
-            if (pose.eye.y - p.y !in .14f..1.22f || excluded.count > 0 && excluded.contains(p)) continue
+            if (pose.eye.y - p.y !in .14f..1.22f || excluded.count > 0 && excluded.contains(p)) return@near
             samples[i] = p
             points.add(p)
         }
@@ -296,14 +482,14 @@ internal object WalkObjects {
     /** Pick the dominant height band, then fit a slightly sloping tabletop
      * using only nearby inliers. A vertical wall cannot provide XZ support. */
     private fun fit(points: List<Vec3f>, eye: Vec3f): Plane? {
-        if (points.size < 160) return null
+        if (points.size < MIN_POINTS) return null
         val bins = IntArray(128)
         for (p in points) {
             val k = ((eye.y - p.y) * 100).roundToInt()
             for (i in k-1..k+1) bins[i]++
         }
         val index = bins.indices.maxByOrNull { bins[it] } ?: return null
-        if (bins[index] < max(100, points.size / 6)) return null
+        if (bins[index] < max(MIN_BAND, points.size / 6)) return null
         var plane = Plane(0f, 0f, eye.y - index * .01f)
         repeat(3) { pass ->
             var x = 0f; var z = 0f; var y = 0f

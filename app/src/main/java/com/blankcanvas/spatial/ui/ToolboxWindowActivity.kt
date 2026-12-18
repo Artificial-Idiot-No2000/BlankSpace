@@ -596,6 +596,7 @@ private fun ColumnScope.ScanDetails(data:com.blankcanvas.spatial.core.scan.ScanR
         } else {
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) { Mark(Glyph.Room,Ice,76) }
         }
+        if (data.objectHint.isNotBlank()) Label(data.objectHint, 14, color = Pearl)
         Label(data.tip,15,color=if (data.verifyAlignment) Ice else Mist)
     }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
