@@ -34,6 +34,8 @@ internal enum class HandTool(val title: String, val reach: Float) {
 internal data class HandBarrel(
     val position: Vec3f, val direction: Vec3f, val up: Vec3f, val firing: Boolean,
     val tool: HandTool = HandTool.GUN,
+    // Keep an existing drag alive for one uncertain observation. This pose never fires.
+    val releaseCheckUntil: Long = 0L,
 ) {
     val origin get() = position + up * BARREL_HEIGHT
     val finger get() = origin + direction * FINGER_DEPTH
@@ -66,7 +68,7 @@ internal class HandGun {
         return null
     }
 
-    fun track(hand: GunHand?, now: Long, pointOnly: Boolean = false): HandBarrel? {
+    fun track(hand: GunHand?, now: Long, pointOnly: Boolean = false, guardRelease: Boolean = false): HandBarrel? {
         if (hand == null) return lost()
         if (now < last || now-last > 105L) clear()
         val widthVector = hand.index.root - hand.little.root
@@ -106,21 +108,35 @@ internal class HandGun {
         }
         raised = maxOf(raised, gap.coerceAtMost(1.30f))
         val press = (raised*.56f).coerceIn(.29f,.53f)
-        if (pointOnly) {
-            firing = false
-            pressedSince = -1
-        } else if (gap <= press && height < .44f) {
-            if (pressedSince < 0) pressedSince = now
-            if (now-pressedSince >= 25L) firing = true
-        } else if (gap >= press+.13f || height > .55f) {
-            firing = false
-            pressedSince = -1
-        } else if (!firing) pressedSince = -1
-
         val anchor = index.tip - up * BARREL_HEIGHT - forward * FINGER_DEPTH
         val before = previous
         if (before != null && (before.position.distanceSquaredTo(anchor) > .026f ||
             before.direction.dot(forward) < .76f || before.up.dot(up) < .25f)) return lost()
+
+        val pressed = gap <= press && height < .44f
+        val released = gap >= press+.13f || height > .55f
+        // One reconstructed thumb sample just past the release threshold can split
+        // a stroke into taps. Require a fresh, nearby, fully pressed sample to resume.
+        val pending = before?.releaseCheckUntil ?: 0L
+        val nearby = guardRelease && !pointOnly && firing && dt in 1L..24L && before != null &&
+            before.position.distanceSquaredTo(anchor) <= .0016f &&
+            before.direction.dot(forward) > .997f && before.up.dot(up) > .94f
+        val pause = pending == 0L && nearby && released && gap <= press+.155f && height <= .575f
+        if (pending != 0L && (!nearby || now > pending || !pressed)) {
+            firing = false
+            pressedSince = -1
+        }
+        if (pointOnly) {
+            firing = false
+            pressedSince = -1
+        } else if (pressed) {
+            if (pressedSince < 0) pressedSince = now
+            if (now-pressedSince >= 25L) firing = true
+        } else if (released && !pause) {
+            firing = false
+            pressedSince = -1
+        } else if (!firing) pressedSince = -1
+
         val pose = if (before != null) {
             // Light time-based smoothing while steady. Preserve fast changes and releases.
             val fast = before.direction.dot(forward) < .998f || before.position.distanceSquaredTo(anchor) > .0004f
@@ -128,7 +144,8 @@ internal class HandGun {
             val direction = (before.direction*(1f-blend)+forward*blend).normalized()
             val tilt = before.up*(1f-blend)+up*blend
             HandBarrel(before.position*(1f-blend)+anchor*blend, direction,
-                (tilt-direction*tilt.dot(direction)).normalized(), firing)
+                (tilt-direction*tilt.dot(direction)).normalized(), firing && !pause,
+                releaseCheckUntil = if (pause) now + 24L else 0L)
         } else HandBarrel(anchor, forward, up, firing)
         previous = pose
         return pose
@@ -144,6 +161,13 @@ internal class BarrelTrigger {
     private var next = 0L
     fun reset() { down=false; inhibited=false; next=0L }
     fun suppress() { if (down) inhibited=true }
+    fun sample(pose: HandBarrel?, blocked: Boolean, now: Long, interval: Long): Boolean {
+        if (pose != null && pose.releaseCheckUntil != 0L && now <= pose.releaseCheckUntil) {
+            if (blocked) suppress()
+            return false
+        }
+        return sample(pose?.firing == true, blocked, now, interval)
+    }
     fun sample(held: Boolean, blocked: Boolean, now: Long, interval: Long): Boolean {
         if (!held) { reset(); return false }
         down = true

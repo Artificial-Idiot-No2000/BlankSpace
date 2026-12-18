@@ -81,7 +81,7 @@ internal class HandPainter {
         wrist: Vec3f? = null,
         measure: (Vec3f, Vec3f, Float) -> Float?,
     ) {
-        val pose = track(hand, now, tool, airOnly, allowAir, wrist, measure)
+        val pose = track(hand, now, tool, airOnly, allowAir, wrist, measure = measure)
         // A partial warm-up during the UI guard cannot prime a later contact.
         penApproach = null
         if (gun.triggerClosing || nib.touching || pose?.firing == true) clear()
@@ -97,6 +97,7 @@ internal class HandPainter {
     fun track(
         hand: GunHand?, now: Long, tool: HandTool, airOnly: Boolean, allowAir: Boolean,
         wrist: Vec3f? = null,
+        guardRelease: Boolean = false,
         measure: (Vec3f, Vec3f, Float) -> Float?,
     ): HandBarrel? {
         if (hand == null) {
@@ -110,7 +111,8 @@ internal class HandPainter {
         inAir = airOnly
         hybrid = allowAir
         val direct = tool == HandTool.FINGER || tool == HandTool.PEN
-        val pose = gun.track(hand, now, pointOnly = direct && !airOnly && !allowAir)
+        val pose = gun.track(hand, now, pointOnly = direct && !airOnly && !allowAir,
+            guardRelease = guardRelease && tool == HandTool.GUN)
         if (pose == null) {
             // The first 75 ms can contain the entire approach. Remember a
             // measured front clearance only, never a press or its dwell time.

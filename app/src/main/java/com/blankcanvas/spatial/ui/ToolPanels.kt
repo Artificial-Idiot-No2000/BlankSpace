@@ -293,6 +293,7 @@ private fun EffectSample(effect: InkFinish, c: Color, selected: Boolean, modifie
 @Composable
 internal fun ColumnScope.BrushLab(s: ToolOptions) {
     val color by Studio.selectedColor.collectAsState()
+    val brush by Studio.brushType.collectAsState()
     val presets by Studio.presets.collectAsState()
     var storing by remember { mutableStateOf(false) }
     var gradientPage by remember { mutableStateOf(s.gradient!=null) }
@@ -300,9 +301,9 @@ internal fun ColumnScope.BrushLab(s: ToolOptions) {
         Pane(Modifier.weight(1f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Label("笔触材质", 18, bold=true)
-                if (!gradientPage && s.finish.animated && !color.isEraser) {
+                if (!gradientPage && s.finish != InkFinish.INK && !color.isEraser) {
                     Spacer(Modifier.width(10.dp))
-                    Label("动态 · ${s.finish.title}",15,color=Ice)
+                    Label(s.finish.strokeLabel(brush),15,color=Ice)
                 }
                 Spacer(Modifier.weight(1f))
                 StudioKey(if(gradientPage) "切回材质" else "双色渐变",active=s.gradient!=null) { gradientPage=!gradientPage }
@@ -340,13 +341,8 @@ internal fun ColumnScope.BrushLab(s: ToolOptions) {
                             .studioTarget(shape).background(Brush.verticalGradient(listOf(
                                 if(on) Color(0xFF203E5B) else Ink.copy(.69f), Ink.copy(.96f))))
                             .border(if(on) 2.dp else 1.dp,if(on) Ice else Mist.copy(.18f),shape)
-                            .clickable {
-                                if(color.isEraser) Studio.selectColor(Studio.recentColors.value.firstOrNull { !it.isEraser }
-                                    ?: BlankCanvasPalette.swatches.first())
-                                Studio.setSemanticFillEnabled(false)
-                                Studio.changeTools(s.copy(coat=com.blankcanvas.spatial.core.paint.SurfaceFinish.FLAT,finish=finish,gradient=null,tool=CanvasTool.BRUSH))
-                                Studio.buttonCue()
-                            }.padding(horizontal=6.dp,vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                            .clickable { Studio.selectInkFinish(finish) }
+                            .padding(horizontal=6.dp,vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                             EffectSample(finish, Color(color.argb), on, Modifier.fillMaxWidth().weight(1f))
                             Label(finish.title, 16, color = if (on) Ice else Pearl, bold = on)
                         }

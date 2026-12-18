@@ -50,7 +50,8 @@ internal val Pearl = Color(0xFFF3F7FF)
 internal val Mist = Color(0xFFB6C4DD)
 internal val Coral = Color(0xFFFF98B5)
 internal val StudioGlass = Brush.linearGradient(listOf(Color(0xFA202D48), Color(0xFA111829), Color(0xFB191831)))
-internal val StudioShape = RoundedCornerShape(30.dp)
+internal val StudioCorner = 30.dp
+internal val StudioShape = RoundedCornerShape(StudioCorner)
 
 /** Use the same clip for the button, focus treatment and press indication.
  * A disabled button should neither glow nor imply that it can be pressed. */

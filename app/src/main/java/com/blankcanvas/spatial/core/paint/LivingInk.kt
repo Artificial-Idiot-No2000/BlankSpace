@@ -73,6 +73,10 @@ internal fun InkMesh.livingSegment(
         tri(low,b+side*(width*b0),high,pigment,flags)
         tri(low,high,a+startSide*(width*a1),pigment,flags)
     }
+    // A submillimetre core can disappear at room scale, leaving just the
+    // decorations. Keep small strokes legible without enlarging any petals
+    // or sparks. Use the same triangles and keep the core inside the nib.
+    val fineCore = min(.34f, .00125f / width.coerceAtLeast(.0001f))
     val step = when (ink) {
         InkFinish.GALAXY -> {
             val haze = .5f + .5f*sin(16f*length + phase)
@@ -85,7 +89,7 @@ internal fun InkMesh.livingSegment(
             (radius*3.1f).coerceIn(.034f,.235f)
         }
         InkFinish.BLOOM -> {
-            base(.16f,color.mix(jade,.79f))
+            base(max(.18f,fineCore),color.mix(jade,.79f))
             (radius*4.3f).coerceIn(.042f,.34f)
         }
         InkFinish.AURORA -> {
@@ -104,7 +108,7 @@ internal fun InkMesh.livingSegment(
             (radius*1.86f).coerceIn(.024f,.135f)
         }
         InkFinish.FIREFLY -> {
-            base(.105f,color.mix(jade,.46f,.66f))
+            base(max(.14f,fineCore),color.mix(jade,.46f,.79f))
             (radius*3.85f).coerceIn(.04f,.27f)
         }
         InkFinish.NEON -> (radius*2.65f).coerceIn(.028f,.19f)

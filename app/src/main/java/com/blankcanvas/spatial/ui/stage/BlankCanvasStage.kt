@@ -1469,11 +1469,14 @@ fun BlankCanvasStage() {
                             !toolOptions.writable -> "图层 ${toolOptions.layer+1} 暂不可画"
                             toolOptions.tool != com.blankcanvas.spatial.core.paint.CanvasTool.BRUSH ->
                                 "${toolOptions.tool.title}  ·  ${toolOptions.space.title}"
+                            toolOptions.finish != com.blankcanvas.spatial.core.paint.InkFinish.INK -> {
+                                val setting = if (toolOptions.space == PaintSpace.SURFACE)
+                                    BrushSizeRange.formatLabel(radius) else "${(toolOptions.reach*100).toInt()}cm"
+                                toolOptions.finish.strokeLabel(brushType) + "  " + setting
+                            }
                             toolOptions.space != com.blankcanvas.spatial.core.paint.PaintSpace.SURFACE ->
                                 "${toolOptions.space.title}  ·  ${(toolOptions.reach*100).toInt()} cm"
                             toolOptions.materialBrush -> "${toolOptions.coat.title}笔  ·  ${BrushSizeRange.formatLabel(radius)}"
-                            toolOptions.finish != com.blankcanvas.spatial.core.paint.InkFinish.INK ->
-                                "${toolOptions.finish.title}  ·  ${BrushSizeRange.formatLabel(radius)}"
                             !BlankCanvasCoordinator.simulatedHardware && heldBy==GunHoldSource.HMD_ASSIST ->
                                 "比八持枪 · 压拇指画"
                             else -> brushType.labelZh + "  " + BrushSizeRange.formatLabel(radius)

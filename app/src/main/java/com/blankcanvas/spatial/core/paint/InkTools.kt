@@ -19,7 +19,18 @@ enum class CanvasTool(val title: String) {
 enum class InkFinish(val title: String, val animated: Boolean = false) {
     // The first four ordinals and all enum names are part of the saved artwork format.
     INK("原色"), NEON("霓虹", true), PRISM("虹彩"), STARDUST("星尘"),
-    GALAXY("星河", true), BLOOM("花开", true), AURORA("极光", true), FIREFLY("萤火", true)
+    GALAXY("星河", true), BLOOM("花开", true), AURORA("极光", true), FIREFLY("萤火", true);
+
+    // Effect cards depict continuous strokes. Resolve this only on a deliberate
+    // card tap, never while restoring a work, a saved spray preset or a slider.
+    internal fun brushOnPick(current: BrushType) =
+        if (this == INK) current else BrushType.PRECISION
+
+    internal fun strokeLabel(brush: BrushType) = title + " · " + when (brush) {
+        BrushType.PRECISION -> "连画"
+        BrushType.SCATTER -> "喷雾"
+        BrushType.BOMB -> "飞溅"
+    }
 }
 
 /** v4 kept four bits for the four HUD groups. Use the two spare bits, leaving the

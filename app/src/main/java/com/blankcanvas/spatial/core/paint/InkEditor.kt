@@ -235,6 +235,58 @@ internal class InkEditor(
             hit.position.distanceSquaredTo(p) <= .005f*.005f
     }
 
+    // A scan can split one plane across several source groups. Check only the
+    // exceptional join, from the actual brush origin and with the board guard.
+    private fun flatSeam(a: Contact, b: Contact, origin: Vec3f): Boolean {
+        if (!state.finish.animated || state.constrain || state.mirror || a.air || b.air ||
+            a.board != 0 || b.board != 0 || a.group == null || b.group == null ||
+            a.category != b.category || a.normal.dot(b.normal) < .985f) return false
+        when (b.category) {
+            SemanticCategory.WALL, SemanticCategory.FLOOR, SemanticCategory.CEILING,
+            SemanticCategory.TABLE, SemanticCategory.OTHER -> Unit
+            else -> return false
+        }
+        val d = b.pos-a.pos
+        if (d.lengthSquared() > .10f*.10f || abs(d.dot(a.normal)) > .002f ||
+            abs(d.dot(b.normal)) > .002f) return false
+        fun chunkAt(t: Float): String? {
+            val p = a.pos + d*t
+            val ray = p-origin
+            val distance = ray.length()
+            if (distance !in .05f..12f) return null
+            val dir = ray*(1f/distance)
+            boardLookup?.let { find ->
+                for (id in 1..3) if (find(id)?.intersect(origin,dir,distance+.001f) != null) return null
+            }
+            val hit = engine.raycast(origin,dir,maxDistance=distance+.0025f,minDistance=.001f) ?: return null
+            if (hit.semanticCategory != b.category || abs(hit.normal.dot(b.normal)) < .985f ||
+                hit.position.distanceSquaredTo(p) > .002f*.002f) return null
+            return hit.chunkId
+        }
+        // Narrow gaps can sit entirely between uniform samples. Refine a
+        // change of supporting chunk to within .25 mm. Bound work on dense scans.
+        val steps = ceil(d.length()/.004f).toInt().coerceIn(2,25)
+        var prior = chunkAt(0f) ?: return false
+        var changes = 0
+        for (i in 1..steps) {
+            var high = i.toFloat()/steps
+            val current = chunkAt(high) ?: return false
+            if (prior == current) continue
+            if (++changes > 3) return false
+            var low = (i-1).toFloat()/steps
+            repeat(4) {
+                val mid = (low+high)*.5f
+                when (chunkAt(mid)) {
+                    prior -> low = mid
+                    current -> high = mid
+                    else -> return false
+                }
+            }
+            prior = current
+        }
+        return true
+    }
+
     /** A gap, a new surface or a discontinuous ray only gets a dab. */
     private fun eraseFrom(a: Contact?, b: Contact, size: Float, origin: Vec3f): Contact? {
         if (a == null || !a.matches(b) || canvas.activeTriangleCount == 0) return null
@@ -379,7 +431,8 @@ internal class InkEditor(
         val prev = previous?.takeIf {
             it.air == point.air && it.pos.distanceSquaredTo(point.pos) < 1.85f * 1.85f &&
                 (point.air || it.normal.dot(point.normal) > .82f &&
-                    ((!state.finish.animated && !state.materialBrush) || it.group == point.group))
+                    ((!state.finish.animated && !state.materialBrush) || it.group == point.group ||
+                        type == BrushType.PRECISION && flatSeam(it,point,origin)))
         }
         val spacing = if (state.finish.animated && type != BrushType.PRECISION)
             (size*.9f).coerceIn(.012f,.065f) else (size * .28f).coerceIn(.0015f, .012f)
@@ -391,10 +444,20 @@ internal class InkEditor(
                 val length = if (a != null) (b.pos - a.pos).length() else 0f
                 val steps = ceil(length / sampleSpacing(b.air)).toInt().coerceIn(1, 150)
                 var last = a
+                var seam: Boolean? = if (a != null && !state.mirror && !b.air &&
+                    a.group != b.group && state.finish.animated) true else null
                 for (i in 1..steps) {
                     val f = i.toFloat() / steps
                     val next = if (a == null || i == steps) b else contactOnPlane(b, a.pos + (b.pos - a.pos) * f)
-                        ?.takeIf { (!state.finish.animated && !state.materialBrush) || it.group == b.group }
+                        ?.takeIf {
+                            if ((!state.finish.animated && !state.materialBrush) || it.group == b.group) true
+                            else {
+                                // A narrow group may occur only between two hits in the same group.
+                                if (seam == null) seam = flatSeam(a,b,origin)
+                                seam == true && it.category == b.category && it.normal.dot(b.normal) > .985f &&
+                                    abs((it.pos-b.pos).dot(b.normal)) <= .002f
+                            }
+                        }
                     if (next != null) mesh.segment(last, next, state, size, pigment,
                         travel - (1f-f) * length, stroke, cap = i == steps)
                     last = next

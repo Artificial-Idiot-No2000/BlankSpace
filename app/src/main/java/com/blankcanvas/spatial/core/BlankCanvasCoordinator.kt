@@ -361,8 +361,8 @@ object BlankCanvasCoordinator {
         val interval = if (bombDelay()) 220L else 38L
         val wasMain = mainTrigger.down
         val wasOther = otherTrigger.down
-        val shoot = mainTrigger.sample(primary.firing, blocked, now, interval)
-        val shootOther = otherTrigger.sample(secondary?.firing == true, blocked, now, interval)
+        val shoot = mainTrigger.sample(primary, blocked, now, interval)
+        val shootOther = otherTrigger.sample(secondary, blocked, now, interval)
         if (wasMain && !mainTrigger.down) {
             course.lift(false)
             surfaceCanvas.buffer.liftNib(false)
@@ -1045,6 +1045,20 @@ object BlankCanvasCoordinator {
         setSemanticFillEnabled(true)
         showWelcomeToast(value.title + " · 确认高亮范围后点选物件", 2100)
     }
+    internal fun selectInkFinish(finish: InkFinish) {
+        if (_appMode.value != AppMode.CREATIVE) return
+        val before = _brushType.value
+        if (_selectedColor.value.isEraser) {
+            selectColor(BlankCanvasPalette.drawingInk(_selectedColor.value, _recentColors.value))
+        }
+        setSemanticFillEnabled(false)
+        changeTools(tools.value.copy(coat = SurfaceFinish.FLAT, finish = finish,
+            gradient = null, tool = CanvasTool.BRUSH))
+        selectBrushType(finish.brushOnPick(before))
+        if (before != _brushType.value) showWelcomeToast(finish.title + " · 按住拖动连画", 1750)
+        buttonCue()
+    }
+
     internal fun setMaterialPen(value: SurfaceFinish) {
         notifyUiInteraction(300L)
         if (_selectedColor.value.isEraser) selectColor(BlankCanvasPalette.drawingInk(_selectedColor.value, _recentColors.value))

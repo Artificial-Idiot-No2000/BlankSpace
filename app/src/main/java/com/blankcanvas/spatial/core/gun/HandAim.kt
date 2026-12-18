@@ -144,6 +144,6 @@ internal class HandAim {
         palm = axis
         // Keep the rendered barrel, laser and hit test on this single index ray.
         val position = root + direction * (reach - FINGER_DEPTH) - up * BARREL_HEIGHT
-        return HandBarrel(position, direction, up, pose.firing)
+        return pose.copy(position = position, direction = direction, up = up)
     }
 }

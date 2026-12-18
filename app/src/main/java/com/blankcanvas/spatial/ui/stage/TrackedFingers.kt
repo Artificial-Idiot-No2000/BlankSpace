@@ -14,6 +14,7 @@ import com.blankcanvas.spatial.core.HandFrames
 import com.blankcanvas.spatial.core.battle.AppMode
 import com.blankcanvas.spatial.core.paint.BoardTask
 import com.blankcanvas.spatial.core.paint.CanvasTool
+import com.blankcanvas.spatial.core.paint.InkFinish
 import com.blankcanvas.spatial.core.paint.PaintSpace
 import com.blankcanvas.spatial.core.mesh.Vec3f
 import com.pico.spatial.tracking.hand.HandJoint.Index
@@ -154,11 +155,13 @@ internal class TrackedFingers {
             touchL.clear()
             touchR.clear()
         }
-        l = left.track(leftHand, now, mode, air, hybrid, leftWrist, measure)?.takeUnless {
-            if (it.firing && dockBlocks(it)) { left.clear(); true } else false
+        val guardRelease = drawing && mode == HandTool.GUN && options.finish != InkFinish.INK &&
+            !Studio.selectedColor.value.isEraser && !Studio.isPalette3DVisible.value
+        l = left.track(leftHand, now, mode, air, hybrid, leftWrist, guardRelease, measure)?.takeUnless {
+            if ((it.firing || it.releaseCheckUntil != 0L) && dockBlocks(it)) { left.clear(); true } else false
         }
-        r = right.track(rightHand, now, mode, air, hybrid, rightWrist, measure)?.takeUnless {
-            if (it.firing && dockBlocks(it)) { right.clear(); true } else false
+        r = right.track(rightHand, now, mode, air, hybrid, rightWrist, guardRelease, measure)?.takeUnless {
+            if ((it.firing || it.releaseCheckUntil != 0L) && dockBlocks(it)) { right.clear(); true } else false
         }
         val preferredLeft = when {
             l == null -> false

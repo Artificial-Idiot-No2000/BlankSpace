@@ -83,7 +83,7 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier, inStage:Boolean=false) {
 
     val rail by Studio.controls.collectAsState()
     val navigation: @Composable () -> Unit = {
-            Column(Modifier.registerSpatialUiSurface("studio_rail").width(86.dp)
+            Column(Modifier.registerSpatialUiSurface("studio_rail").width(86.dp).clip(StudioShape)
                 .background(StudioGlass, StudioShape).border(1.dp, Color.White.copy(.16f), StudioShape)
                 .padding(9.dp,14.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -108,7 +108,10 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier, inStage:Boolean=false) {
             alignment = if(rail.railRight) AugmentContentAlignment.CenterLeft else AugmentContentAlignment.CenterRight,
             offset = DpOffset3D((if(rail.railRight) 20 else -20).dp, 0.dp, 42.dp),
             rotation3D = Rotation3D(if(rail.railRight) 10f else -10f,RotationAxis3D.Y, if(rail.railRight) NormalizedPoint3D.Left else NormalizedPoint3D.Right),
-            enableMaterialBackground = true,
+            // This detached rail owns its glass and rim. Keep the compositor
+            // mask on the very same radius so no second outline peeks through.
+            cornerRadius = StudioCorner,
+            enableMaterialBackground = false,
         ) {
             navigation()
         }
@@ -193,7 +196,7 @@ private fun ColumnScope.Drawing(locked: Boolean, mix: () -> Unit) {
                 StudioKey(if (color.isEraser) "回到画笔" else "橡皮擦", Modifier.width(105.dp),
                     active = color.isEraser, enabled = locked) { Studio.toggleEraser() }
                 Spacer(Modifier.weight(1f))
-                Label(if (color.isEraser && fill) "擦底色" else if (fill) "整块填色中" else if (color.isEraser) "第${current.layer+1}层 · 擦笔迹" else if (current.tool!=CanvasTool.BRUSH) current.tool.title else if(current.materialBrush) current.coat.title+"笔" else if(current.finish!=InkFinish.INK) current.finish.title else brush.labelZh, 15, color = Mist)
+                Label(if (color.isEraser && fill) "擦底色" else if (fill) "整块填色中" else if (color.isEraser) "第${current.layer+1}层 · 擦笔迹" else if (current.tool!=CanvasTool.BRUSH) current.tool.title else if(current.materialBrush) current.coat.title+"笔" else if(current.finish!=InkFinish.INK) current.finish.strokeLabel(brush) else brush.labelZh, 15, color = Mist)
             }
             if (color.isEraser) Column(Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
