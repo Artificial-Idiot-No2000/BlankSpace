@@ -397,8 +397,23 @@ private fun ColumnScope.Gallery(snapshots: List<WorkCard>, ready: Boolean, legac
     }
     if (importing) {
         val ctx = LocalContext.current.applicationContext
+        var request by remember { mutableLongStateOf(0L) }
+        val last by Studio.projectImports.latest.collectAsState()
+        val receipt = last.forRequest(request)
+        val problem = receipt?.problem
+        LaunchedEffect(receipt?.added) {
+            receipt?.added?.let { id ->
+                filter = 0
+                query = ""
+                extras = false
+                selection = id
+                importing = false
+            }
+        }
         val preview by produceState<android.graphics.Bitmap?>(null,ctx) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                // Make the displayed USB folder available before the first copy.
+                runCatching { com.blankcanvas.spatial.core.paint.ProjectImports.folder(ctx.getExternalFilesDir(null)) }
                 runCatching {
                     ctx.assets.open(WorkLibrary.SAILBOAT_IMAGE).use { stream ->
                         val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
@@ -432,17 +447,18 @@ private fun ColumnScope.Gallery(snapshots: List<WorkCard>, ready: Boolean, legac
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement=Arrangement.spacedBy(9.dp)) {
                     Label("导入可编辑工程",21,bold=true)
-                    Label("选择 .bcp 文件，单独保存到作品库",15,color=Mist)
+                    Label(problem?.message ?: if (receipt?.pending == true) "正在等待工程文件…"
+                        else "选择 .bcp 文件，单独保存到作品库",15,
+                        color=if (problem == null) Mist else Ice)
                     StudioKey("选择工程文件",Modifier.fillMaxWidth(),enabled=!busy) {
-                        Studio.pickDocument(project=true)
-                        filter=0;query="";importing=false
+                        request = Studio.pickDocument(project=true)
                     }
                     Label("没有选择器时，把文件复制到",15,color=Mist)
                     com.pico.spatial.ui.design.Text(text=StudioFiles.inboxPath(ctx.packageName),
                         color=Ice,fontSize=15.sp,maxLines=3)
-                    StudioKey("读取文件夹中的最新工程",Modifier.fillMaxWidth(),enabled=!busy) {
-                        Studio.pickDocument(project=true,inbox=true)
-                        filter=0;query="";importing=false
+                    StudioKey(if (problem == null) "读取文件夹中的最新工程" else "重新读取最新工程",
+                        Modifier.fillMaxWidth(),enabled=!busy) {
+                        request = Studio.pickDocument(project=true,inbox=true)
                     }
                 }
             }

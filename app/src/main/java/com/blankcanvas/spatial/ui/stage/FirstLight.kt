@@ -234,6 +234,7 @@ internal fun TourControls(tour: TourState, locked: Boolean, inTools:Boolean=fals
     val canRedo by Studio.canRedo.collectAsState()
     val labels = Studio.tools.collectAsState().value
     val inPalette by Studio.isPalette3DVisible.collectAsState()
+    val openingPalette by Studio.paletteOpening.collectAsState()
     val message by Studio.welcomeToastText.collectAsState()
     val finish = step==Lesson.FINISH
     val fill by Studio.semanticFillEnabled.collectAsState()
@@ -247,6 +248,7 @@ internal fun TourControls(tour: TourState, locked: Boolean, inTools:Boolean=fals
         step==Lesson.DRAW && Studio.simulatedHardware -> "用鼠标在墙面按住拖出弧线，再松开"
         step==Lesson.WIDTH && inPalette -> "先收起色盘，再到画笔页选择另一种粗细"
         step==Lesson.WIDTH && Studio.simulatedHardware -> "打开画笔页，选择与当前不同的笔宽"
+        step==Lesson.COLOR && openingPalette -> "正在准备色盘，打开后选一块不同的颜料"
         step==Lesson.COLOR && inPalette -> "选一块不同的颜料，然后收起色盘"
         step==Lesson.UNDO && !canUndo -> "先在墙上画一笔，就可以尝试撤销"
         step==Lesson.REDO && !canRedo -> "先撤销一笔，右弯箭头就会亮起"
@@ -258,7 +260,11 @@ internal fun TourControls(tour: TourState, locked: Boolean, inTools:Boolean=fals
         Lesson.DRAW -> if (labels.writable) "自由笔" else "选画层"
         Lesson.UNDO -> "撤销"
         Lesson.REDO -> "重做"
-        Lesson.COLOR -> if (inPalette) "收起色盘" else "打开色盘"
+        Lesson.COLOR -> when {
+            openingPalette -> "取消打开"
+            inPalette -> "收起色盘"
+            else -> "打开色盘"
+        }
         Lesson.WIDTH -> "调笔宽"
         Lesson.SHAPE -> "选图形"
         Lesson.FILL -> if(fill) "关闭填色" else "整块填色"
@@ -306,7 +312,7 @@ internal fun TourControls(tour: TourState, locked: Boolean, inTools:Boolean=fals
                     Lesson.DRAW -> if (!labels.writable) Studio.openLessonShelf(3) else Studio.chooseTool(CanvasTool.BRUSH)
                     Lesson.UNDO -> Studio.undoLastStroke()
                     Lesson.REDO -> Studio.redoLastStroke()
-                    Lesson.COLOR -> Studio.toggleSpatialPalette3D()
+                    Lesson.COLOR -> Studio.setSpatialPalette3DVisible(!openingPalette && !inPalette)
                     Lesson.WIDTH -> Studio.openLessonShelf(0)
                     Lesson.SHAPE -> Studio.openLessonShelf(1)
                     Lesson.FILL -> {

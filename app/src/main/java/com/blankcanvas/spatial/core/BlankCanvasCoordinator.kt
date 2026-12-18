@@ -67,6 +67,7 @@ import com.blankcanvas.spatial.core.paint.PaintOwner
 import com.blankcanvas.spatial.core.paint.PaintSnapshot
 import com.blankcanvas.spatial.core.paint.PaintSnapshotStorage
 import com.blankcanvas.spatial.core.paint.WorkLibrary
+import com.blankcanvas.spatial.core.paint.ProjectImports
 import com.blankcanvas.spatial.core.paint.ArtBoard
 import com.blankcanvas.spatial.core.paint.BoardDesk
 import com.blankcanvas.spatial.core.paint.BoardImages
@@ -1620,7 +1621,11 @@ object BlankCanvasCoordinator {
 
     private val paletteWarmup = PaletteWarmupTimer(mainScope, tour.state)
     private var paletteBuild: Job? = null
-    private var paletteRequested = false
+    private val _paletteOpening = MutableStateFlow(false)
+    val paletteOpening: StateFlow<Boolean> = _paletteOpening.asStateFlow()
+    private var paletteRequested: Boolean
+        get() = _paletteOpening.value
+        set(value) { _paletteOpening.value = value }
     private var audioLoad: Job? = null
 
     private fun preparePalette() {
@@ -1634,7 +1639,11 @@ object BlankCanvasCoordinator {
                 spatialPalette3D.setActiveColor(_selectedColor.value)
                 Log.i("BlankCanvasPerf", "paletteReady warm=$warm waiting=$paletteRequested buildMs="+
                     (android.os.SystemClock.elapsedRealtime()-started))
-                if (paletteRequested) setSpatialPalette3DVisible(true)
+                if (paletteRequested) {
+                    // A view change can veto opening. Never leave a pending dock in that case.
+                    paletteRequested = false
+                    setSpatialPalette3DVisible(true)
+                }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -2689,6 +2698,12 @@ object BlankCanvasCoordinator {
         _statusBanner.value = if (show) "风格描边：已开启" else "风格描边：已关闭（纯净质感）"
     }
 
+    /** A newer panel request must also disarm an unfinished palette upload.
+     * The atlas may complete for the next use, but it no longer owns focus. */
+    internal fun dismissPaletteForPanel() {
+        if (paletteRequested || _isPalette3DVisible.value) setSpatialPalette3DVisible(false)
+    }
+
     fun toggleSpatialPalette3D() {
         setSpatialPalette3DVisible(!(_isPalette3DVisible.value || paletteRequested))
     }
@@ -2703,7 +2718,6 @@ object BlankCanvasCoordinator {
         if (paletteRequested) {
             paletteWarmup.cancel()
             preparePalette()
-            showWelcomeToast("正在准备色盘…", 1300)
             return
         }
         _isPalette3DVisible.value = allowShow
@@ -4341,41 +4355,60 @@ object BlankCanvasCoordinator {
 
     private var importSession=0L
     private var importRoom=""
-    fun pickerUnavailable() {
-        showWelcomeToast("系统未提供文件选择器，可从 Import 文件夹读取",3600L)
+    internal val projectImports = ProjectImports()
+
+    fun pickerUnavailable(request: Long = 0L) {
+        if (request == 0L) {
+            showWelcomeToast("无选择器，请从文件夹读取",3600L)
+        } else if (projectImports.finish(request, problem = ProjectImports.Problem.NO_PICKER)) {
+            showWelcomeToast("请从文件夹读取", 2400L)
+        }
     }
 
-    fun pickDocument(project:Boolean=false,background:Int=0,inbox:Boolean=false) {
-        val ctx=appContext ?: return
-        if(library.busy.value) return
+    fun pickDocument(project:Boolean=false,background:Int=0,inbox:Boolean=false): Long {
+        val ctx=appContext ?: return 0L
+        if(library.busy.value) return 0L
         checkpoint()
         importSession=workSession
         importRoom=library.roomKey
         val type=if(project) 1 else 0
-        StudioFiles.inbox(ctx)
+        val request = if (project) projectImports.begin() else 0L
+        if (!project) StudioFiles.inbox(ctx)
         if(inbox) {
             receiveDocument(type,background,{
-                val endings=if(project) setOf("bcp") else setOf("jpg","jpeg","png","webp")
-                StudioFiles.inbox(ctx).listFiles().orEmpty().filter { it.isFile && it.extension.lowercase() in endings }
-                    .maxWithOrNull(compareBy<java.io.File> { it.lastModified() }.thenBy { it.name })?.inputStream()
-            }, fromInbox=true) {}
-            return
+                if (project) {
+                    ProjectImports.newest(ctx.getExternalFilesDir(null))?.inputStream()
+                } else {
+                    val endings=setOf("jpg","jpeg","png","webp")
+                    StudioFiles.inbox(ctx).listFiles().orEmpty().filter { it.isFile && it.extension.lowercase() in endings }
+                        .maxWithOrNull(compareBy<java.io.File> { it.lastModified() }.thenBy { it.name })?.inputStream()
+                }
+            }, fromInbox=true, request=request) {}
+            return request
         }
         try {
             val picker=android.content.Intent(ctx,com.blankcanvas.spatial.platform.StudioPickerActivity::class.java)
-            picker.putExtra("kind",type).putExtra("slot",background).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            picker.putExtra("kind",type).putExtra("slot",background).putExtra("request",request)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(picker)
-        } catch(e:Exception) { pickerUnavailable() }
+        } catch(e:Exception) { pickerUnavailable(request) }
+        return request
     }
 
-    fun receiveDocument(type:Int,slot:Int,input:()->java.io.InputStream?,fromInbox:Boolean=false,done:()->Unit) {
+    fun receiveDocument(type:Int,slot:Int,input:()->java.io.InputStream?,fromInbox:Boolean=false,
+                        request:Long=0L,done:()->Unit) {
         val ctx=appContext
-        if(ctx==null || library.busy.value) { done();return }
+        if (type==1 && !projectImports.waiting(request)) { done();return }
+        if(ctx==null || library.busy.value) {
+            if (type==1) projectImports.finish(request,problem=ProjectImports.Problem.BUSY)
+            done();return
+        }
         val session=importSession
         val roomKey=importRoom
         library.busy.value=true
         galleryScope.launch {
             var photo:Pair<String,Float>?=null
+            var added:String?=null
             val result=runCatching {
                 val stream=input() ?: throw java.io.FileNotFoundException()
                 stream.use {
@@ -4383,6 +4416,7 @@ object BlankCanvasCoordinator {
                         val s=com.blankcanvas.spatial.core.paint.ProjectBundle.read(it,BoardImages.folder(ctx),
                             ctx.cacheDir,WorkLibrary.freshId())
                         library.accept(s)
+                        added=s.id
                     } else photo=BoardImages.store(ctx,it)
                 }
             }
@@ -4391,10 +4425,21 @@ object BlankCanvasCoordinator {
                 done()
                 val bitmap=photo
                 when {
+                    type==1 -> {
+                        val failure=result.exceptionOrNull()?.let { ProjectImports.failure(it,fromInbox) }
+                        if (projectImports.finish(request,added.takeIf { failure==null },failure)) {
+                            val message = when (failure) {
+                                null -> "已导入作品副本"
+                                ProjectImports.Problem.EMPTY -> "未找到 .bcp 工程"
+                                ProjectImports.Problem.UNREADABLE -> "请重新选择文件"
+                                else -> "导入未完成"
+                            }
+                            showWelcomeToast(message,2400)
+                        }
+                    }
                     result.exceptionOrNull() is java.io.FileNotFoundException ->
-                        showWelcomeToast(StudioFiles.missingFileHint(ctx.packageName,fromInbox,type==1),5000)
+                        showWelcomeToast(StudioFiles.missingFileHint(ctx.packageName,fromInbox,false),5000)
                     result.isFailure -> showWelcomeToast("导入失败，请检查文件类型和大小",3200)
-                    type==1 -> showWelcomeToast("工程已导入画廊，原作未更改",2700)
                     session!=workSession || roomKey!=library.roomKey || !_isSpaceLocked.value ||
                         _appMode.value!=AppMode.CREATIVE -> showWelcomeToast("画室已变化，请重新选择图片",2600)
                     bitmap!=null -> {

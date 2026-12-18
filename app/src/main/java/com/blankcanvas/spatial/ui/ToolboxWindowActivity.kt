@@ -174,10 +174,6 @@ fun ToolboxWindowContent(modifier: Modifier = Modifier, inStage:Boolean=false) {
     }
 }
 
-private fun summonPalette() {
-    Studio.setSpatialPalette3DVisible(true)
-}
-
 @Composable
 private fun ColumnScope.Drawing(locked: Boolean, mix: () -> Unit) {
     val color by Studio.selectedColor.collectAsState()
@@ -259,8 +255,11 @@ private fun ColumnScope.Drawing(locked: Boolean, mix: () -> Unit) {
                         onClick = { Studio.selectColor(swatch) })
                 }
             }
-            StudioKey("空间色盘",Modifier.fillMaxWidth().depthOffset(10.dp),active = true,
-                enabled = locked,icon = Glyph.Orbit,action = ::summonPalette)
+            val opening by Studio.paletteOpening.collectAsState()
+            StudioKey(if (opening) "取消打开" else "空间色盘",Modifier.fillMaxWidth().depthOffset(10.dp),
+                active = true,enabled = locked,icon = Glyph.Orbit) {
+                Studio.setSpatialPalette3DVisible(!opening)
+            }
             StudioKey("色轮与填色",Modifier.fillMaxWidth(),action = mix)
         }
     }

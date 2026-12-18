@@ -188,6 +188,7 @@ fun BlankCanvasStage() {
     val canvasOpacityMode by BlankCanvasCoordinator.canvasOpacityMode.collectAsState()
     val canUndo by BlankCanvasCoordinator.canUndo.collectAsState()
     val isPalette3DVisible by BlankCanvasCoordinator.isPalette3DVisible.collectAsState()
+    val paletteOpening by BlankCanvasCoordinator.paletteOpening.collectAsState()
 
     var spatialViewContent by remember { mutableStateOf<SpatialViewContent?>(null) }
 
@@ -437,6 +438,7 @@ fun BlankCanvasStage() {
             }
             when (command) {
                 is SpatialWindowCommand.OpenResultWindow -> {
+                    BlankCanvasCoordinator.dismissPaletteForPanel()
                     runCatching {
                         spatialNavigator.openWindowContainer(
                             id = WINDOW_RESULT_ID,
@@ -454,10 +456,7 @@ fun BlankCanvasStage() {
                 }
                 SpatialWindowCommand.OpenToolboxWindow -> {
                     BlankCanvasCoordinator.notifyUiInteraction(380L)
-                    // Auto-hide 3D Floating Palette so it never overlaps or blocks the Toolbox menu
-                    if (BlankCanvasCoordinator.isPalette3DVisible.value) {
-                        BlankCanvasCoordinator.setSpatialPalette3DVisible(false)
-                    }
+                    BlankCanvasCoordinator.dismissPaletteForPanel()
                     runCatching {
                         if (BlankCanvasCoordinator.isToolboxMounted) {
                             // Always force-resummon to current eye center when user explicitly taps "打开菜单"
@@ -503,9 +502,7 @@ fun BlankCanvasStage() {
                     runCatching {
                         if (BlankCanvasCoordinator.isToolboxMounted) {
                             if (BlankCanvasCoordinator.shouldResummonToolboxToCenter()) {
-                                if (BlankCanvasCoordinator.isPalette3DVisible.value) {
-                                    BlankCanvasCoordinator.setSpatialPalette3DVisible(false)
-                                }
+                                BlankCanvasCoordinator.dismissPaletteForPanel()
                                 spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                                 var waitedMs = 0L
                                 while (BlankCanvasCoordinator.isToolboxMounted && waitedMs < 480L) {
@@ -519,9 +516,7 @@ fun BlankCanvasStage() {
                                 spatialNavigator.closeWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                             }
                         } else {
-                            if (BlankCanvasCoordinator.isPalette3DVisible.value) {
-                                BlankCanvasCoordinator.setSpatialPalette3DVisible(false)
-                            }
+                            BlankCanvasCoordinator.dismissPaletteForPanel()
                             BlankCanvasCoordinator.recordToolboxSpawnPose()
                             spatialNavigator.openWindowContainer(WINDOW_TOOLBOX_ID, WINDOW_TOOLBOX_TAG)
                         }
@@ -1387,6 +1382,7 @@ fun BlankCanvasStage() {
                         val hint = when {
                             !isSpaceLocked && !BlankCanvasCoordinator.tracksRealRoom -> "正在载入房间"
                             !isSpaceLocked -> "环顾房间，扫描空间"
+                            creative && paletteOpening -> "正在准备色盘…"
                             handsHint -> if (!handsAllowed) "捏合点按 · 徒手需授权" else handStatus.label
                             boardTask!=null -> "按住拖动 · 松开确认"
                             armed -> targetName?.let { "点选 · $it" } ?: "点物件 · 再点这里取消"
@@ -1454,9 +1450,13 @@ fun BlankCanvasStage() {
                                 contentAlignment = Alignment.Center) {
                                 Mark(Glyph.Redo, if (redo) Pearl else Mist.copy(.42f))
                             }
-                            StudioKey(if (isPalette3DVisible) "收起" else "色盘", Modifier.width(68.dp),
-                                active = isPalette3DVisible, enabled = isSpaceLocked) {
-                                BlankCanvasCoordinator.toggleSpatialPalette3D()
+                            StudioKey(when {
+                                paletteOpening -> "取消"
+                                isPalette3DVisible -> "收起"
+                                else -> "色盘"
+                            }, Modifier.width(68.dp), active = isPalette3DVisible || paletteOpening,
+                                enabled = isSpaceLocked) {
+                                BlankCanvasCoordinator.setSpatialPalette3DVisible(!paletteOpening && !isPalette3DVisible)
                             }
                         }
                     }

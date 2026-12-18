@@ -7,6 +7,7 @@ import com.blankcanvas.spatial.core.BlankCanvasCoordinator as Studio
 
 /** Deliberately opened by the artist. No storage permission and no permanent URI grant. */
 class StudioPickerActivity: Activity() {
+    private val request get()=intent.getLongExtra("request",0L)
     private val kind get()=intent.getIntExtra("kind",0)
     private val board get()=intent.getIntExtra("slot",0)
     override fun onCreate(savedInstanceState:Bundle?) {
@@ -21,7 +22,7 @@ class StudioPickerActivity: Activity() {
             @Suppress("DEPRECATION")
             startActivityForResult(pick,71)
         } catch(e:Exception) {
-            Studio.pickerUnavailable()
+            Studio.pickerUnavailable(request)
             finish()
         }
     }
@@ -30,7 +31,11 @@ class StudioPickerActivity: Activity() {
         super.onActivityResult(requestCode,resultCode,data)
         val source=data?.data
         if(requestCode==71 && resultCode==RESULT_OK && source?.scheme=="content") {
-            Studio.receiveDocument(kind,board,{ contentResolver.openInputStream(source) }) { finish() }
-        } else finish()
+            Studio.receiveDocument(kind,board,{ contentResolver.openInputStream(source) },request=request) { finish() }
+        } else {
+            if (kind==1) Studio.projectImports.finish(request,
+                problem=com.blankcanvas.spatial.core.paint.ProjectImports.Problem.CANCELLED)
+            finish()
+        }
     }
 }
