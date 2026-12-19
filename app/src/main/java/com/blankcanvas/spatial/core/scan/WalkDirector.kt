@@ -40,7 +40,7 @@ internal class WalkDirector(private val nanoTime: () -> Long, private val room: 
     /** Room references are copied on the reader, outside of the render loop.
      * A rejected observation, an old centre pixel or a mere turn never checks
      * off a target. The response must be in the retained frame set. */
-    fun update(frames: List<DepthFrame>, p: DepthPose?, signal: WalkSignal): WalkWaypoint? {
+    fun update(frames: List<DepthFrame>, p: DepthPose?, signal: WalkSignal, offer: Boolean = true): WalkWaypoint? {
         if (p == null || !p.valid() || p.ms < 0 || signal == WalkSignal.LOCATING || frames.isEmpty()) {
             reset()
             return null
@@ -53,7 +53,7 @@ internal class WalkDirector(private val nanoTime: () -> Long, private val room: 
         if (pin == null) {
             // A quiet stop after a successful read is the time to offer a
             // distinct viewpoint. Never compete with a pending stereo capture.
-            if (now < next || signal != WalkSignal.COVERED || WalkCoach.heading(p) < 0) return null
+            if (!offer || now < next || signal != WalkSignal.COVERED || WalkCoach.heading(p) < 0) return null
             next = now + 750
             val geometry = room() ?: return null
             if (geometry.isEmpty()) return null

@@ -4834,7 +4834,7 @@ object BlankCanvasCoordinator {
         }
         if (walkCue.value != liveCue) walkCue.value = liveCue
         val point = waypoint?.takeIf { liveCue != null }
-        val aim = if (showGuide && waypoint == null) walk?.walkGuide?.takeIf { it.visible(pose, nowGuide) } else null
+        val aim = if (showGuide && liveCue == null) walk?.walkGuide?.takeIf { it.visible(pose, nowGuide) } else null
         val nextStep = aim?.step ?: WalkStep.NONE
         if (walkStep.value != nextStep) walkStep.value = nextStep
         scanWaveFx.update(

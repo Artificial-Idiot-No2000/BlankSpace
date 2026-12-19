@@ -1866,10 +1866,11 @@ private fun GuidedScanCompassBanner(
     val canUsePc = precision && walking && canLock
     var explainPc by remember(depth.serial, canUsePc) { mutableStateOf(false) }
     val ready = if (depth.enabled) canLock else guide.isReadyToLock
-    val tint = if (ready) CloudCrystalTokens.AccentEmerald else CloudCrystalTokens.AccentCyan
+    val complete = if (walking) depth.recommended(hasRoom) else ready
+    val tint = if (complete) CloudCrystalTokens.AccentEmerald else CloudCrystalTokens.AccentCyan
     val fallback = !depth.enabled && guide.showFallbackHint
-    // Only the system scan shows room coverage. For precision capture
-    // the bar represents minimum input requirements, never room coverage.
+    // WALK counts supported viewing tasks, never a percentage of surfaces.
+    // Reconstruction stays available independently of the recommended route.
     val live by BlankCanvasCoordinator.walkStep.collectAsState()
     val fresh = if (walking && aimVisible) rememberWalkFresh(depth) else false
     val spatial = if (walking && aimVisible) BlankCanvasCoordinator.walkCue.collectAsState() else null
@@ -1878,7 +1879,7 @@ private fun GuidedScanCompassBanner(
     val walk = remember(depth, hasRoom, canUsePc, notice, live, fresh, stereoOption, spatial) {
         derivedStateOf {
             depth.walkPlan(hasRoom, canUsePc, notice, if (fresh) live else WalkStep.NONE,
-                stereoOption, spatial?.value)
+                stereoOption, spatial?.value, fresh)
         }
     }.value
     val request = walk?.suggestion
@@ -1894,7 +1895,7 @@ private fun GuidedScanCompassBanner(
     val cue = walk?.visible(settled)
     val progress by animateFloatAsState(
         targetValue = when {
-            walking -> minOf(depth.count / 5f, depth.translated / 2f, 1f)
+            walking -> depth.walkFraction(hasRoom)
             depth.enabled -> minOf(depth.translated / 2f, 1f)
             else -> guide.progress.coerceIn(0f, 1f)
         },
@@ -1930,7 +1931,7 @@ private fun GuidedScanCompassBanner(
                     WalkCue.ACCEPTED -> CloudCrystalTokens.AccentEmerald
                     else -> tint
                 }
-                WalkMarker(cue?.mark ?: if (ready) WalkMark.DONE else WalkMark.AIM, markerTint)
+                WalkMarker(walk?.mark ?: cue?.mark ?: if (complete) WalkMark.DONE else WalkMark.AIM, markerTint)
             } else ScanCompassRing(guide.sectorCoverage, guide.activeSectorIndex, guide.progress, guide.isReadyToLock)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val title = when {
@@ -1941,7 +1942,7 @@ private fun GuidedScanCompassBanner(
                     guide.isReadyToLock -> "系统扫描  ·  可以进入画布"
                     else -> "系统扫描  ·  缓慢环顾房间"
                 }
-                val prompt = when {
+                val prompt = walk?.instruction ?: when {
                     (cue == WalkCue.ROLLING || cue == WalkCue.READY) && depth.walkDirections(fresh) != 0 ->
                         if (cue == WalkCue.ROLLING) "继续取景会择优更新 · 亮格仅代表看过的方向"
                         else "亮格是看过的方向 · 暗格可补扫，亮满也可能缺面"
@@ -2041,12 +2042,12 @@ private fun WalkAim() {
         CuePhase.MOVE -> Ice
         CuePhase.AIM, CuePhase.HOLD -> CloudCrystalTokens.AccentGold
         CuePhase.DONE -> CloudCrystalTokens.AccentEmerald
-        null -> if (hint.mayFinish) CloudCrystalTokens.AccentEmerald else Ice
+        null -> if (depth.recommended(room.chunkCount > 0)) CloudCrystalTokens.AccentEmerald else Ice
     }
     // The target is exactly at the physical centre, including when digit
     // counts grow or when a two-line instruction changes.
     Box(Modifier.size(226.dp, 156.dp), contentAlignment = Alignment.Center) {
-        WalkReticle(depth, step, cue, tint)
+        WalkReticle(depth, step, cue, tint, hint)
         Row(Modifier.align(Alignment.BottomCenter)
             .background(StudioGlass, RoundedCornerShape(15.dp))
             .border(1.dp,tint.copy(.5f), RoundedCornerShape(15.dp))
@@ -2054,7 +2055,7 @@ private fun WalkAim() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             if (cue?.showStationMap == true) StationMap(cue)
-            else if (hint.directions != 0) WalkDirections(hint.directions)
+            else if (hint.directions != 0 || hint.target >= 0) WalkDirections(hint.directions, hint.target)
             Column(if (cue != null) Modifier.width(150.dp) else Modifier,
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(hint.action, color = if (cue?.phase == CuePhase.DONE) tint else Pearl,
@@ -2067,13 +2068,13 @@ private fun WalkAim() {
 }
 
 @Composable
-private fun WalkDirections(directions: Int) {
+private fun WalkDirections(directions: Int, target: Int) {
     Canvas(Modifier.size(39.dp)) {
         val s = size.minDimension / 40f
         for (i in 0..7) {
             val captured = (directions and (1 shl i)) != 0
             drawArc(
-                color = if (captured) Ice else Color(0xff52647b),
+                color = if (i == target) CloudCrystalTokens.AccentGold else if (captured) Ice else Color(0xff52647b),
                 startAngle = -108f + i*45f, sweepAngle = 36f, useCenter = false,
                 topLeft = Offset(4f*s,4f*s), size = Size(32f*s,32f*s),
                 style = Stroke(width = 5f*s)
@@ -2087,9 +2088,10 @@ private fun WalkDirections(directions: Int) {
 }
 
 @Composable
-private fun WalkReticle(depth: DepthHint, step: WalkStep?, cue: ScanCue?, tint: Color) {
+private fun WalkReticle(depth: DepthHint, step: WalkStep?, cue: ScanCue?, tint: Color, hint: ViewfinderHint) {
     val direction = when {
         cue != null -> cue.aimOffset()
+        hint.dx != 0 || hint.dy != 0 -> Offset(hint.dx.toFloat(),hint.dy.toFloat())
         step == WalkStep.LEFT -> Offset(-1f, 0f)
         step == WalkStep.RIGHT -> Offset(1f, 0f)
         else -> Offset.Zero

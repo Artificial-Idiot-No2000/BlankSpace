@@ -15,7 +15,8 @@ internal enum class WalkCue(val line: String, val mark: WalkMark, val dwellMs: L
     FIND_STATION("青圈是建议站位 · 不方便移动可跳过", WalkMark.STATION),
     RING("白色准星指向正前方，金环标出补扫目标", WalkMark.AIM),
     WAIT_FOR_VIEW("金环转绿时，这个视角才被采纳", WalkMark.STILL),
-    ACCEPTED("进度条显示最低取景要求 · 可按需补看细节", WalkMark.DONE),
+    ACCEPTED("已收下这一处 · 继续下一处取景", WalkMark.DONE),
+    TOUR("按准星下的提示继续取景", WalkMark.AIM),
     PICK("对准想画的桌沿或椅背，在视野中央停一秒", WalkMark.AIM),
     SHIFT("双脚站稳，身旁有空位再轻轻侧倾，保持对准", WalkMark.SIDE),
     LEAN("看住金色圆环，站稳且身旁有空位再轻轻侧倾", WalkMark.SIDE),
@@ -54,6 +55,8 @@ internal data class WalkPlan(
     val base: WalkCue,
     val suggestion: WalkCue?,
     val note: String,
+    val instruction: String? = null,
+    val mark: WalkMark? = null,
 ) {
     // Immediately retire a stale arrow. Changing counters alone never
     // restart the dwell timer, and no previous recording can supply a cue.
@@ -76,7 +79,7 @@ private fun DepthHint.unseenSide(): WalkCue? {
 
 internal fun DepthHint.walkPlan(
     hasRoom: Boolean, canUsePc: Boolean, notice: String?, live: WalkStep = WalkStep.NONE,
-    stereoOption: Boolean = true, cue: ScanCue? = null,
+    stereoOption: Boolean = true, cue: ScanCue? = null, fresh: Boolean = true,
 ): WalkPlan? {
     if (!enabled || mode != DetailMode.WALK) return null
     val stopped = unavailable
@@ -138,6 +141,11 @@ internal fun DepthHint.walkPlan(
         stereo && spatial != null -> "AI 双目已开，暂未拍到"
         stereo -> "AI 双目已开，暂未拍到  ·  在约一米处停稳"
         else -> cameraNote(notice, stereoOption)
+    }
+    coveragePrompt(hasRoom, fresh)?.let { mode ->
+        if (spatial == null) return WalkPlan(mode.title, WalkCue.TOUR, null, note,
+            mode.instruction, mode.mark)
+        return WalkPlan(mode.title, action, null, note)
     }
     return WalkPlan(title, action, suggestion, note)
 }

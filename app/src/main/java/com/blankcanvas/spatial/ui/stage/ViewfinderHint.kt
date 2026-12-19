@@ -13,6 +13,7 @@ import kotlin.math.abs
 internal data class ViewfinderHint(
     val action: String, val detail: String, val mayFinish: Boolean, val directions: Int,
     val cue: ScanCue? = null,
+    val target: Int = -1, val dx: Int = 0, val dy: Int = 0,
 )
 
 // This is the renderer's live cue. It expires independently of the old
@@ -88,6 +89,10 @@ internal fun DepthHint.viewfinderHint(
     if (!enabled || mode != DetailMode.WALK || unavailable) return null
     val finish = ready && hasRoom
     displayCue(cue, hasRoom)?.let { return it.caption(finish) }
+    coveragePrompt(hasRoom, fresh)?.let { task ->
+        return ViewfinderHint(task.action, task.detail, finish, task.mask,
+            target = task.target, dx = task.dx, dy = task.dy)
+    }
     val guide = walkGuide
     val sector = guide?.heading?.takeIf { fresh && it in 0..7 }
     val bit = if (sector != null) 1 shl sector else 0

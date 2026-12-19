@@ -17,7 +17,8 @@ internal data class DepthHint(
     // Accepted depth headings only. No inference about surface completeness.
     val walkHeading:Int=-1,val walkSeen:Int=0,val walkSignal:WalkSignal=WalkSignal.ACTIVE,
     val walkGuide:WalkGuide?=null,
-    val waypoint: WalkWaypoint? = null
+    val waypoint: WalkWaypoint? = null,
+    val coverage: WalkCoverage? = null
 ) {
     val rollingWalk get()=mode==DetailMode.WALK && count>=DepthBursts.WALK_LIMIT
     // A full stationary or local capture stops reading. WALK keeps replacing views.
@@ -108,19 +109,32 @@ internal class DepthCapture(
             val aimAfter=SystemClock.elapsedRealtime()+if(mode.local) 1600L else 0L
             val walking=mode==DetailMode.WALK
             val coach = if (walking) WalkCoach() else null
+            val progress = if (walking) WalkProgress() else null
             val director = if (walking && guidanceRoom != null) WalkDirector(guidanceRoom) else null
             var observed: DepthPose? = null
             fun show(msg:String,unavailable:Boolean=false,signal:WalkSignal=WalkSignal.ACTIVE) {
                 val views = if (walking && !unavailable) scan.snapshot() else emptyList()
-                val guide = if (unavailable) null else coach?.update(views, observed, signal, scan.translated)
-                val waypoint = if (unavailable) null else director?.update(views, observed, signal)
+                val coverage = if (unavailable) null else progress?.update(views, observed, signal)
+                val touring = coverage != null && scan.count >= 5 && scan.translated >= 2
+                // A global bearing must not fight a local measurement cue.
+                // Keep a pinned detail until verified, but defer new ones
+                // while turning through the room or looking down.
+                val guide = when {
+                    unavailable -> null
+                    touring && coverage != null -> WalkGuide(observed?.ms ?: -1L, coverage.heading,
+                        coverage.seen, levelSeen = coverage.level, downSeen = coverage.down)
+                    else -> coach?.update(views, observed, signal, scan.translated)
+                }
+                val waypoint = if (unavailable || coverage?.stage == WalkStage.DONE) null else
+                    director?.update(views, observed, signal,
+                        offer = !touring || coverage?.task == WalkTask.PAIR)
                 synchronized(gate) {
                     if (current===scan) {
                         val pending=scan.count==0 && continuity.pending!=null
                         hint.value=hint.value.copy(count=scan.count,help=msg,pending=pending,
                             translated=scan.translated,unavailable=unavailable,
                             walkHeading=guide?.heading ?: -1,walkSeen=guide?.seen ?: 0,walkGuide=guide,
-                            waypoint=waypoint, walkSignal=if(walking) signal else WalkSignal.ACTIVE,
+                            waypoint=waypoint, coverage=coverage, walkSignal=if(walking) signal else WalkSignal.ACTIVE,
                             stats=CaptureStats(reads,scan.repeated+priorStats.repeated,
                                 scan.rejected+priorStats.rejected,motion,noPose,late,stereoReads,stereoFrames,checkedTables,seenTables,
                                 scan.replaced,scan.capacityRejected))
