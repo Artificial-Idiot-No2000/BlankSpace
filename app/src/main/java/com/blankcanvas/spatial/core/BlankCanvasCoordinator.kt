@@ -4865,7 +4865,7 @@ object BlankCanvasCoordinator {
             (!walk.ready || _scanGuideState.value.chunkCount > 0) &&
             !isToolboxMounted && !isResultMounted && !permissionPanelOpen.value && !wheelOpen.value &&
             !console.value && !tour.overlay && walk.walkSignal != WalkSignal.LOCATING &&
-            walk.walkSignal != WalkSignal.WAITING
+            walk.walkSignal != WalkSignal.WAITING && walk.walkSignal != WalkSignal.NOT_RETAINED
         val waypoint = if (showGuide && trackedRoom != null && !trackedRoom.personInScan &&
             _scanGuideState.value.chunkCount > 0) walk?.waypoint else null
         val liveCue = waypoint?.read(pose, nowGuide)?.takeUnless {

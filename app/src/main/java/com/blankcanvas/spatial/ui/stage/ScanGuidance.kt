@@ -53,7 +53,18 @@ internal fun DepthHint.roomToolPrompt(hasRoom: Boolean): String = when {
     !enabled -> "开启行走精扫，看向桌沿或椅背"
     needsRetake -> "取景已满，点「重新取景」后再侧移"
     needsQuickScan || ready && !hasRoom -> capturePrompt(hasRoom)
-    ready && mode == DetailMode.WALK -> "已有 $count 个视角，可选本机或电脑重建"
+    ready && mode == DetailMode.WALK -> {
+        // No world rings or head-relative arrows are visible in this menu.
+        val next = when {
+            unavailable || coverage == null -> "已有 $count 个视角"
+            recommended(hasRoom) -> coverage.phaseLabel
+            walkSignal == WalkSignal.LOCATING -> "站稳，等待定位"
+            walkSignal == WalkSignal.WAITING -> "停稳，或换个角度"
+            walkSignal == WalkSignal.HOLD -> "放慢转头，先站稳"
+            else -> coverage.phaseLabel
+        }
+        "$next · 可选本机或电脑重建"
+    }
     ready -> "已有 $count 个视角，可用本机重建"
     walkSignal == WalkSignal.LOCATING -> WalkCue.LOCATE.line
     walkSignal == WalkSignal.WAITING -> WalkCue.WAIT.line

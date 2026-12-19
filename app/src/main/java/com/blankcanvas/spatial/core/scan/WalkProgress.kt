@@ -1,5 +1,6 @@
 package com.blankcanvas.spatial.core.scan
 
+import java.lang.ref.WeakReference
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.roundToInt
@@ -8,11 +9,12 @@ internal enum class WalkStage { LEVEL, DOWN, PAIR, DONE }
 internal enum class WalkTask { WAIT, LEFT, RIGHT, LEVEL, DOWN, HOLD, PAIR, DONE }
 
 /** Eight compass bits, clockwise from -Z. No coordinates or claims of a reconstructed surface.
- * A target is a viewing sector only. yawDeg is one head turn, positive to the right. */
+ * A target is a viewing sector only. Positive steps are right (yaw) or up (pitch). */
 internal data class WalkCoverage(
     val seen: Int = 0, val level: Int = 0, val down: Int = 0, val paired: Int = 0,
     val heading: Int = -1, val target: Int = -1, val yawDeg: Int = 0,
     val stage: WalkStage = WalkStage.LEVEL, val task: WalkTask = WalkTask.WAIT,
+    val pitchDeg: Int = 0,
 ) {
     val levelCount get() = level.countOneBits()
     val downCount get() = ((down or (down ushr 1)) and 0x55).countOneBits()
@@ -32,17 +34,46 @@ internal class WalkProgress {
     private var stalled = -1L
     private var offset = 0
 
-    fun update(frames: List<DepthFrame>, pose: DepthPose?, signal: WalkSignal): WalkCoverage {
-        val heading = WalkCoach.heading(pose)
-        val now = pose?.ms ?: -1L
-        var seen = 0
-        var level = 0
-        var down = 0
-        var paired = 0
-        var near = 0
-        var nearDown = 0
+    // DepthBursts keeps accepted samples immutable. Repeated snapshots share
+    // frame identities, but a same-count replacement or a stereo refresh may
+    // change any slot. A discarded depth/RGB buffer must not be kept alive.
+    private val retained = arrayOfNulls<WeakReference<DepthFrame>>(tags.size)
+    private var size = 0
+    private var checkedAt = -1L
+    private var seen = 0
+    private var level = 0
+    private var down = 0
+    private var paired = 0
+    private var near = 0
+    private var nearDown = 0
+
+    private fun refresh(frames: List<DepthFrame>, now: Long) {
         val start = maxOf(0,frames.size-tags.size)
-        for (i in start until frames.size) {
+        val count = frames.size-start
+        var reuse = if (count >= size) size else 0
+        for (k in 0 until count) {
+            val f = frames[start+k]
+            if (retained[k]?.get() !== f) {
+                retained[k] = WeakReference(f)
+                if (k < size) reuse = 0
+            } else if ((now >= 0 && f.pose.ms > now) != (checkedAt >= 0 && f.pose.ms > checkedAt)) {
+                reuse = 0
+            }
+        }
+        for (k in count until size) retained[k] = null
+        size = count
+        checkedAt = now
+        // Only an unchanged prefix can be reused. The original vote loop
+        // below already checks each appended frame against all earlier ones.
+        if (reuse == 0) {
+            seen = 0
+            level = 0
+            down = 0
+            paired = 0
+            near = 0
+            nearDown = 0
+        }
+        for (i in start+reuse until frames.size) {
             tags[i-start] = 0
             val f = frames[i]
             val h = WalkCoach.heading(f.pose)
@@ -71,6 +102,12 @@ internal class WalkProgress {
                 }
             }
         }
+    }
+
+    fun update(frames: List<DepthFrame>, pose: DepthPose?, signal: WalkSignal): WalkCoverage {
+        val heading = WalkCoach.heading(pose)
+        val now = pose?.ms ?: -1L
+        refresh(frames,now)
         val base = WalkCoverage(seen,level,down,paired,heading)
         val stage = when {
             level != 255 -> WalkStage.LEVEL
@@ -84,10 +121,23 @@ internal class WalkProgress {
         }
         phase = stage
         previous = now
-        if (pose == null || heading < 0 || now < 0 ||
-            (signal != WalkSignal.ACTIVE && signal != WalkSignal.COVERED)) {
+        val revisit = signal == WalkSignal.COVERED || signal == WalkSignal.NOT_RETAINED
+        if (pose == null || now < 0 || (!revisit && signal != WalkSignal.ACTIVE)) {
             goal = -1
             return base.copy(stage=stage)
+        }
+        // Head-relative steps like yaw. At a steep tilt recover the horizon
+        // first. A roll, invalid basis or lost tracking gives no arrow.
+        fun pitchStep(to: Int): Int {
+            val f = pose.forward
+            val degrees = Math.toDegrees(atan2(f.y.toDouble(), kotlin.math.hypot(f.x, f.z).toDouble()))
+            return (to - degrees).roundToInt().coerceIn(-30,30)
+        }
+        if (heading < 0) {
+            goal = -1
+            val steep = pose.valid() && pose.up.y >= 0f && abs(pose.right.y) <= .35f &&
+                abs(pose.forward.y) >= .85f
+            return base.copy(stage=stage,pitchDeg=if (steep) pitchStep(0) else 0)
         }
         if (stage == WalkStage.DONE) return base.copy(stage=stage,task=WalkTask.DONE)
         // Spread downward views around the room: 0/1, 2/3, 4/5 and 6/7.
@@ -122,7 +172,7 @@ internal class WalkProgress {
         // exact pose. After a dwell, try another ray in the SAME sector. A
         // turn never counts as progress without a measured replacement.
         if (heading != goal) offset = 0
-        if (stage == WalkStage.PAIR || !pitchOK || signal != WalkSignal.COVERED ||
+        if (stage == WalkStage.PAIR || !pitchOK || !revisit ||
             abs(delta+offset) > (if (offset == 0) 11.0 else 3.0)) {
             stalled = -1L
         } else if (stalled < 0) {
@@ -143,7 +193,12 @@ internal class WalkProgress {
             stage == WalkStage.PAIR -> WalkTask.PAIR
             else -> WalkTask.HOLD
         }
-        return base.copy(stage=stage,target=goal,task=task)
+        val pitch = when (task) {
+            WalkTask.DOWN -> pitchStep(-25)
+            WalkTask.LEVEL -> pitchStep(0)
+            else -> 0
+        }
+        return base.copy(stage=stage,target=goal,task=task,pitchDeg=pitch)
     }
 
     private fun patch(f: DepthFrame, u: Int, v: Int): Float {
@@ -173,11 +228,17 @@ internal class WalkProgress {
         for (u in 72..88 step 8) {
             val z = patch(a,u,64)
             if (z !in .55f..2.65f) continue
-            val ray = lens.point(p,u.toFloat(),64f,z)-q.eye
-            val expected = ray.dot(q.forward)
+            // Preserve DepthLens.point's float operation order. Subtract
+            // the second eye last, especially at half-pixel rounding ties.
+            val tx = lens.dx(u.toFloat())*z
+            val ty = lens.dy(64f)*z
+            val rx = p.eye.x + p.forward.x*z + p.right.x*tx + p.up.x*ty - q.eye.x
+            val ry = p.eye.y + p.forward.y*z + p.right.y*tx + p.up.y*ty - q.eye.y
+            val rz = p.eye.z + p.forward.z*z + p.right.z*tx + p.up.z*ty - q.eye.z
+            val expected = rx*q.forward.x + ry*q.forward.y + rz*q.forward.z
             if (expected !in .45f..3f) continue
-            val x = lens.u(ray.dot(q.right),expected).roundToInt()
-            val y = lens.v(ray.dot(q.up),expected).roundToInt()
+            val x = lens.u(rx*q.right.x + ry*q.right.y + rz*q.right.z,expected).roundToInt()
+            val y = lens.v(rx*q.up.x + ry*q.up.y + rz*q.up.z,expected).roundToInt()
             val observed = patch(b,x,y)
             if (abs(observed-expected) <= .04f+.03f*expected && ++agree >= 2) return true
         }

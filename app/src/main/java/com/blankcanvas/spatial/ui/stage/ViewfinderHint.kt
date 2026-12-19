@@ -21,7 +21,7 @@ internal data class ViewfinderHint(
 internal fun DepthHint.displayCue(cue: ScanCue?, hasRoom: Boolean): ScanCue? {
     if (cue == null || !enabled || mode != DetailMode.WALK || unavailable ||
         !hasRoom || walkSignal == WalkSignal.LOCATING ||
-        walkSignal == WalkSignal.WAITING) return null
+        walkSignal == WalkSignal.WAITING || walkSignal == WalkSignal.NOT_RETAINED) return null
     if (walkSignal == WalkSignal.HOLD && (cue.phase == CuePhase.MOVE || cue.phase == CuePhase.AIM)) return null
     if (cue.phase == CuePhase.MOVE && !cue.hasStation) return null
     return cue

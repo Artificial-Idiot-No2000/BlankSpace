@@ -7,7 +7,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal enum class WalkSignal { ACTIVE, HOLD, LOCATING, COVERED, WAITING }
+internal enum class WalkSignal { ACTIVE, HOLD, LOCATING, COVERED, WAITING, NOT_RETAINED }
+
+// Only a valid read declined by makeRoom may advance the *instructions*.
+// A repeat, slow read or empty depth never refreshes a directional cue.
+internal fun DepthBursts.walkRejection(before: Int): WalkSignal =
+    if (capacityRejected > before) WalkSignal.NOT_RETAINED else WalkSignal.WAITING
 
 internal data class DepthHint(
     val enabled:Boolean=false,val count:Int=0,val help:String="",val pending:Boolean=false,
@@ -116,9 +121,10 @@ internal class DepthCapture(
                 val views = if (walking && !unavailable) scan.snapshot() else emptyList()
                 val coverage = if (unavailable) null else progress?.update(views, observed, signal)
                 val touring = coverage != null && scan.count >= 5 && scan.translated >= 2
-                // A global bearing must not fight a local measurement cue.
-                // Keep a pinned detail until verified, but defer new ones
-                // while turning through the room or looking down.
+                // Only a measured target consistent with the next requested
+                // bearing may replace the compass during LEVEL or DOWN.
+                val bearing = coverage?.takeIf { touring &&
+                    (it.stage == WalkStage.LEVEL || it.stage == WalkStage.DOWN) }
                 val guide = when {
                     unavailable -> null
                     touring -> WalkGuide(observed?.ms ?: -1L, coverage.heading,
@@ -127,7 +133,8 @@ internal class DepthCapture(
                 }
                 val waypoint = if (unavailable || coverage?.stage == WalkStage.DONE) null else
                     director?.update(views, observed, signal,
-                        offer = !touring || coverage?.task == WalkTask.PAIR)
+                        offer = !touring || bearing != null || coverage?.task == WalkTask.PAIR,
+                        bearing = bearing)
                 synchronized(gate) {
                     if (current===scan) {
                         val pending=scan.count==0 && continuity.pending!=null
@@ -288,6 +295,7 @@ internal class DepthCapture(
                 val stereoState=hint.value
                 val retry=moving && stereoState.stereo && scan.canRefresh(first,stereoState.stereoEnabledAt) && now-start<=80 &&
                     pixels.count(DepthFrame::usable)>=DepthFrame.COUNT/10 && scan.freshForPair(pixels)
+                val priorCapacityRejected=scan.capacityRejected
                 val accepted=retry || scan.push(input,after,now-start)
                 if(!moving && scan.count==0 && continuity.pending==null) {
                     continuity.read(now,pixels,first)
@@ -405,9 +413,9 @@ internal class DepthCapture(
                         show(hint.value.help)
                     }
                 } else if(walking) {
-                    // Repeats, rejected reads and insufficient valid depth must
-                    // not keep refreshing an old directional suggestion.
-                    show("等待深度更新 · 请停稳",signal=WalkSignal.WAITING)
+                    val signal=scan.walkRejection(priorCapacityRejected)
+                    show(if (signal == WalkSignal.NOT_RETAINED) "保留原有视角 · 换个角度补看"
+                        else "等待深度更新 · 请停稳",signal=signal)
                 } else if(scan.missedTarget!=missed) {
                     show(if(item) "请俯视桌上物件，保持约半米距离" else "未看清目标 · 对准近处物体中央")
                 } else if(scan.count==0 && scan.missedTarget>0 && scan.settling==previousSettling) {

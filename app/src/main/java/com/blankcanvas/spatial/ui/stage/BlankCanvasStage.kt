@@ -2097,7 +2097,8 @@ private fun WalkReticle(depth: DepthHint, step: WalkStep?, cue: ScanCue?, tint: 
         else -> Offset.Zero
     }
     val hold = depth.walkSignal != com.blankcanvas.spatial.core.scan.WalkSignal.ACTIVE &&
-        depth.walkSignal != com.blankcanvas.spatial.core.scan.WalkSignal.COVERED
+        depth.walkSignal != com.blankcanvas.spatial.core.scan.WalkSignal.COVERED &&
+        depth.walkSignal != com.blankcanvas.spatial.core.scan.WalkSignal.NOT_RETAINED
     val accent = when {
         cue?.phase == CuePhase.AIM -> Pearl
         cue != null -> tint
