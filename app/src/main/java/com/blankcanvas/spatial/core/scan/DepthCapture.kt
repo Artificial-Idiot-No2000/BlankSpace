@@ -121,7 +121,7 @@ internal class DepthCapture(
                 // while turning through the room or looking down.
                 val guide = when {
                     unavailable -> null
-                    touring && coverage != null -> WalkGuide(observed?.ms ?: -1L, coverage.heading,
+                    touring -> WalkGuide(observed?.ms ?: -1L, coverage.heading,
                         coverage.seen, levelSeen = coverage.level, downSeen = coverage.down)
                     else -> coach?.update(views, observed, signal, scan.translated)
                 }

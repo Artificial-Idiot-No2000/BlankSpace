@@ -67,6 +67,10 @@ class PaintGunController {
     private var initialized = false
     private var targetVisible = true
     internal var tracked = true
+        set(value) {
+            if (!value) penFeedback.reset()
+            field = value
+        }
     private var visibilityScale = 1f
     private var hiddenLastFrame = false
     private var lastScale = Float.NaN
@@ -94,6 +98,10 @@ class PaintGunController {
     private var lastTool = HandTool.GUN
     private var lastHand = false
     private var handTool = HandTool.GUN
+    private var directFinger = false
+    internal val usingSurfaceFinger get() = tracked && directFinger && handTool == HandTool.FINGER
+    internal fun fingerSample(before: Int, after: Int, blocked: Boolean) =
+        penFeedback.fingerSample(before,after,blocked)
     internal val usingPen get() = tracked && handTool == HandTool.PEN
     internal val contactReach get() = handTool.reach
     internal val castLimit get() = if (tracked && contactReach > 0f) contactReach + NibContact.LIFT else 12f
@@ -227,6 +235,7 @@ class PaintGunController {
         source: GunHoldSource,
         eyeOrigin: Vec3f? = null,
     ) {
+        directFinger = false
         handTool = HandTool.GUN
         holdSource = source
         val fwdVec = rotation.rotateVector(Vector3(0f, 0f, -1f))
@@ -263,9 +272,11 @@ class PaintGunController {
     }
 
     /** Use the tracked joint axis before the decorative barrel, including near boards. */
-    internal fun updateHandPose(pose: HandBarrel, rotation: Quat, left: Boolean) {
+    internal fun updateHandPose(pose: HandBarrel, rotation: Quat, left: Boolean, surfaceFinger: Boolean = false) {
         val source = if (left) GunHoldSource.HAND_LEFT else GunHoldSource.HAND_RIGHT
-        if (source != holdSource || handTool != pose.tool) penFeedback.reset()
+        val finger = surfaceFinger && pose.tool == HandTool.FINGER
+        if (source != holdSource || handTool != pose.tool || directFinger != finger) penFeedback.reset()
+        directFinger = finger
         holdSource = source
         handTool = pose.tool
         gunPosition = pose.position
@@ -360,8 +371,8 @@ class PaintGunController {
         }
 
         val distance = if (hitPoint == null) Float.NaN else sqrt(hitPoint.distanceSquaredTo(muzzleOrigin))
-        val cue = penFeedback.update(usingPen && !hideGun && penSurface,
-            penHeld, distance, castLimit, dt)
+        val cue = penFeedback.update((usingPen || usingSurfaceFinger) && !hideGun && penSurface,
+            penHeld, distance, castLimit, dt, finger = usingSurfaceFinger)
         showPenCue(cue)
         val direct = contactReach > 0f
         // Shorten a hand-held model as it approaches a wall. The picking axis stays fixed.

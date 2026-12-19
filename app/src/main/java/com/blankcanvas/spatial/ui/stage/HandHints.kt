@@ -32,8 +32,8 @@ internal fun handToolHint(tool: HandTool, space: PaintSpace, compact: Boolean = 
         StrokeGesture.TOUCH -> when {
             tool == HandTool.PEN && compact -> "轻触绿点落笔，红环抬起"
             tool == HandTool.PEN -> "伸食指，笔尖轻触 · 绿点落笔，红环先抬起再碰"
-            compact -> "伸食指 · 轻触落笔"
-            else -> "伸食指，收拢后三指 · 用${tool.title}轻触画面"
+            compact -> "轻触绿点落笔，红环抬起"
+            else -> "收拢后三指，指尖轻触 · 绿点落笔，红环先抬起再碰"
         }
     }
 

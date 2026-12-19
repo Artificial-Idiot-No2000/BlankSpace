@@ -4,6 +4,7 @@ import com.blankcanvas.spatial.core.gun.Digit
 import com.blankcanvas.spatial.core.gun.GunHand
 import com.blankcanvas.spatial.core.gun.HandBarrel
 import com.blankcanvas.spatial.core.gun.HandPainter
+import com.blankcanvas.spatial.core.gun.NibProbe
 import com.blankcanvas.spatial.core.gun.PaletteGunPress
 import com.blankcanvas.spatial.core.gun.WristShortcuts
 import com.blankcanvas.spatial.core.gun.HandTool
@@ -55,12 +56,13 @@ internal class TrackedFingers {
     private val right = HandPainter()
     private val trayPress = PaletteGunPress()
     private var preparingUntil = 0L
+    private var surfaceFinger = false
     private val leftAssist = AssistPinch()
     private val rightAssist = AssistPinch()
     private val shortcuts = WristShortcuts()
     private val touchL = com.blankcanvas.spatial.core.palette.TrayContact()
     private val touchR = com.blankcanvas.spatial.core.palette.TrayContact()
-    private val measure = Studio::handSurfaceDistance
+    private val measure = NibProbe(Studio::handSurface)
     private var leftHand: GunHand? = null
     private var rightHand: GunHand? = null
     private var leftWrist: Vec3f? = null
@@ -80,6 +82,7 @@ internal class TrackedFingers {
 
     private fun clearStrokes() {
         preparingUntil = 0L
+        surfaceFinger = false
         trayPress.clear()
         touchL.clear()
         touchR.clear()
@@ -127,6 +130,8 @@ internal class TrackedFingers {
         val mode = if (drawing) tool else HandTool.GUN
         val air = options.space == PaintSpace.AIR
         val hybrid = options.space == PaintSpace.HYBRID
+        // MIXED may also produce a FINGER barrel. Keep the original selection.
+        surfaceFinger = mode == HandTool.FINGER && options.space == PaintSpace.SURFACE
         if (guard > 0L) {
             if (drawing) {
                 left.prepareReleased(leftHand, now, mode, air, hybrid, leftWrist, measure)
@@ -213,6 +218,6 @@ internal class TrackedFingers {
 
     fun draw() {
         Studio.secondHand(assist != null, primary, assist)
-        Studio.trackHandGuns(l, r, Studio.controls.value.left)
+        Studio.trackHandGuns(l, r, Studio.controls.value.left, surfaceFinger)
     }
 }

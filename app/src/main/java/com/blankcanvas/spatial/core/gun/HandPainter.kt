@@ -63,11 +63,15 @@ internal class HandPainter {
     private var hybrid = false
     private var contactOwnsPress = false
     private var penApproach: Vec3f? = null
+    private var fingerClearance: NibTarget? = null
     private var compressedHit: Vec3f? = null
+    private var lastTarget: NibTarget? = null
 
     fun clear() {
         penApproach = null
+        fingerClearance = null
         compressedHit = null
+        lastTarget = null
         gun.clear()
         aim.clear()
         nib.clear()
@@ -86,6 +90,7 @@ internal class HandPainter {
         val pose = track(hand, now, tool, airOnly, allowAir, wrist, measure = measure)
         // A partial warm-up during the UI guard cannot prime a later contact.
         penApproach = null
+        fingerClearance = null
         if (gun.triggerClosing || nib.touching || pose?.firing == true) clear()
     }
 
@@ -94,6 +99,22 @@ internal class HandPainter {
     private fun samePenTarget(from: Vec3f, point: Vec3f, direction: Vec3f): Boolean {
         val change = point - from
         return change.lengthSquared() <= .0016f && kotlin.math.abs(change.dot(direction)) <= .012f
+    }
+
+    // A slanted index approaching perpendicular to a sheet moves the ray hit
+    // along it. Allow that motion only if the measured pad really moved closer.
+    private fun sameFingerPlane(from: NibTarget?, to: NibTarget?, probe: NibProbe?): Boolean {
+        if (from == null || to == null || probe == null ||
+            from.face.group != to.face.group || from.face.board != to.face.board ||
+            from.point.distanceSquaredTo(to.point) > .0016f ||
+            from.face.normal.dot(to.face.normal) < .995f || !to.nearPlane(from)) return false
+        val before = (from.point-from.origin).normalized()
+        val current = (to.point-to.origin).normalized()
+        val normal = from.face.normal
+        if (before.dot(current) < .995f || -before.dot(normal) * (from.face.distance-FINGER_DEPTH) < .012f)
+            return false
+        val tipMotion = (to.origin-from.origin) + (current-before)*FINGER_DEPTH
+        return tipMotion.dot(normal) <= -.005f && to.continues(from,probe,true)
     }
 
     fun track(
@@ -120,16 +141,30 @@ internal class HandPainter {
             // The first 75 ms can contain the entire approach. Remember a
             // measured front clearance only, never a press or its dwell time.
             val before = penApproach
+            val clearance = fingerClearance
+            fingerClearance = null
+            val prior = lastTarget
+            lastTarget = null
             penApproach = null
             compressedHit = null
             if (gun.preparing && (surfaceFinger || tool == HandTool.PEN && !airOnly)) {
                 val d = hand.index.chord.normalized()
                 val o = hand.index.tip - d * FINGER_DEPTH
-                val distance = measure(o, d, tool.reach + NibContact.APPROACH)
+                val limit = tool.reach + NibContact.APPROACH
+                val probe = measure as? NibProbe
+                val target = probe?.target(o, d, limit)
+                val distance = if (probe != null) target?.face?.distance else measure(o, d, limit)
                 if (distance != null && distance - tool.reach in NibContact.MIN_GAP..NibContact.APPROACH) {
                     val point = o + d * distance
-                    penApproach = if (distance - tool.reach > NibContact.LIFT) point
-                        else before?.takeIf { samePenTarget(it, point, d) }
+                    val clear = distance - tool.reach > NibContact.LIFT
+                    penApproach = if (clear) point else before?.takeIf {
+                        (samePenTarget(it,point,d) || sameFingerPlane(clearance,target,probe)) &&
+                            (probe == null || prior != null && target?.continues(prior,probe,false) == true)
+                    }
+                    if (penApproach != null) {
+                        lastTarget = target
+                        if (surfaceFinger) fingerClearance = if (clear) target else clearance
+                    }
                 }
             }
             aim.clear()
@@ -138,19 +173,39 @@ internal class HandPainter {
             result = null
             return null
         }
-        val gap = if (tool == HandTool.GUN || airOnly) null else measure(pose.origin, pose.direction, tool.reach + NibContact.APPROACH)
-            ?.minus(tool.reach)
+        val limit = tool.reach + NibContact.APPROACH
+        val probe = measure as? NibProbe
+        val prior = lastTarget
+        val directCast = tool != HandTool.GUN && !airOnly
+        val target = if (directCast) probe?.target(pose.origin, pose.direction, limit) else null
+        lastTarget = target
+        val gap = when {
+            !directCast -> null
+            probe != null -> target?.face?.distance
+            else -> measure(pose.origin, pose.direction, limit)
+        }?.minus(tool.reach)
+        val changedFace = probe != null && target != null && prior != null && gap != null && gap <= NibContact.LIFT &&
+            !target.continues(prior, probe, nib.touching)
         val before = penApproach
         penApproach = null
         val approached = before != null && gap != null &&
-            samePenTarget(before, pose.origin + pose.direction * (tool.reach + gap), pose.direction)
+            (samePenTarget(before, pose.origin + pose.direction * (tool.reach + gap), pose.direction) ||
+                sameFingerPlane(fingerClearance,target,probe))
+        fingerClearance = null
         val pen = tool == HandTool.PEN
         val previous = compressedHit
         val point = if (pen && gap != null && gap < 0f)
             pose.origin + pose.direction * (tool.reach + gap) else null
-        val discontinuity = point != null && gap != null && gap < NibContact.MIN_GAP &&
-            (previous == null || !samePenTarget(previous, point, pose.direction))
-        val touch = nib.update(if (discontinuity) null else gap, now, pen, approached)
+        // A measured surface supplies the actual depth axis. Preserve the 40 mm travel
+        // limit and the stricter ray-axis fallback when only a distance is available.
+        val discontinuity = when {
+            point == null || gap == null || gap >= NibContact.MIN_GAP -> false
+            previous == null || point.distanceSquaredTo(previous) > .0016f -> true
+            samePenTarget(previous, point, pose.direction) -> false
+            target == null || prior == null || probe == null -> true
+            else -> !target.nearPlane(prior) && !target.followsProp(prior, probe)
+        }
+        val touch = nib.update(if (changedFace || discontinuity) null else gap, now, pen, approached)
         compressedHit = if (touch) point else null
         // Closing the thumb while touching a board must not shoot past its edge on lift.
         contactOwnsPress = touch || contactOwnsPress && gun.triggerClosing
@@ -169,7 +224,8 @@ internal class HandPainter {
             // Exact touch uses the finger pad, never a delayed far-field estimate.
             aim.clear()
             pose.copy(tool = if (tool == HandTool.MIXED) HandTool.FINGER else tool,
-                firing = touch || (airOnly || allowAir && gap == null) && fire)
+                firing = touch || (airOnly || allowAir && gap == null) && fire,
+                contactPoint = if (touch && direct && !allowAir && !airOnly) target?.point else null)
         }
         return result
     }

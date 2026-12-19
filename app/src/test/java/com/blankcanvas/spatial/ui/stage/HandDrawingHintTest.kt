@@ -22,12 +22,17 @@ class HandDrawingHintTest {
         }
     }
 
-    @Test fun theContactGuideOnlyPromisesSurfaceFeedbackForThePen() {
+    @Test fun theContactGuideOnlyPromisesFeedbackForDirectSurfaceTips() {
         for (compact in listOf(false, true)) {
             val text = handToolHint(HandTool.PEN, PaintSpace.SURFACE, compact)
             assertTrue(text, "红环" in text && "绿点" in text)
             assertFalse("绿点" in handToolHint(HandTool.PEN, PaintSpace.AIR, compact))
-            assertFalse("绿点" in handToolHint(HandTool.FINGER, PaintSpace.SURFACE, compact))
+            val finger = handToolHint(HandTool.FINGER, PaintSpace.SURFACE, compact)
+            assertTrue(finger, "绿点" in finger && "红环" in finger)
+            for (space in listOf(PaintSpace.AIR, PaintSpace.HYBRID))
+                assertFalse("绿点" in handToolHint(HandTool.FINGER, space, compact))
+            for (tool in listOf(HandTool.MIXED, HandTool.GUN))
+                assertFalse("绿点" in handToolHint(tool, PaintSpace.SURFACE, compact))
         }
     }
 

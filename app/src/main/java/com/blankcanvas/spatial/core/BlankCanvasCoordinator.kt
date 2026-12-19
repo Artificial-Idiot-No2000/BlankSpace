@@ -17,6 +17,7 @@ import com.blankcanvas.spatial.core.gun.GunHoldSource
 import com.blankcanvas.spatial.core.gun.PaintGunController
 import com.blankcanvas.spatial.core.gun.BarrelTrigger
 import com.blankcanvas.spatial.core.gun.HandBarrel
+import com.blankcanvas.spatial.core.gun.NibSurface
 import com.blankcanvas.spatial.core.mesh.CanvasOpacityMode
 import com.blankcanvas.spatial.core.mesh.GazeScanSimulator
 import com.blankcanvas.spatial.core.mesh.MeshSourceMode
@@ -287,23 +288,47 @@ object BlankCanvasCoordinator {
     private var handLeft: Boolean? = null
     private var lastOtherPaintTime = -1f
 
-    private fun dualAllowed(): Boolean = _appMode.value == AppMode.BATTLE ||
+    private fun drawingBrush(): Boolean =
         tools.value.tool == CanvasTool.BRUSH && !_semanticFillEnabled.value &&
-        !contextArmed.value && contextHit.value == null && boards.task.value == null &&
-        !_isPalette3DVisible.value && !viewer.open
+        !contextArmed.value && contextHit.value == null && boards.task.value == null && !viewer.open
 
-    private fun place(gun: PaintGunController, pose: HandBarrel, left: Boolean) {
+    private fun dualAllowed(): Boolean = _appMode.value == AppMode.BATTLE ||
+        drawingBrush() && !_isPalette3DVisible.value
+
+    private fun PaintGunController.sprayHand() {
+        if (!usingSurfaceFinger || currentActivePaintOwner() == PaintOwner.UNPAINTED)
+            return sprayAlongRay(muzzleOrigin,aimDirection)
+        val buffer = surfaceCanvas.buffer
+        val before = buffer.activeTriangleCount
+        sprayAlongRay(muzzleOrigin,aimDirection)
+        fingerSample(before,buffer.activeTriangleCount,buffer.capacityBlocked)
+    }
+
+    private fun place(gun: PaintGunController, pose: HandBarrel, left: Boolean, surfaceFinger: Boolean) {
         val rotation = SpatialPalette3D.lookRotationZ(pose.direction * -1f, pose.up)
         gun.tracked = true
-        gun.updateHandPose(pose, rotation, left)
+        gun.updateHandPose(pose, rotation, left, surfaceFinger)
     }
 
     // Do not change the user's saved distance for remote drawing when switching to a near nib.
     private val PaintGunController.inkReach get() = if (tracked && contactReach > 0f) contactReach else tools.value.reach
 
-    internal fun handSurfaceDistance(o: Vec3f, d: Vec3f, limit: Float): Float? {
-        val room = paintEngine.raycast(o, d, limit)?.distance
-        return boardHit(o, d, room ?: limit)?.let { (it.pos - o).length() } ?: room
+    internal fun handSurfaceDistance(o: Vec3f, d: Vec3f, limit: Float): Float? =
+        handSurface(o,d,limit)?.distance
+
+    // Use the actual foreground hit for distance, face orientation and identity.
+    // A board occludes the room, including a reference board that cannot take ink.
+    internal fun handSurface(o: Vec3f, d: Vec3f, limit: Float): NibSurface? {
+        val room = paintEngine.raycast(o, d, limit)
+        val board = boardHit(o, d, room?.distance ?: limit)
+        if (board != null) {
+            return NibSurface((board.pos - o).length(), board.normal,
+                board.group ?: "board_${board.board}", board.board)
+        }
+        val hit = room ?: return null
+        val normal = if (hit.normal.dot(d) > 0f) hit.normal * -1f else hit.normal
+        val source = paintEngine.getChunk(hit.chunkId)?.data?.sourceGroupId ?: hit.chunkId
+        return NibSurface(hit.distance, normal, source)
     }
 
     // A floating toolbox may stay open alongside a canvas. Keep its modal
@@ -321,7 +346,7 @@ object BlankCanvasCoordinator {
         return uiSuppressSprayUntilMs.takeIf { it > now } ?: 0L
     }
 
-    internal fun trackHandGuns(left: HandBarrel?, right: HandBarrel?, preferLeft: Boolean) {
+    internal fun trackHandGuns(left: HandBarrel?, right: HandBarrel?, preferLeft: Boolean, surfaceFinger: Boolean = false) {
         if (left == null && right == null) {
             endHandGuns()
             return
@@ -343,7 +368,7 @@ object BlankCanvasCoordinator {
         }
         val primary = checkNotNull(if (useLeft) left else right)
         val secondary = (if (useLeft) right else left)?.takeIf { dualAllowed() }
-        place(paintGun, primary, useLeft)
+        place(paintGun, primary, useLeft, surfaceFinger)
         latestAimOrigin = paintGun.muzzleOrigin
         latestAimDirection = paintGun.aimDirection
         _gunHoldSource.value = paintGun.holdSource
@@ -355,7 +380,7 @@ object BlankCanvasCoordinator {
                 syncGunColor()
             }
             gun.setVisible(_isSpaceLocked.value && !motion.blocked && !viewer.open)
-            place(gun, secondary, !useLeft)
+            place(gun, secondary, !useLeft, surfaceFinger)
         } else otherGun?.tracked = false
 
         val now = android.os.SystemClock.uptimeMillis()
@@ -363,11 +388,17 @@ object BlankCanvasCoordinator {
             viewer.open || _focus.value.active || _assembly.value != 0 ||
             handControlCapturesInput() || blocksStudioTools() || isResultMounted || console.value ||
             (_appMode.value == AppMode.BATTLE && !battleState.value.playing)
-        val interval = if (bombDelay()) 220L else 38L
+        val bomb = bombDelay()
+        val state = tools.value
+        val precision = _appMode.value == AppMode.CREATIVE && state.tool == CanvasTool.BRUSH &&
+            state.space == PaintSpace.SURFACE && _brushType.value == BrushType.PRECISION &&
+            state.finish == InkFinish.INK && !state.materialBrush && state.gradient == null &&
+            _brushRadiusMeters.value < .028f &&
+            !_semanticFillEnabled.value && currentActivePaintOwner() != PaintOwner.UNPAINTED
         val wasMain = mainTrigger.down
         val wasOther = otherTrigger.down
-        val shoot = mainTrigger.sample(primary, blocked, now, interval)
-        val shootOther = otherTrigger.sample(secondary, blocked, now, interval)
+        val shoot = mainTrigger.sampleInk(primary, blocked, now, precision, bomb)
+        val shootOther = otherTrigger.sampleInk(secondary, blocked, now, precision, bomb)
         if (wasMain && !mainTrigger.down) {
             course.lift(false)
             surfaceCanvas.buffer.liftNib(false)
@@ -379,7 +410,7 @@ object BlankCanvasCoordinator {
             otherEditor?.cancel()
         }
         if ((wasMain || wasOther) && !mainTrigger.down && !otherTrigger.down) breakFineStrokeChain()
-        if (shoot) sprayAlongRay(paintGun.muzzleOrigin,paintGun.aimDirection)
+        if (shoot) paintGun.sprayHand()
         if (shootOther && dualAllowed()) {
             val gun = checkNotNull(otherGun)
             val brush = otherEditor ?: editor.parallelBrush().also { otherEditor = it }
@@ -387,7 +418,7 @@ object BlankCanvasCoordinator {
             drawingOther = true
             surfaceCanvas.buffer.useOtherNib(true)
             try {
-                sprayAlongRay(gun.muzzleOrigin,gun.aimDirection)
+                gun.sprayHand()
             } finally {
                 surfaceCanvas.buffer.useOtherNib(false)
                 drawingOther = false
@@ -418,7 +449,12 @@ object BlankCanvasCoordinator {
     private fun PaintGunController.penSurface(
         board: Contact?, hit: MeshRaycastHit?, air: Boolean, brush: InkEditor?,
     ): Boolean {
-        if (!usingPen || !soundActive || !_isSpaceLocked.value || motion.blocked || paletteRequested ||
+        if (!usingPen && (!usingSurfaceFinger || !handsAllowed.value || !handSession.ready ||
+            permissionPanelOpen.value || !drawingBrush() || _appMode.value != AppMode.CREATIVE ||
+            _focus.value.active || _assembly.value != 0 || console.value || tour.overlay || viewer.open ||
+            blocksStudioTools() || isResultMounted || tools.value.space != PaintSpace.SURFACE ||
+            currentActivePaintOwner() == PaintOwner.UNPAINTED)) return false
+        if (!soundActive || !_isSpaceLocked.value || motion.blocked || paletteRequested ||
             !tools.value.writable || handReleaseGuard() != 0L) return false
         if (brush?.dragging == true && brush.boardInProgress != (board?.board ?: 0)) return false
         if (board != null) return boards.find(board.board)?.reference == false
@@ -542,7 +578,10 @@ object BlankCanvasCoordinator {
     private fun drawBoard(o:Vec3f,d:Vec3f,hit:MeshRaycastHit?):Boolean {
         if(_appMode.value!=AppMode.CREATIVE) return false
         fun interruptBoardContact(): Boolean {
-            if (strokeEditor.erasingStroke) strokeEditor.missSurface()
+            if (tools.value.tool == CanvasTool.BRUSH || strokeEditor.erasingStroke) {
+                strokeEditor.missSurface()
+                surfaceCanvas.buffer.liftNib(drawingOther)
+            }
             return true
         }
         if(boards.capture(o,d,hit)) return interruptBoardContact()

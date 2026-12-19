@@ -36,6 +36,8 @@ internal data class HandBarrel(
     val tool: HandTool = HandTool.GUN,
     // Keep an existing drag alive for one uncertain observation. This pose never fires.
     val releaseCheckUntil: Long = 0L,
+    // Only pure surface touches supply a measured point. Never synthesize one for a gun.
+    val contactPoint: Vec3f? = null,
 ) {
     val origin get() = position + up * BARREL_HEIGHT
     val finger get() = origin + direction * FINGER_DEPTH
@@ -171,7 +173,24 @@ internal class BarrelTrigger {
         private set
     private var inhibited = false
     private var next = 0L
-    fun reset() { down=false; inhibited=false; next=0L }
+    private var writtenAt = 0L
+    private var writtenPoint: Vec3f? = null
+    fun reset() { down=false; inhibited=false; next=0L; writtenPoint=null }
+
+    /** A 38 ms chord can disappear behind a curved prop. Take an earlier real sample
+     * after 8 mm of travel, without increasing the rate for a resting nib or a spray. */
+    fun sampleInk(pose: HandBarrel?, blocked: Boolean, now: Long, precision: Boolean, bomb: Boolean): Boolean {
+        val point = if (precision && !bomb && pose?.firing == true &&
+            (pose.tool == HandTool.PEN || pose.tool == HandTool.FINGER)) pose.contactPoint else null
+        val from = writtenPoint
+        if (point != null && from != null && now - writtenAt >= 10L &&
+            point.distanceSquaredTo(from) >= .008f * .008f) next = minOf(next, now)
+        if (!sample(pose, blocked, now, if (bomb) 220L else 38L)) return false
+        writtenPoint = point
+        writtenAt = now
+        return true
+    }
+
     fun suppress() { if (down) inhibited=true }
     fun sample(pose: HandBarrel?, blocked: Boolean, now: Long, interval: Long): Boolean {
         if (pose != null && pose.releaseCheckUntil != 0L && now <= pose.releaseCheckUntil) {
