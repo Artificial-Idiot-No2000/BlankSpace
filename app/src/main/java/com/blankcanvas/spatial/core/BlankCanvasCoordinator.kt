@@ -28,6 +28,10 @@ import com.blankcanvas.spatial.core.scan.ScanCapabilities
 import com.blankcanvas.spatial.core.scan.StereoService
 import com.blankcanvas.spatial.core.scan.DetailMode
 import com.blankcanvas.spatial.core.scan.WalkStep
+import com.blankcanvas.spatial.core.scan.ScanCue
+import com.blankcanvas.spatial.core.scan.PcRebuild
+import com.blankcanvas.spatial.core.scan.CuePhase
+import com.blankcanvas.spatial.core.scan.WalkSignal
 import com.blankcanvas.spatial.core.scan.FocusPatch
 import com.blankcanvas.spatial.core.scan.WalkObjects
 import com.blankcanvas.spatial.core.scan.WalkReview
@@ -39,6 +43,7 @@ import com.blankcanvas.spatial.core.scan.itemHint
 import com.blankcanvas.spatial.core.scan.ScanSession
 import com.blankcanvas.spatial.core.scan.StereoSolve
 import com.blankcanvas.spatial.core.scan.PcStandby
+import com.blankcanvas.spatial.core.scan.PcNotice
 import com.blankcanvas.spatial.core.scan.ScanReport
 import com.blankcanvas.spatial.core.scan.ScanReceipt
 import com.blankcanvas.spatial.core.scan.CrossViewDepth
@@ -1240,6 +1245,7 @@ object BlankCanvasCoordinator {
     }
     internal val depthHint get()=depthCapture.state
     internal val walkStep = MutableStateFlow(WalkStep.NONE)
+    internal val walkCue = MutableStateFlow<ScanCue?>(null)
     internal val hasStereoOption get() = ScanCapabilities.stereo
     private val depthDevice get() = ScanCapabilities.depth(android.os.Build.VERSION.SDK_INT,
         hasSpatialDataPermission, simulatedHardware, _gazeScanSimEnabled.value)
@@ -1252,8 +1258,11 @@ object BlankCanvasCoordinator {
     internal fun toggleDepth(walk:Boolean=false) {
         roomAccess.cancelGuide()
         if (depthHint.value.enabled) depthCapture.finish()
-        else if (canUseDepth && _assembly.value==0 && hasSpatialDataPermission)
-            depthCapture.start(mainScope,if(walk) DetailMode.WALK else DetailMode.ROOM)
+        else if (canUseDepth && _assembly.value==0 && hasSpatialDataPermission) {
+            val source = activeMeshSource as? RealMeshSource
+            depthCapture.start(mainScope, if (walk) DetailMode.WALK else DetailMode.ROOM,
+                guidanceRoom = if (walk && source != null) source::guidanceRoom else null)
+        }
     }
 
     internal fun retakeDepth(serial: Long) {
@@ -1379,7 +1388,7 @@ object BlankCanvasCoordinator {
         stereoStatus.value=null
         if(_focus.value.stage==FocusStage.SOLVE)
             _focus.value=_focus.value.copy(message="本次计算结束后继续深度融合",canSkipStereo=false)
-        else if(pcStatus.value!=null) pcStatus.value="本次计算结束后准备电脑重建"
+        else if(pcStatus.value!=null) pcStatus.value=PcNotice.preparing("本次计算结束后准备电脑重建")
     }
     internal fun useNativeNow() {
         if(fusing.value && !_focus.value.active) { preferLocal=true; skipFusion=true }
@@ -2143,7 +2152,7 @@ object BlankCanvasCoordinator {
         lockPreparedRoom()
     }
 
-    private val pcStatus = MutableStateFlow<String?>(null)
+    private val pcStatus = MutableStateFlow<PcNotice?>(null)
     internal val pcPending = pcStatus.asStateFlow()
     @Volatile private var preferLocal = false
 
@@ -2179,8 +2188,9 @@ object BlankCanvasCoordinator {
         skipFusion=false
         inspectingObjects.value = false
         preferLocal=false
-        pcStatus.value = if (usePc) "准备深度与位姿 · 不传彩色照片" else null
+        pcStatus.value = if (usePc) PcNotice.preparing("准备深度与位姿 · 不传彩色照片") else null
         var pcApplied = false
+        var pcIssue = PcRebuild.Issue.PREPARE
         var proposal: WalkObjects.Batch? = null
         var objectReport: WalkReview.Report? = null
         val depthFrames=depthCapture.finish(forSolve=true)
@@ -2223,12 +2233,12 @@ object BlankCanvasCoordinator {
                                     native, frozen.veto, depthFrames, frozen.excluded)
                                 val ai = hint.stereo && frozen.allowPair && hint.mode == DetailMode.WALK
                                 if (ai && !preferLocal && !skipFusion && plan.frames.any { it.rgb?.released == false }) {
-                                    if (activeMeshSource === source) pcStatus.value = "先在头显计算 AI 深度 · 照片不传出"
+                                    if (activeMeshSource === source) pcStatus.value = PcNotice.preparing("先在头显计算 AI 深度 · 照片不传出")
                                     fusionFrames = StereoSolve.prepare(appContext, plan.frames, plan.lens, false,
                                         begin, { stereoJob.skip || preferLocal || skipFusion || activeMeshSource !== source },
                                         { reportStereo(stereoJob,false,it) }) { percent ->
                                         if (stereoJob===stereoRun && !stereoJob.skip && activeMeshSource === source)
-                                            pcStatus.value = "头显 AI 双目 · $percent%"
+                                            pcStatus.value = PcNotice.preparing("头显 AI 双目 · $percent%")
                                     }
                                 }
                                 // Returning to device fusion while the model was open
@@ -2236,14 +2246,20 @@ object BlankCanvasCoordinator {
                                 if (preferLocal || skipFusion || activeMeshSource !== source) return@pc null
                                 val task = plan.export(folder, if (fusionFrames === depthFrames) plan.frames else fusionFrames,
                                     stereoRequested = ai)
+                                pcIssue = PcRebuild.Issue.TRANSFER
                                 val waitStart = android.os.SystemClock.elapsedRealtime()
                                 try {
                                     val armed = !preferLocal && !skipFusion && activeMeshSource===source && task.announce(standby)
-                                    if (activeMeshSource === source) pcStatus.value =
-                                        (if(armed) "电脑已预备 · 编号 " else "电脑运行 pc_rebuild.cmd · 编号 ") + task.code
+                                    if (activeMeshSource === source) pcStatus.value = PcNotice.waiting(task.code, armed)
                                     while (!preferLocal && !skipFusion && !task.ready() &&
                                         android.os.SystemClock.elapsedRealtime() - waitStart < 240_000L) delay(400)
-                                    if (preferLocal || skipFusion || !task.ready()) null else {
+                                    if (preferLocal || skipFusion || !task.ready()) {
+                                        pcIssue = if (preferLocal || skipFusion) PcRebuild.Issue.CANCELLED
+                                            else PcRebuild.Issue.TIMED_OUT
+                                        null
+                                    } else {
+                                        if (activeMeshSource === source) pcStatus.value = PcNotice.checking()
+                                        pcIssue = PcRebuild.Issue.OTHER
                                         val result = task.apply()
                                         val ms = android.os.SystemClock.elapsedRealtime() - begin
                                         val summary = ScanReport.encode(result, hint, ms, frozen.allowPair) +
@@ -2256,13 +2272,26 @@ object BlankCanvasCoordinator {
                                 } finally { standby?.end(); task.clear() }
                             } catch (cancel: kotlinx.coroutines.CancellationException) {
                                 throw cancel
+                            } catch (refusal: PcRebuild.Refused) {
+                                pcIssue = refusal.issue
+                                Log.w("StudioHealth","pcCheck retained=${refusal.retained} incoming=${refusal.incoming}")
+                                null
+                            } catch (_: java.io.IOException) {
+                                pcIssue = PcRebuild.Issue.TRANSFER
+                                null
+                            } catch (_: IllegalArgumentException) {
+                                if (pcIssue != PcRebuild.Issue.PREPARE) pcIssue = PcRebuild.Issue.FILE
+                                null
                             } catch (_: Exception) {
-                                // File errors can contain a private path or a transfer code.
-                                Log.w("StudioHealth", "PC reconstruction unavailable, using local solver")
+                                // Keep exception text, paths and transfer identifiers private.
                                 null
                             }
                         } else null
                         pcApplied = pcOutcome != null
+                        if (usePc && !pcApplied) {
+                            if (preferLocal || skipFusion) pcIssue = PcRebuild.Issue.CANCELLED
+                            Log.w("StudioHealth", "pcFallback reason=${pcIssue.name}")
+                        }
                         standby?.end()
                         standby=null
                         if (activeMeshSource === source) pcStatus.value = null
@@ -2312,9 +2341,14 @@ object BlankCanvasCoordinator {
                     // LayoutWatch must compare the SDK's original vertex order on later scans.
                     // Newly reconstructed vertices exist only on the drawing mesh.
                     source.acceptLock(geometry.first.room,geometry.second,geometry.first.veto,geometry.first.excluded)
-                    val scan = ScanReceipt.from(outcome,outcome.durationMs,
+                    val summary = ScanReceipt.from(outcome,outcome.durationMs,
                         computer=pcApplied, fallback=usePc && !pcApplied)
+                    val scan = summary.copy(
+                        tip = if (usePc && !pcApplied) pcIssue.hint else summary.tip,
+                        replacements = hint.stats.replaced, refusedAtCapacity = hint.stats.capacityRejected,
+                    )
                     lastDepthResult = when {
+                        usePc && !pcApplied -> scan.title + " · " + pcIssue.hint
                         scan.verifyAlignment -> scan.title + " · 请侧看桌边检查重影"
                         pcApplied -> "电脑重建 · " + outcome.description()
                         usePc && !skipFusion -> scan.title + " · " + outcome.description()
@@ -4785,11 +4819,22 @@ object BlankCanvasCoordinator {
         }
 
         val walk = depthHint.value.takeIf { scanningActive && it.enabled && it.mode == DetailMode.WALK }
-        val aim = if (walk != null && !walk.unavailable && (!walk.ready || _scanGuideState.value.chunkCount > 0) &&
+        val nowGuide = android.os.SystemClock.elapsedRealtime()
+        val pose = depthPose
+        val trackedRoom = activeMeshSource as? RealMeshSource
+        val showGuide = walk != null && !walk.unavailable && studioActive &&
+            (!walk.ready || _scanGuideState.value.chunkCount > 0) &&
             !isToolboxMounted && !isResultMounted && !permissionPanelOpen.value && !wheelOpen.value &&
-            !console.value && !tour.overlay) {
-            walk.walkGuide?.takeIf { it.visible(depthPose, android.os.SystemClock.elapsedRealtime()) }
-        } else null
+            !console.value && !tour.overlay && walk.walkSignal != WalkSignal.LOCATING &&
+            walk.walkSignal != WalkSignal.WAITING
+        val waypoint = if (showGuide && trackedRoom != null && !trackedRoom.personInScan &&
+            _scanGuideState.value.chunkCount > 0) walk?.waypoint else null
+        val liveCue = waypoint?.read(pose, nowGuide)?.takeUnless {
+            walk?.walkSignal == WalkSignal.HOLD && (it.phase == CuePhase.MOVE || it.phase == CuePhase.AIM)
+        }
+        if (walkCue.value != liveCue) walkCue.value = liveCue
+        val point = waypoint?.takeIf { liveCue != null }
+        val aim = if (showGuide && waypoint == null) walk?.walkGuide?.takeIf { it.visible(pose, nowGuide) } else null
         val nextStep = aim?.step ?: WalkStep.NONE
         if (walkStep.value != nextStep) walkStep.value = nextStep
         scanWaveFx.update(
@@ -4798,7 +4843,11 @@ object BlankCanvasCoordinator {
             userOrigin = latestEyeOrigin,
             sectorCoverage = _scanGuideState.value.sectorCoverage,
             walkMode = walk != null,
-            walkTarget = aim?.point,
+            walkTarget = point?.mark ?: aim?.point,
+            walkFloor = point?.station,
+            walkSight = point?.sightRing,
+            walkAccepted = liveCue?.phase == CuePhase.DONE,
+            walkAligned = liveCue?.phase == CuePhase.HOLD,
         )
         worldAtmosphereFx.update(
             dt = dt,

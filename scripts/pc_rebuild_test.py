@@ -154,6 +154,187 @@ class Rebuild(unittest.TestCase):
         self.assertFalse(Path(calls[-1][4]).exists())
 
 
+class DepthPreflight(unittest.TestCase):
+    """Synthetic wire rays only. No physical device, saved user scan or USB commands."""
+    @classmethod
+    def setUpClass(cls):
+        pc.runtime()
+
+    @staticmethod
+    def views():
+        poses = np.array([[[0, 0, 0], [0, 0, -1], [0, 1, 0]],
+                          [[.125, 0, 0], [0, 0, -1], [0, 1, 0]]], dtype=np.float32)
+        return poses, np.zeros((2, 128, 160), dtype=">u2")
+
+    @staticmethod
+    def grid(n=9):
+        y, x = np.indices((n, n))
+        points = np.column_stack(((x.ravel()-n//2)/32, (y.ravel()-n//2)/32,
+                                  -np.ones(n*n))).astype(np.float32)
+        i = (y*n+x)[:-1, :-1].ravel()
+        faces = np.concatenate((np.column_stack((i, i+1, i+n)),
+                                np.column_stack((i+1, i+n+1, i+n)))).astype(np.int32)
+        return points, faces
+
+    def test_ties_round_up_and_zero_or_one_vote_is_insufficient(self):
+        poses, depth = self.views()
+        # The first view projects to (78.5, 62.5), the second to (70.5, 62.5).
+        p = np.array([[-1/64, 1/64, -1]], dtype=np.float32)
+        def test():
+            return pc._view_support(p, 64., 64., poses, depth)[0]
+        self.assertFalse(test())
+        depth[0, 63, 79] = 10000
+        self.assertFalse(test())
+        depth[1, 63, 71] = 10589
+        self.assertTrue(test())
+        depth[1, 63, 71] = 10591
+        self.assertFalse(test())
+        depth[1, 63, 71] = 9409
+        self.assertFalse(test())
+        depth[1, 63, 71] = 9411
+        self.assertTrue(test())
+
+    def test_frustum_limits_and_mirrored_depth_are_not_votes(self):
+        poses, depth = self.views()
+        poses[1, 0, 0] = -.125
+        p = np.array([[-1.25, 0, -1], [-1.2501, 0, -1], [0, 0, 1],
+                      [0, 0, 0], [0, 0, -6], [0, 0, -.24]], dtype=np.float32)
+        depth[:] = 10000
+        np.testing.assert_array_equal(pc._view_support(p, 64., 64., poses, depth),
+                                      [True, False, False, False, False, False])
+        poses[1, 0, 0] = .125
+        upper = np.array([[(159.48-79.5)/64, 0, -1], [(159.495-79.5)/64, 0, -1]])
+        np.testing.assert_array_equal(pc._view_support(upper, 64., 64., poses, depth), [True, False])
+
+    def test_rotated_translated_axes_normalized_right_and_top_down_rows(self):
+        poses, depth = self.views()
+        eye = np.array([3., 1.4, -.75])
+        forward, up, right = np.array([[.48, -.36, -.8], [.6, .8, 0.], [.64, -.48, .6]])
+        poses[:, 0] = [eye, eye + .16*right]
+        poses[:, 1] = forward
+        poses[:, 2] = up * 1.004
+        # Right must be normalized even when the exported up axis is just
+        # inside tolerance. An unnormalized cross product hits the next pixel.
+        x = 19.98*1.75/57.05
+        p = eye + forward*1.75 + right*x + up*.24
+        for i in range(2):
+            col = int(80 + 57.05*(x - i*.16)/1.75)
+            row = int(64 - 70*1.004*.24/1.75)
+            depth[i, row, col] = 17500
+        pts = np.stack((p, p - up*.48, p - forward*.25, p - right*.1))
+        np.testing.assert_array_equal(pc._view_support(pts, 57.05, 70., poses, depth),
+                                      [True, False, False, False])
+
+    def test_missing_column_removes_whole_faces_without_filling_or_moving(self):
+        poses, depth = self.views()
+        depth[:] = 10000
+        depth[1, :, 72] = 0
+        p, t = self.grid()
+        original = p.copy(), t.copy(), poses.copy(), depth.copy()
+        points, faces = pc._preflight(p, t, 64., 64., poses, depth)
+        expected = p[t[(p[t, 0] != 0).all(axis=1)]]
+        np.testing.assert_array_equal(points[faces], expected)
+        np.testing.assert_array_equal(np.unique(faces), np.arange(len(points)))
+        for before, after in zip(original, (p, t, poses, depth)):
+            np.testing.assert_array_equal(before, after)
+
+    def test_keep_all_supported_faces_even_when_most_of_the_room_lacks_overlap(self):
+        poses, depth = self.views()
+        depth[0] = 10000
+        depth[1, :, 72:100] = 10000
+        p, t = self.grid(33)
+        points, faces = pc._preflight(p, t, 64., 64., poses, depth)
+        self.assertEqual(len(faces), 13*32*2)
+        self.assertLess(len(faces)*2, len(t))
+        self.assertTrue(pc._view_support(points, 64., 64., poses, depth).all())
+        depth[1, :, 75:] = 0
+        # 64 faces survive but represent only 1/32 of the measured area.
+        with self.assertRaisesRegex(ValueError, "补扫"):
+            pc._preflight(p, t, 64., 64., poses, depth)
+
+    def test_sliver_rule_requires_both_low_count_and_low_area(self):
+        poses, depth = self.views()
+        depth[0] = 10000
+        p, t = self.grid(33)
+        # Just 64/2048 faces, but the supporting strip spans over 8% of the area.
+        p[p[:, 0] > 0, 0] += 2/32
+        depth[1, :, [72, 78]] = 10000
+        self.assertEqual(len(pc._preflight(p, t, 64., 64., poses, depth)[1]), 64)
+        # Conversely a fine, narrow strip can represent many measured faces.
+        p, t = self.grid(33)
+        p[(p[:, 0] > 0) & (p[:, 0] <= 2/32), 0] *= .25
+        depth[1] = 0
+        depth[1, :, 72:74] = 10000
+        self.assertEqual(len(pc._preflight(p, t, 64., 64., poses, depth)[1]), 128)
+        # The headset's absolute minimum applies even with full coverage.
+        p, t = self.grid(5)
+        depth[1] = 10000
+        with self.assertRaisesRegex(ValueError, "补扫"):
+            pc._preflight(p, t, 64., 64., poses, depth)
+
+    def test_worker_rejects_unusable_result_with_actionable_private_failure(self):
+        from io import StringIO
+        data = packet()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pc, "reconstruct", return_value=self.grid()), \
+                patch.object(pc.sys, "stdout", StringIO()) as out, patch.object(pc.sys, "stderr", StringIO()) as err:
+            source = Path(tmp) / "0123ABCD.bscan"
+            source.write_bytes(data)
+            with self.assertRaises(SystemExit) as result:
+                pc._compute_once(source, "0123ABCD", data[-32:])
+            self.assertEqual(result.exception.code, 1)
+            self.assertIn("补扫", err.getvalue())
+            self.assertNotIn("0123ABCD", out.getvalue() + err.getvalue())
+            self.assertNotIn(tmp, out.getvalue() + err.getvalue())
+            self.assertFalse(source.with_suffix(".bmesh").exists())
+
+    def test_worker_never_echoes_unknown_exceptions_and_preserves_failure_exit(self):
+        from io import StringIO
+        private = "C:/synthetic/private/0123ABCD.bscan"
+        for failure in [ValueError(private), RuntimeError(private), OSError(private),
+                        ValueError(pc.COVERAGE_HINT + private), ValueError(pc.CPU_HINT)]:
+            with patch.object(pc, "runtime"), patch.object(pc, "process", side_effect=failure), \
+                    patch.object(pc.sys, "stderr", StringIO()) as err:
+                with self.assertRaises(SystemExit) as result:
+                    pc._compute_once(Path(private), "0123ABCD", bytes(32))
+                self.assertEqual(result.exception.code, 1)
+                text = err.getvalue()
+                self.assertIn("电脑重建未完成", text)
+                self.assertNotIn("0123ABCD", text)
+                self.assertNotIn("private", text)
+                self.assertNotIn("Traceback", text)
+                if failure.args[0] == pc.CPU_HINT:
+                    self.assertIn(pc.CPU_HINT, text)
+
+    def test_corrupt_data_and_unusable_mesh_do_not_write_an_output(self):
+        poses, depth = self.views()
+        p, t = self.grid()
+        for bad in (p*np.nan, p[:-1]):
+            with self.assertRaisesRegex(ValueError, "网格数据异常"):
+                pc._preflight(bad, t, 64., 64., poses, depth)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pc, "reconstruct", return_value=(p, t)):
+            source = Path(tmp) / "0123ABCD.bscan"
+            source.write_bytes(packet())
+            with self.assertRaisesRegex(ValueError, "补扫"):
+                pc.process(source)
+            self.assertFalse(source.with_suffix(".bmesh").exists())
+
+    def test_opt_in_checks_exported_poses_before_writing_not_integration_transforms(self):
+        p, t = self.grid()
+        p += np.array([3., 1.4, .5], dtype=np.float32)
+        p[:, 2] += .22*(p[:, 1]-1.4)
+        def adjusted(budget, fx, fy, transforms, pixels, *, multi_view_refine):
+            self.assertTrue(multi_view_refine)
+            transforms[:, :3, 3] += 10.
+            self.assertFalse(pixels.flags.writeable)
+            return p, t
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pc, "reconstruct", side_effect=adjusted):
+            source = Path(tmp) / "0123ABCD.bscan"
+            source.write_bytes(packet())
+            raw = pc.process(source, multi_view_refine=True).read_bytes()
+            self.assertEqual(raw[pc.MESH_HEADER.size:-32],
+                             p.astype(">f4").tobytes() + t.astype(">i4").tobytes())
+
+
 class FakeStandby:
     """Scripted adb replies. Only the CPU solver may run as a real child."""
     nonce = "AB" * 16

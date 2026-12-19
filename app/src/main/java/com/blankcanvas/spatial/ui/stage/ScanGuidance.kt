@@ -4,12 +4,6 @@ import com.blankcanvas.spatial.core.scan.DepthHint
 import com.blankcanvas.spatial.core.scan.DetailMode
 import com.blankcanvas.spatial.core.scan.WalkSignal
 
-// A code exists only after the local preparation has finished. It is the first
-// eight hexadecimal characters of a UUID, including any leading zeroes.
-private val pcNumber = Regex("""编号\s*([0-9A-Fa-f]{8})(?![0-9A-Za-z])""")
-internal fun pcRebuildCode(status: String): String? =
-    pcNumber.find(status)?.groupValues?.get(1)?.uppercase()
-
 private val DepthHint.minimumViews: Int
     get() = when (mode) {
         DetailMode.WALK -> 5

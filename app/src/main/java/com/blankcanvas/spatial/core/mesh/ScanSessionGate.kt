@@ -16,6 +16,9 @@ internal class ScanSessionGate {
         active = false
     }
 
+    /** Copy published references only. Geometry queries run outside this lock. */
+    @Synchronized fun <T> read(action: () -> T?): T? = if (active) action() else null
+
     @Synchronized fun publish(token: Long, action: () -> Unit): Boolean {
         if (!active || token != epoch) return false
         action()

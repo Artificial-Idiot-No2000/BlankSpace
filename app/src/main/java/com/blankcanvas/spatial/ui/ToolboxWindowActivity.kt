@@ -613,7 +613,9 @@ private fun ColumnScope.ScanDetails(
                 }
             }
             val method = if (Studio.hasStereoOption) data.aiReport else "系统深度"
-            Label("$method   ·   ${data.durationMs/1000} 秒",14,color=Pearl)
+            val retained = if (data.replacements > 0 || data.refusedAtCapacity > 0)
+                "  ·  换帧 ${data.replacements} 次  满额跳过 ${data.refusedAtCapacity} 次" else ""
+            Label("$method   ·   ${data.durationMs/1000} 秒$retained",14,color=Pearl)
         } else {
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) { Mark(Glyph.Room,Ice,76) }
         }

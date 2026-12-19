@@ -1,15 +1,75 @@
 package com.blankcanvas.spatial.ui.stage
 
+import com.blankcanvas.spatial.core.scan.CuePhase
 import com.blankcanvas.spatial.core.scan.DepthHint
 import com.blankcanvas.spatial.core.scan.DetailMode
+import com.blankcanvas.spatial.core.scan.ScanCue
 import com.blankcanvas.spatial.core.scan.WalkSignal
 import com.blankcanvas.spatial.core.scan.WalkStep
+import kotlin.math.abs
 
 /** A prompt at eye level. The side and colour of a world target must come
  * from a current pin. A recorded direction never implies a walkable path. */
 internal data class ViewfinderHint(
-    val action: String, val detail: String, val mayFinish: Boolean, val directions: Int
+    val action: String, val detail: String, val mayFinish: Boolean, val directions: Int,
+    val cue: ScanCue? = null,
 )
+
+// This is the renderer's live cue. It expires independently of the old
+// depth-sector sample. Both attachments must drop it on the same conditions.
+internal fun DepthHint.displayCue(cue: ScanCue?, hasRoom: Boolean): ScanCue? {
+    if (cue == null || !enabled || mode != DetailMode.WALK || unavailable ||
+        !hasRoom || walkSignal == WalkSignal.LOCATING ||
+        walkSignal == WalkSignal.WAITING) return null
+    if (walkSignal == WalkSignal.HOLD && (cue.phase == CuePhase.MOVE || cue.phase == CuePhase.AIM)) return null
+    if (cue.phase == CuePhase.MOVE && !cue.hasStation) return null
+    return cue
+}
+
+// Report the location of the circle, never a route. Do not display a vector
+// behind the wearer, even if only its forward component is negative.
+internal val ScanCue.showStationMap: Boolean
+    get() = phase == CuePhase.MOVE && hasStation && forwardCm >= 0 &&
+        (lateralCm != 0 || forwardCm != 0)
+
+private fun ScanCue.stationDetail(): String {
+    if (forwardCm < 0) return when {
+        lateralCm < 0 -> "原地左转找青圈"
+        lateralCm > 0 -> "原地右转找青圈"
+        else -> "原地转身找青圈"
+    }
+    if (!showStationMap) return "站稳，等待站位更新"
+    val side = if (lateralCm < 0) "左" else "右"
+    return listOfNotNull(
+        if (lateralCm != 0) "$side${abs(lateralCm)}厘米" else null,
+        if (forwardCm > 0) "前${forwardCm}厘米" else null,
+    ).joinToString(" · ")
+}
+
+private fun ScanCue.angleDetail(): String {
+    val turn = if (yawDeg < 0) "左转" else "右转"
+    val tilt = if (pitchDeg < 0) "低头" else "抬头"
+    return listOfNotNull(
+        if (yawDeg != 0) "$turn ${abs(yawDeg)}°" else null,
+        if (pitchDeg != 0) "$tilt ${abs(pitchDeg)}°" else null,
+    ).joinToString(" · ").ifEmpty { "让准星落在环心" }
+}
+
+private fun ScanCue.caption(finish: Boolean): ViewfinderHint {
+    val action = when (phase) {
+        CuePhase.MOVE -> if (showStationMap) "先看脚边，再看青圈" else "先停步，看清脚边"
+        CuePhase.AIM -> if (hasStation) "站稳，对准金环" else "转头对准金环"
+        CuePhase.HOLD -> "保持对准，稳住"
+        CuePhase.DONE -> "已采纳这个视角"
+    }
+    val detail = when (phase) {
+        CuePhase.MOVE -> stationDetail()
+        CuePhase.AIM -> angleDetail()
+        CuePhase.HOLD -> "等待采纳"
+        CuePhase.DONE -> "" // Brief confirmation only. The banner keeps the rebuild choices.
+    }
+    return ViewfinderHint(action, detail, finish, directions = 0, cue = this)
+}
 
 // Both the caption and the scan banner must agree on whether a dial exists.
 // A stale pose still has useful historical counts, but no forward direction.
@@ -23,10 +83,11 @@ internal fun DepthHint.walkDirections(fresh: Boolean): Int {
 }
 
 internal fun DepthHint.viewfinderHint(
-    hasRoom: Boolean, live: WalkStep, fresh: Boolean,
+    hasRoom: Boolean, live: WalkStep, fresh: Boolean, cue: ScanCue? = null,
 ): ViewfinderHint? {
     if (!enabled || mode != DetailMode.WALK || unavailable) return null
     val finish = ready && hasRoom
+    displayCue(cue, hasRoom)?.let { return it.caption(finish) }
     val guide = walkGuide
     val sector = guide?.heading?.takeIf { fresh && it in 0..7 }
     val bit = if (sector != null) 1 shl sector else 0

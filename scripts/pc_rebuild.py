@@ -23,6 +23,11 @@ WIDTH, HEIGHT = 160, 128
 GRID_MM = 25
 MAX_VERTICES = 60_000
 MAX_FACES = 90_000
+COVERAGE_HINT = "有两个视角支持的表面太少，已停止回传。请从侧面补扫同一片区域，或在头显改用本机融合。"
+CPU_HINT = "缺少匹配的 NumPy 或 Open3D CPU 库。请按 pc_rebuild.md 配置 64 位 Python 3.10–3.12。"
+EXTENT_HINT = "深度分布过于分散，请改用本机融合或缩小扫描范围。"
+SURFACE_HINT = "连续表面太少，请增加重叠视角。"
+FRAGMENTS_HINT = "网格过于分散，请在头显改用本机融合。"
 # The stream stores right-handed Y-up metres. Depth is top-down axial Z
 # in units of 0.1 mm. The 128-bit nonce distinguishes identical rescans.
 SCAN_HEADER = struct.Struct(">8s16sIIff")
@@ -66,10 +71,10 @@ def runtime():
             sys.path.pop(0)
         o3d.pipelines.integration.ScalableTSDFVolume
     except (OSError, ImportError, AttributeError) as exc:
-        raise ValueError("缺少匹配的 NumPy 或 Open3D CPU 库。请按 pc_rebuild.md 配置 64 位 Python 3.10–3.12。") from exc
+        raise ValueError(CPU_HINT) from exc
 
 
-def load_scan(path, expected=None):
+def load_scan(path, expected=None, *, with_poses=False):
     require(path.suffix.lower() == ".bscan", "请拖入头显导出的 .bscan 文件。")
     with path.open("rb") as stream:
         raw = stream.read(MAX_SCAN + 1)
@@ -103,7 +108,8 @@ def load_scan(path, expected=None):
     linked = (forward @ forward.T >= .499) & (np.linalg.norm(delta, axis=-1) <= 1.101)
     require(np.any(linked & (np.minimum(sideways, sideways.T) >= .069)),
             "缺少横移，请从不同位置观察同一处。")
-    return code, digest, budget, fx, fy, np.linalg.inv(matrices), pixels
+    result = code, digest, budget, fx, fy, np.linalg.inv(matrices), pixels
+    return result + (poses,) if with_poses else result
 
 
 def check_extent(transforms, pixels, fx, fy):
@@ -119,7 +125,7 @@ def check_extent(transforms, pixels, fx, fy):
         world = camera @ transform[:3, :3].T + transform[:3, 3]
         a, b, c = np.floor(world.T / .4).astype(np.int64)
         occupied.update(np.unique((a * 8192 + b) * 8192 + c))
-        require(len(occupied) <= 10_000, "深度分布过于分散，请改用本机融合或缩小扫描范围。")
+        require(len(occupied) <= 10_000, EXTENT_HINT)
 
 
 def bounded_triangles(raw, compact, budget):
@@ -775,27 +781,107 @@ def reconstruct(budget, fx, fy, transforms, pixels, *, multi_view_refine=False):
             continue
         points, faces = bounded
         if len(points) <= MAX_VERTICES and len(faces) <= budget:
-            require(len(faces) >= 48, "连续表面太少，请增加重叠视角。")
+            require(len(faces) >= 48, SURFACE_HINT)
             return points, faces
         # Leave room for measured long-edge subdivisions as well as for the
         # independent vertex ceiling. Do not cut a hole to fit the transfer.
         fraction = min(.98, budget / len(faces), MAX_VERTICES / len(points))
         limit = int(limit * fraction * .96)
-    raise ValueError("网格过于分散，请在头显改用本机融合。")
+    raise ValueError(FRAGMENTS_HINT)
+
+
+def _view_support(points, fx, fy, poses, pixels):
+    """Reproduce the depth votes in PcRebuild.Job.supported on exported rays.
+
+    BSCAN001 contains top-down axial depths. The headset alone knows the
+    exclusion volumes, per-view protected masks and pre-stereo native depths.
+    A zero is never a vote; it cannot tell us which mask caused the hole.
+    """
+    # Match the wire floats and Kotlin evaluation order, including the
+    # normalized right vector. Do not invert an adjusted Open3D transform.
+    xyz = np.ascontiguousarray(points.T, dtype=np.float32)
+    eye, forward, up = np.asarray(poses, dtype=np.float32).transpose(1, 0, 2)
+    right = np.cross(forward, up)
+    rx, ry, rz = right.T
+    norm = np.sqrt(rx*rx + ry*ry + rz*rz)
+    require(np.isfinite(norm).all() and np.all(norm > 1e-6), "采集视角坐标轴无效，请重新扫描。")
+    right /= norm[:, None]
+    fx, fy = np.float32(fx), np.float32(fy)
+    cx, cy = np.float32((WIDTH-1)*.5), np.float32((HEIGHT-1)*.5)
+    votes = np.zeros(len(points), dtype=np.uint8)
+    for origin, f, r, u, depth in zip(eye, forward, right, up, pixels):
+        dx, dy, dz = xyz - origin[:, None]
+        z = f[0]*dx + f[1]*dy + f[2]*dz
+        visible = (votes < 2) & (z >= .28) & (z <= 5.65)
+        if not visible.any():
+            continue
+        safe = np.maximum(z, np.float32(.28))
+        x = cx + fx * (r[0]*dx + r[1]*dy + r[2]*dz) / safe
+        y = cy - fy * (u[0]*dx + u[1]*dy + u[2]*dz) / safe
+        ids = np.flatnonzero(visible & (x >= -.5) & (x <= WIDTH-.51) &
+                             (y >= -.5) & (y <= HEIGHT-.51))
+        if not len(ids):
+            continue
+        # Kotlin roundToInt ties go to +infinity. All shifted coordinates
+        # are nonnegative. Add in double to avoid rounding up the float
+        # immediately below a half-integer before the cast to integer.
+        col = (x[ids].astype(np.float64) + .5).astype(np.intp)
+        row = (y[ids].astype(np.float64) + .5).astype(np.intp)
+        measured = depth[row, col].astype(np.float32) / np.float32(10_000)
+        axial = z[ids]
+        good = np.abs(measured - axial) <= np.float32(.05) + np.float32(.009)*axial
+        votes[ids[good]] += 1
+        if np.all(votes >= 2):
+            break
+    return votes >= 2
+
+
+def _preflight(points, faces, fx, fy, poses, pixels):
+    """Keep whole measured faces only. Never move points, bridge holes or add observations."""
+    start = perf_counter()
+    points = np.asarray(points, dtype=np.float32)
+    faces = np.asarray(faces)
+    require(points.ndim == 2 and points.shape[1] == 3 and 3 <= len(points) <= MAX_VERTICES and
+            np.isfinite(points).all() and faces.ndim == 2 and faces.shape[1] == 3 and
+            1 <= len(faces) <= MAX_FACES and faces.dtype.kind in "iu" and
+            faces.min() >= 0 and faces.max() < len(points), "网格数据异常，已停止回传。")
+    supported = _view_support(points, fx, fy, poses, pixels)
+    keep = supported[faces].all(axis=1)
+    count = int(keep.sum())
+    print(f"回传前深度复核  双视角支持 {int(supported.sum()):,} / {len(points):,} 个顶点，"
+          f"保留 {count:,} / {len(faces):,} 个三角形，耗时 {perf_counter()-start:.2f} 秒。"
+          "遮挡和房间贴合仍由头显检查。", flush=True)
+    # Do not ship a token sliver of a failed scan. Require both face count
+    # and physical area to be tiny before rejecting a nonuniform mesh.
+    sliver = count * 20 < len(faces)
+    if sliver and count >= 48:
+        a, b, c = points[faces].transpose(1, 0, 2)
+        areas = np.linalg.norm(np.cross(b-a, c-a), axis=1)
+        sliver = areas[keep].sum(dtype=np.float64)*20 < areas.sum(dtype=np.float64)
+    require(count >= 48 and not sliver, COVERAGE_HINT)
+    if count == len(faces):
+        return points, faces
+    kept = faces[keep]
+    used = np.zeros(len(points), dtype=bool)
+    used[kept] = True
+    remap = np.cumsum(used, dtype=np.int32) - 1
+    return points[used], remap[kept]
 
 
 def process(source, expected=None, expected_digest=None, *, multi_view_refine=False):
     start = perf_counter()
-    code, digest, budget, fx, fy, transforms, pixels = load_scan(source, expected)
+    code, digest, budget, fx, fy, transforms, pixels, poses = load_scan(source, expected, with_poses=True)
     if expected_digest is not None:
         require(digest == expected_digest, "头显任务与本次握手的摘要不符，已停止。")
     target = source.with_name(code + ".bmesh")
     require(not target.exists(), f"{target.name} 已存在，为避免覆盖，请先移走旧文件。")
-    print(f"本次编号  {code}    {len(pixels)} 个视角    仅在本机计算", flush=True)
+    label = f"本次编号  {code}    " if expected_digest is None else ""
+    print(f"{label}{len(pixels)} 个视角    仅在本机计算", flush=True)
     if multi_view_refine:
         points, faces = reconstruct(budget, fx, fy, transforms, pixels, multi_view_refine=True)
     else:
         points, faces = reconstruct(budget, fx, fy, transforms, pixels)
+    points, faces = _preflight(points, faces, fx, fy, poses, pixels)
     payload = (MESH_HEADER.pack(b"BMESH001", digest, GRID_MM, len(points), len(faces)) +
                points.astype(">f4").tobytes() + faces.astype(">i4").tobytes())
     with target.open("xb") as stream:
@@ -905,8 +991,19 @@ def standby_device(listing, wanted):
 def _compute_once(source, code, digest, multi_view_refine=False):
     # A single cancellable child operates only on the private temporary file.
     # Never interpret a command line, module or local path from the headset.
-    runtime()
-    process(source, code, digest, multi_view_refine=multi_view_refine)
+    try:
+        runtime()
+        process(source, code, digest, multi_view_refine=multi_view_refine)
+    except Exception as exc:
+        # The worker may see a native-library traceback, file path or job ID.
+        # Only relay fixed local instructions, never an unknown exception's text.
+        safe = (COVERAGE_HINT, CPU_HINT, EXTENT_HINT, SURFACE_HINT, FRAGMENTS_HINT)
+        hint = "请检查电脑端运行环境，或在头显改用本机融合。"
+        if (type(exc) is ValueError and len(exc.args) == 1 and
+                type(exc.args[0]) is str and exc.args[0] in safe):
+            hint = exc.args[0]
+        print(f"电脑重建未完成。{hint}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
 
 
 class Standby:

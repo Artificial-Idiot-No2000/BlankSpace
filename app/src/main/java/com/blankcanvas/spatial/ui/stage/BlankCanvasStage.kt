@@ -69,10 +69,12 @@ import com.pico.spatial.ui.platform.HandControllerHapticType
 import com.pico.spatial.ui.platform.LocalHandControllerHaptic
 import com.blankcanvas.spatial.core.BlankCanvasCoordinator
 import com.blankcanvas.spatial.core.RoomAccess
+import com.blankcanvas.spatial.core.scan.CuePhase
 import com.blankcanvas.spatial.core.scan.FocusStage
 import com.blankcanvas.spatial.core.scan.FocusState
 import com.blankcanvas.spatial.core.scan.DepthHint
 import com.blankcanvas.spatial.core.scan.DetailMode
+import com.blankcanvas.spatial.core.scan.ScanCue
 import com.blankcanvas.spatial.core.scan.WalkStep
 import com.blankcanvas.spatial.core.BlankCanvasFrameSystem
 import com.blankcanvas.spatial.core.SpatialWindowCommand
@@ -1640,7 +1642,7 @@ private fun RebuildBanner(assembly: Int, fusing: Boolean, focus: FocusState) {
     var switching by remember { mutableStateOf(false) }
     var skipping by remember { mutableStateOf(false) }
     if (pc != null && !switching) {
-        val code = pcRebuildCode(pc)
+        val code = pc.code
         Row(
             Modifier.registerSpatialUiSurface("pc_wait").width(548.dp)
                 .background(StudioGlass, RoundedCornerShape(18.dp)).padding(14.dp),
@@ -1648,19 +1650,23 @@ private fun RebuildBanner(assembly: Int, fusing: Boolean, focus: FocusState) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (code == null) {
+                if (pc.checking) {
+                    Label("正在检查电脑模型", 18, color = Ice, bold = true)
+                    Label(pc.message, 15)
+                    Label("完成后在「空间 → 扫描结果」查看采用方式", 14, color = Mist)
+                } else if (code == null) {
                     Label("正在准备电脑重建", 18, color = Ice, bold = true)
-                    Label(stereo ?: pc, 15)
+                    Label(stereo ?: pc.message, 15)
                     Label(if (stereo != null) "请保持前台 · 双目校验预计约两分钟，可跳过"
                         else "电脑已预备则自动接收，手动模式请等编号", 14, color = Mist)
                 } else {
                     Label("编号   $code", 23, color = Ice, bold = true)
-                    if(pc.startsWith("电脑已预备")) {
+                    if (pc.announced) {
                         Label("已通知电脑，保持 USB 连接即可", 16)
-                        Label("这次无需输入编号，等待回传", 15)
+                        Label("无需重复输入编号 · 等待电脑回传", 15)
                     } else {
-                        Label("接好 USB，在电脑上双击「开始电脑重建」", 16)
-                        Label("输入上方 8 位编号并回车", 15)
+                        Label("接好 USB，打开「电脑重建向导」", 16)
+                        Label("先选 2，按提示输入上方 8 位编号", 15)
                     }
                     Label("约 4 分钟没收到结果，会自动改用本机", 13, color = Mist)
                 }
@@ -1866,8 +1872,15 @@ private fun GuidedScanCompassBanner(
     // the bar represents minimum input requirements, never room coverage.
     val live by BlankCanvasCoordinator.walkStep.collectAsState()
     val fresh = if (walking && aimVisible) rememberWalkFresh(depth) else false
-    val walk = depth.walkPlan(hasRoom, canUsePc, notice, if (fresh) live else WalkStep.NONE,
-        BlankCanvasCoordinator.hasStereoOption)
+    val spatial = if (walking && aimVisible) BlankCanvasCoordinator.walkCue.collectAsState() else null
+    val stereoOption = BlankCanvasCoordinator.hasStereoOption
+    // Only the small viewfinder needs to recompose for every degree or centimetre.
+    val walk = remember(depth, hasRoom, canUsePc, notice, live, fresh, stereoOption, spatial) {
+        derivedStateOf {
+            depth.walkPlan(hasRoom, canUsePc, notice, if (fresh) live else WalkStep.NONE,
+                stereoOption, spatial?.value)
+        }
+    }.value
     val request = walk?.suggestion
     var settled by remember(depth.serial, walk?.base, request) { mutableStateOf<WalkCue?>(null) }
     if (request != null) {
@@ -1911,7 +1924,13 @@ private fun GuidedScanCompassBanner(
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             if (depth.enabled) {
-                WalkMarker(cue?.mark ?: if (ready) WalkMark.DONE else WalkMark.AIM, tint)
+                val markerTint = when (cue) {
+                    WalkCue.STATION, WalkCue.FIND_STATION -> Ice
+                    WalkCue.RING -> CloudCrystalTokens.AccentGold
+                    WalkCue.ACCEPTED -> CloudCrystalTokens.AccentEmerald
+                    else -> tint
+                }
+                WalkMarker(cue?.mark ?: if (ready) WalkMark.DONE else WalkMark.AIM, markerTint)
             } else ScanCompassRing(guide.sectorCoverage, guide.activeSectorIndex, guide.progress, guide.isReadyToLock)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val title = when {
@@ -2012,25 +2031,36 @@ private fun WalkAim() {
     val depth by BlankCanvasCoordinator.depthHint.collectAsState()
     if (!depth.enabled || depth.mode != DetailMode.WALK || depth.unavailable) return
     val live by BlankCanvasCoordinator.walkStep.collectAsState()
+    val spatial by BlankCanvasCoordinator.walkCue.collectAsState()
     val room by BlankCanvasCoordinator.scanGuideState.collectAsState()
     val fresh = rememberWalkFresh(depth)
-    val hint = depth.viewfinderHint(room.chunkCount > 0, live, fresh) ?: return
+    val hint = depth.viewfinderHint(room.chunkCount > 0, live, fresh, spatial) ?: return
+    val cue = hint.cue
     val step = live.takeIf { fresh && it == depth.walkGuide?.step }
-    val tint = if (hint.mayFinish) CloudCrystalTokens.AccentEmerald else Ice
+    val tint = when (cue?.phase) {
+        CuePhase.MOVE -> Ice
+        CuePhase.AIM, CuePhase.HOLD -> CloudCrystalTokens.AccentGold
+        CuePhase.DONE -> CloudCrystalTokens.AccentEmerald
+        null -> if (hint.mayFinish) CloudCrystalTokens.AccentEmerald else Ice
+    }
     // The target is exactly at the physical centre, including when digit
     // counts grow or when a two-line instruction changes.
     Box(Modifier.size(226.dp, 156.dp), contentAlignment = Alignment.Center) {
-        WalkReticle(depth,step)
+        WalkReticle(depth, step, cue, tint)
         Row(Modifier.align(Alignment.BottomCenter)
             .background(StudioGlass, RoundedCornerShape(15.dp))
             .border(1.dp,tint.copy(.5f), RoundedCornerShape(15.dp))
             .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            if (hint.directions != 0) WalkDirections(hint.directions)
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(hint.action, color = Pearl, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(hint.detail, color = tint, fontSize = 12.sp, maxLines = 1)
+            if (cue?.showStationMap == true) StationMap(cue)
+            else if (hint.directions != 0) WalkDirections(hint.directions)
+            Column(if (cue != null) Modifier.width(150.dp) else Modifier,
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(hint.action, color = if (cue?.phase == CuePhase.DONE) tint else Pearl,
+                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                if (hint.detail.isNotEmpty()) Text(hint.detail, color = tint,
+                    fontSize = if (cue != null) 14.sp else 12.sp, maxLines = 1)
             }
         }
     }
@@ -2057,29 +2087,38 @@ private fun WalkDirections(directions: Int) {
 }
 
 @Composable
-private fun WalkReticle(depth: com.blankcanvas.spatial.core.scan.DepthHint, step: WalkStep?) {
-    val side = when (step) {
-        WalkStep.LEFT -> -1f
-        WalkStep.RIGHT -> 1f
-        else -> 0f
+private fun WalkReticle(depth: DepthHint, step: WalkStep?, cue: ScanCue?, tint: Color) {
+    val direction = when {
+        cue != null -> cue.aimOffset()
+        step == WalkStep.LEFT -> Offset(-1f, 0f)
+        step == WalkStep.RIGHT -> Offset(1f, 0f)
+        else -> Offset.Zero
     }
     val hold = depth.walkSignal != com.blankcanvas.spatial.core.scan.WalkSignal.ACTIVE &&
         depth.walkSignal != com.blankcanvas.spatial.core.scan.WalkSignal.COVERED
-    val accent = if (hold || step == WalkStep.SETTLE) CloudCrystalTokens.AccentGold else Ice
+    val accent = when {
+        cue?.phase == CuePhase.AIM -> Pearl
+        cue != null -> tint
+        hold || step == WalkStep.SETTLE -> CloudCrystalTokens.AccentGold
+        else -> Ice
+    }
     val pointer = CloudCrystalTokens.AccentGold
     Canvas(Modifier.size(40.dp)) {
         val r = 8.8.dp.toPx()
-        drawCircle(Color(0xA9213346),r,style=Stroke(width=3.5.dp.toPx()))
-        drawCircle(accent,r,style=Stroke(width=1.6.dp.toPx()))
+        if (cue?.phase != CuePhase.MOVE) {
+            drawCircle(Color(0xA9213346),r,style=Stroke(width=3.5.dp.toPx()))
+            drawCircle(accent,r,style=Stroke(width=1.6.dp.toPx()))
+        }
         drawCircle(Color(0xBF213346),2.1.dp.toPx())
         drawCircle(Color.White,1.1.dp.toPx())
-        if (side != 0f) {
-            val tip = center + Offset(side * 17.dp.toPx(), 0f)
+        if (direction != Offset.Zero) {
+            val unit = direction / direction.getDistance()
+            val tip = center + unit * 17.dp.toPx()
+            val tail = tip - unit * 4.dp.toPx()
+            val wing = Offset(-unit.y, unit.x) * 4.dp.toPx()
             fun chevron(color: Color, width: Float) {
-                val x = side * 4.dp.toPx()
-                val y = 4.dp.toPx()
-                drawLine(color, tip - Offset(x, y), tip, width, StrokeCap.Round)
-                drawLine(color, tip + Offset(-x, y), tip, width, StrokeCap.Round)
+                drawLine(color, tail - wing, tip, width, StrokeCap.Round)
+                drawLine(color, tail + wing, tip, width, StrokeCap.Round)
             }
             chevron(Color(0xC4213346), 4.dp.toPx())
             chevron(pointer, 2.dp.toPx())
@@ -2102,6 +2141,13 @@ private fun WalkMarker(mark: WalkMark, tint: Color) {
                 strokeWidth = 3.1f*s, cap = StrokeCap.Round)
         }
         when (mark) {
+            WalkMark.STATION -> {
+                // A pair of footprints, with no implied direction of travel.
+                for (x in listOf(21f, 35f)) {
+                    drawOval(color, Offset((x-4.5f)*s, 16f*s), Size(9f*s, 15f*s))
+                    drawCircle(color, 3.6f*s, Offset(x*s, 36f*s))
+                }
+            }
             WalkMark.AIM -> {
                 drawCircle(color, 10f*s, style = Stroke(width = 2.4f*s))
                 drawCircle(color, 3.5f*s)

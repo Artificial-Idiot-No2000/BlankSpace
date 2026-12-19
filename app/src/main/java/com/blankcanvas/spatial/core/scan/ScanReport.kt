@@ -12,7 +12,7 @@ internal data class ScanReceipt(
     val title:String,val outcome:String,val views:Int,val linked:Int,val aligned:Int,val faces:Int,
     val refined:Int,val stereo:Int,val durationMs:Long,val tip:String,val usedDepth:Boolean,
     val aiReport:String="", val roomSamples:Int=0, val verifyAlignment:Boolean=false,
-    val objectHint: String = ""
+    val objectHint: String = "", val replacements: Int = 0, val refusedAtCapacity: Int = 0
 ) {
     val alignmentValue: String get() = when {
         roomSamples > 0 -> "$aligned / $roomSamples"
@@ -106,7 +106,9 @@ internal object ScanReport {
             else -> 0
         }
         val geometry=result.room
-        return "v=3 mode=$mode method=$method " +
+        val retained = if (hint.mode == DetailMode.WALK)
+            "swaps=${stats.replaced} fullSkips=${stats.capacityRejected} " else ""
+        return "v=3 mode=$mode method=$method " + retained +
             "meshes=${geometry.count { it.id.startsWith("real_") }} planes=${geometry.count { it.id.startsWith("plane_") }} " +
             "roomSamples=${result.roomSamples} faces=${geometry.sumOf { it.triangleCount }} reads=${stats.reads} repeats=${stats.repeated} " +
             "reject=${stats.rejected} motion=${stats.motion} missingPose=${stats.noPose} late=${stats.late} " +

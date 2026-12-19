@@ -8,6 +8,7 @@ import com.blankcanvas.spatial.core.scan.DepthPose
 import kotlin.math.cos
 import kotlin.math.sin
 import com.blankcanvas.spatial.core.scan.DepthHint
+import com.blankcanvas.spatial.core.scan.PcNotice
 import com.blankcanvas.spatial.core.scan.DetailMode
 import com.blankcanvas.spatial.core.scan.WalkSignal
 import org.junit.Assert.*
@@ -85,11 +86,27 @@ class ScanGuidanceTest {
     }
 
     @Test fun codeAppearsOnlyWhenThePcFileIsReady() {
-        assertNull(pcRebuildCode("头显 AI 双目 · 82%"))
-        assertNull(pcRebuildCode("等待 8 位编号"))
-        assertNull(pcRebuildCode("编号 012345678"))
-        assertNull(pcRebuildCode("编号 0123456Z"))
-        assertEquals("00A4B5CF", pcRebuildCode("电脑运行 pc_rebuild.cmd · 编号 00A4B5CF"))
+        assertNull(PcNotice.preparing("头显 AI 双目 · 82%").code)
+        assertNull(PcNotice.preparing("等待 8 位编号").code)
+        assertNull(PcNotice.preparing("文字碰巧带有编号 01234567").code)
+        for (invalid in listOf("012345678","0123456Z","0123456","")) {
+            assertTrue(runCatching { PcNotice.waiting(invalid, false) }.isFailure)
+        }
+        assertEquals("00A4B5CF", PcNotice.waiting("00a4b5cf", false).code)
+    }
+
+    @Test fun anOfferedRequestNeverShowsManualInstructionsDuringOneShotReception() {
+        val auto = PcNotice.waiting("01234567", true)
+        val manual = PcNotice.waiting("01234567", false)
+        assertTrue(auto.announced)
+        assertFalse(manual.announced)
+        assertFalse(auto.checking)
+        assertFalse(auto.toString().contains("01234567"))
+        assertEquals(auto.code, manual.code)
+        val received = PcNotice.checking()
+        assertTrue(received.checking)
+        assertFalse(received.announced)
+        assertNull(received.code)
     }
 
     @Test fun walkRequiresSidewaysMovementAndARoomBeforeOfferingReconstruction() {

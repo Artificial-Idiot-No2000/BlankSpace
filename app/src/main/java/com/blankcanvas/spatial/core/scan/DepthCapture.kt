@@ -16,7 +16,8 @@ internal data class DepthHint(
     val stereoEnabledAt:Long=-1L,
     // Accepted depth headings only. No inference about surface completeness.
     val walkHeading:Int=-1,val walkSeen:Int=0,val walkSignal:WalkSignal=WalkSignal.ACTIVE,
-    val walkGuide:WalkGuide?=null
+    val walkGuide:WalkGuide?=null,
+    val waypoint: WalkWaypoint? = null
 ) {
     val rollingWalk get()=mode==DetailMode.WALK && count>=DepthBursts.WALK_LIMIT
     // A full stationary or local capture stops reading. WALK keeps replacing views.
@@ -31,7 +32,8 @@ internal data class DepthHint(
 internal data class CaptureStats(
     val reads:Int=0,val repeated:Int=0,val rejected:Int=0,val motion:Int=0,
     val noPose:Int=0,val late:Int=0,val stereoReads:Int=0,val stereoFrames:Int=0,
-    val checkedTables:Int=0,val seenTables:Int=0
+    val checkedTables:Int=0,val seenTables:Int=0,
+    val replaced:Int=0, val capacityRejected:Int=0
 )
 
 /** A full scan owns its reader. Closing or replacing the room detaches that reader
@@ -67,7 +69,8 @@ internal class DepthCapture(
     }
 
     fun start(scope:CoroutineScope,mode:DetailMode=DetailMode.ROOM,seed:List<DepthFrame> = emptyList(),
-              prior:DepthHint?=null) {
+              prior:DepthHint?=null,
+              guidanceRoom: (() -> List<com.blankcanvas.spatial.core.mesh.SpatialMeshChunkData>?)? = null) {
         if(current!=null) return
         val app=context() ?: return
         val moving=mode.continuous
@@ -105,18 +108,22 @@ internal class DepthCapture(
             val aimAfter=SystemClock.elapsedRealtime()+if(mode.local) 1600L else 0L
             val walking=mode==DetailMode.WALK
             val coach = if (walking) WalkCoach() else null
+            val director = if (walking && guidanceRoom != null) WalkDirector(guidanceRoom) else null
             var observed: DepthPose? = null
             fun show(msg:String,unavailable:Boolean=false,signal:WalkSignal=WalkSignal.ACTIVE) {
-                val guide = if (unavailable) null else coach?.update(scan.snapshot(), observed, signal, scan.translated)
+                val views = if (walking && !unavailable) scan.snapshot() else emptyList()
+                val guide = if (unavailable) null else coach?.update(views, observed, signal, scan.translated)
+                val waypoint = if (unavailable) null else director?.update(views, observed, signal)
                 synchronized(gate) {
                     if (current===scan) {
                         val pending=scan.count==0 && continuity.pending!=null
                         hint.value=hint.value.copy(count=scan.count,help=msg,pending=pending,
                             translated=scan.translated,unavailable=unavailable,
                             walkHeading=guide?.heading ?: -1,walkSeen=guide?.seen ?: 0,walkGuide=guide,
-                            walkSignal=if(walking) signal else WalkSignal.ACTIVE,
+                            waypoint=waypoint, walkSignal=if(walking) signal else WalkSignal.ACTIVE,
                             stats=CaptureStats(reads,scan.repeated+priorStats.repeated,
-                                scan.rejected+priorStats.rejected,motion,noPose,late,stereoReads,stereoFrames,checkedTables,seenTables))
+                                scan.rejected+priorStats.rejected,motion,noPose,late,stereoReads,stereoFrames,checkedTables,seenTables,
+                                scan.replaced,scan.capacityRejected))
                     }
                 }
             }
@@ -135,6 +142,12 @@ internal class DepthCapture(
                                 stereoFrames=0
                                 hint.value=hint.value.copy(stereo=false,stats=hint.value.stats.copy(stereoFrames=0))
                             }
+                        }
+                    }
+                    if (inactive == 0) {
+                        director?.reset()
+                        synchronized(gate) {
+                            if (current === scan) hint.value = hint.value.copy(waypoint=null, walkGuide=null)
                         }
                     }
                     inactive++

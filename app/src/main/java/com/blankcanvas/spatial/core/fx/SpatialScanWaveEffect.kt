@@ -187,6 +187,10 @@ class SpatialScanWaveEffect {
         sectorCoverage: List<Boolean> = emptyList(),
         walkMode: Boolean = false,
         walkTarget: Vec3f? = null,
+        walkFloor: Vec3f? = null,
+        walkSight: Vec3f? = null,
+        walkAccepted: Boolean = false,
+        walkAligned: Boolean = false,
     ) {
         if (!initialized || (!isScanning && !scanVisible && lockWaveProgress < 0f)) return
         val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
@@ -231,35 +235,17 @@ class SpatialScanWaveEffect {
         }
 
         sweepPhase = (sweepPhase + dt * 0.42f) % 1.0f
-        updateScanRing(ringEntity, primaryMaterial, sweepPhase, 0.56f, r = 0.0f, g = 0.86f, b = 1.0f)
-        updateScanRing(secondaryRingEntity, secondaryMaterial, (sweepPhase + 0.5f) % 1.0f, 0.36f, r = 0.10f, g = 0.94f, b = 0.78f)
+        updateScanRing(ringEntity, primaryMaterial, sweepPhase, if (walkTarget == null) .56f else .12f, r = 0.0f, g = 0.86f, b = 1.0f)
+        updateScanRing(secondaryRingEntity, secondaryMaterial, (sweepPhase + 0.5f) % 1.0f, if (walkTarget == null) .36f else .07f, r = 0.10f, g = 0.94f, b = 0.78f)
 
-        // System mesh coverage and WALK observations are different evidence.
-        // Reuse the first unlit torus without adding colliders or a second HUD.
         if (walkMode) {
-            val marker = beacons.first()
-            if (!walkVisible) {
-                for (b in beacons) hideEntity(b.root)
-                marker.ringMat.setBaseColor(Color4(1f, .66f, .08f, .96f))
-                marker.coreMat.setBaseColor(Color4(0f, 0f, 0f, 0f))
-                walkVisible = true
-            }
-            if (walkTarget == null || userOrigin == null) {
-                hideEntity(marker.root)
-            } else {
-                val face = userOrigin - walkTarget
-                val scale = face.length() * .21f
-                marker.root.components[TransformComponent::class.java]?.apply {
-                    position = Vector3(walkTarget.x, walkTarget.y, walkTarget.z)
-                    setQuaternion(SpatialPalette3D.lookRotationZ(face))
-                    setScaleVector(Vector3(scale, scale, scale))
-                }
-            }
+            renderWalk(userOrigin, walkTarget, walkFloor, walkSight, walkAccepted, walkAligned)
             return
         }
         if (walkVisible) {
-            beacons.first().root.components[TransformComponent::class.java]?.setQuaternion(Quat.identity())
             for (b in beacons) {
+                b.root.components[TransformComponent::class.java]?.setQuaternion(
+                    Quat(Vector3(0f, 1f, 0f), -b.angleRad))
                 b.wasCovered = sectorCoverage.getOrElse(b.index) { false }
                 b.confirmProgress = -1f
             }
@@ -308,6 +294,69 @@ class SpatialScanWaveEffect {
             }
         }
     }
+
+    /** The WALK markers borrow the eight frontier models. They have neither
+     * colliders nor interaction targets. Keep the centre of the sight clear. */
+    private fun renderWalk(
+        eye: Vec3f?, target: Vec3f?, floor: Vec3f?, sight: Vec3f?,
+        accepted: Boolean, aligned: Boolean,
+    ) {
+        if (!walkVisible) {
+            for (b in beacons) hideEntity(b.root)
+            walkVisible = true
+        }
+        if (target == null || eye == null || target.distanceSquaredTo(eye) < .14f) {
+            for (b in beacons) hideEntity(b.root)
+            return
+        }
+        val pulse = .5f + .5f * sin(3.5f * clockSec)
+        val face = eye - target
+        val tint = when {
+            accepted -> Color4(.12f, 1f, .54f, 1f)
+            aligned -> Color4(1f, .88f, .33f, 1f)
+            else -> Color4(1f, .65f, .075f, .98f)
+        }
+        place(beacons[0], target, SpatialPalette3D.lookRotationZ(face),
+            face.length() * (if (accepted) .28f else .215f), tint)
+        if (sight != null && !accepted && sight.distanceSquaredTo(eye) >= .25f) {
+            // From the intended eye position the cyan and gold circles nest.
+            // Translation gives natural parallax without a line across the view.
+            place(beacons[1], sight, SpatialPalette3D.lookRotationZ(sight-target),
+                (sight-eye).length() * .355f, Color4(.06f, .90f, 1f, if (aligned) .53f else .80f))
+        } else hideEntity(beacons[1].root)
+        if (floor == null || accepted) {
+            for (i in 2..6) hideEntity(beacons[i].root)
+            return
+        }
+        // Lift just off the measured floor. Two concentric rings and three
+        // raised beads carry the intended facing even on a textured floor.
+        val base = floor + Vec3f.UP * .034f
+        val dir = Vec3f(target.x - floor.x, 0f, target.z - floor.z).normalized()
+        val across = Vec3f(-dir.z, 0f, dir.x)
+        val horizontal = SpatialPalette3D.lookRotationZ(Vec3f.UP, dir)
+        place(beacons[2], base, horizontal, 1.48f, Color4(.01f,.85f,1f,.88f))
+        place(beacons[3], base + Vec3f.UP * .002f, horizontal, .91f + pulse * .05f,
+            Color4(.36f,1f,.94f,.46f + pulse * .2f))
+        val tip = base + dir * .213f
+        for (i in 4..6) {
+            val point = if (i == 4) tip else tip - dir * .029f + across * (if (i == 5) -.032f else .032f)
+            place(beacons[i], point, horizontal, if (i == 4) .67f else .51f,
+                Color4(.54f,1f,.99f,.96f), dot = true)
+        }
+    }
+
+    private fun place(b: SectorBeacon, p: Vec3f, rotation: Quat, size: Float,
+                      tint: Color4, dot: Boolean = false) {
+        b.root.components[TransformComponent::class.java]?.apply {
+            position = Vector3(p.x,p.y,p.z)
+            setQuaternion(rotation)
+            setScaleVector(Vector3(size,size,size))
+        }
+        b.ringMat.setBaseColor(if (dot) clearTint else tint)
+        b.coreMat.setBaseColor(if (dot) tint else clearTint)
+    }
+
+    private val clearTint = Color4(0f,0f,0f,0f)
 
     private fun updateScanRing(
         entity: ModelEntity?,

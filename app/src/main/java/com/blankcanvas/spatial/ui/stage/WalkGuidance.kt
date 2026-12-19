@@ -1,14 +1,21 @@
 package com.blankcanvas.spatial.ui.stage
 
+import com.blankcanvas.spatial.core.scan.CuePhase
 import com.blankcanvas.spatial.core.scan.DepthHint
 import com.blankcanvas.spatial.core.scan.DetailMode
+import com.blankcanvas.spatial.core.scan.ScanCue
 import com.blankcanvas.spatial.core.scan.WalkSignal
 import com.blankcanvas.spatial.core.scan.WalkStep
 
-internal enum class WalkMark { AIM, SIDE, STILL, DONE, LEFT, RIGHT }
+internal enum class WalkMark { AIM, SIDE, STILL, DONE, LEFT, RIGHT, STATION }
 
 /** Every step has a usable default even if a direction or a pose is missing. */
 internal enum class WalkCue(val line: String, val mark: WalkMark, val dwellMs: Long = 0) {
+    STATION("白点是你，地面青圈是建议站位 · 有空位再微调", WalkMark.STATION),
+    FIND_STATION("青圈是建议站位 · 不方便移动可跳过", WalkMark.STATION),
+    RING("白色准星指向正前方，金环标出补扫目标", WalkMark.AIM),
+    WAIT_FOR_VIEW("金环转绿时，这个视角才被采纳", WalkMark.STILL),
+    ACCEPTED("进度条显示最低取景要求 · 可按需补看细节", WalkMark.DONE),
     PICK("对准想画的桌沿或椅背，在视野中央停一秒", WalkMark.AIM),
     SHIFT("双脚站稳，身旁有空位再轻轻侧倾，保持对准", WalkMark.SIDE),
     LEAN("看住金色圆环，站稳且身旁有空位再轻轻侧倾", WalkMark.SIDE),
@@ -69,10 +76,11 @@ private fun DepthHint.unseenSide(): WalkCue? {
 
 internal fun DepthHint.walkPlan(
     hasRoom: Boolean, canUsePc: Boolean, notice: String?, live: WalkStep = WalkStep.NONE,
-    stereoOption: Boolean = true,
+    stereoOption: Boolean = true, cue: ScanCue? = null,
 ): WalkPlan? {
     if (!enabled || mode != DetailMode.WALK) return null
     val stopped = unavailable
+    val spatial = displayCue(cue, hasRoom)
     val base = when {
         stopped && !ready -> WalkCue.EXIT
         ready && !hasRoom -> WalkCue.ROOM
@@ -83,7 +91,8 @@ internal fun DepthHint.walkPlan(
         translated < 2 -> WalkCue.SHIFT
         else -> WalkCue.ANGLE
     }
-    val title = when (base) {
+    // A station is optional. Never pair a live turn/hold with "还需侧移".
+    val title = if (spatial != null && !ready) captureTitle() else when (base) {
         WalkCue.PICK -> "行走精扫  ·  先选一处想画的地方"
         WalkCue.EXIT -> "深度暂不可用"
         WalkCue.ROLLING -> "已满 $count 个视角 · 可直接重建"
@@ -100,7 +109,12 @@ internal fun DepthHint.walkPlan(
     val active = live.takeIf { it == walkGuide?.step && !stopped &&
         base != WalkCue.ROLLING && base != WalkCue.ROOM &&
         (walkSignal == WalkSignal.ACTIVE || walkSignal == WalkSignal.COVERED) }
-    val action = when (active) {
+    val action = if (spatial != null) when (spatial.phase) {
+        CuePhase.MOVE -> if (spatial.showStationMap) WalkCue.STATION else WalkCue.FIND_STATION
+        CuePhase.AIM -> WalkCue.RING
+        CuePhase.HOLD -> WalkCue.WAIT_FOR_VIEW
+        CuePhase.DONE -> WalkCue.ACCEPTED
+    } else when (active) {
         WalkStep.LEAN -> WalkCue.LEAN
         WalkStep.SETTLE -> WalkCue.SETTLE
         WalkStep.LEFT -> if (ready) WalkCue.EXTRA_LEFT else WalkCue.FOLLOW_LEFT
@@ -108,7 +122,7 @@ internal fun DepthHint.walkPlan(
         else -> base
     }
     val suggestion = when {
-        stopped || base == WalkCue.ROLLING -> null
+        spatial != null || stopped || base == WalkCue.ROLLING -> null
         walkSignal == WalkSignal.LOCATING -> WalkCue.LOCATE
         walkSignal == WalkSignal.WAITING -> WalkCue.WAIT
         walkSignal == WalkSignal.HOLD -> WalkCue.STEADY
@@ -121,6 +135,7 @@ internal fun DepthHint.walkPlan(
         stereo && stats.stereoFrames > 0 -> "AI 已拍 ${stats.stereoFrames} 对  ·  尚未加入，重建时校验"
         stopped -> "本次仅用深度"
         stereo && ready -> "AI 暂未拍到  ·  可以只用深度重建"
+        stereo && spatial != null -> "AI 双目已开，暂未拍到"
         stereo -> "AI 双目已开，暂未拍到  ·  在约一米处停稳"
         else -> cameraNote(notice, stereoOption)
     }

@@ -3,6 +3,24 @@ package com.blankcanvas.spatial.core.scan
 import java.io.File
 import java.io.IOException
 
+/** Transport state, independent of the copy displayed by the waiting panel.
+ * A successful notice only announces the task. It does not acknowledge USB receipt. */
+internal class PcNotice private constructor(
+    val message: String,
+    val code: String?,
+    val announced: Boolean,
+    val checking: Boolean,
+) {
+    companion object {
+        fun preparing(message: String) = PcNotice(message, null, false, false)
+        fun waiting(code: String, announced: Boolean): PcNotice {
+            require(code.matches(Regex("[0-9A-Fa-f]{8}")))
+            return PcNotice("", code.uppercase(), announced, false)
+        }
+        fun checking() = PcNotice("已收到模型 · 正在核对房间和深度", null, false, true)
+    }
+}
+
 /** One local USB request, explicitly armed on a trusted PC. No directory
  * search, listener, or input path supplied by another process. Manual
  * transfer remains available if no fresh request can be claimed. */

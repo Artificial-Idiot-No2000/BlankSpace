@@ -45,6 +45,7 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
     // observation can outlive it. Keep one compact hash alongside each view.
     private val keptHashes=if(mode==DetailMode.WALK) IntArray(capacity) else null
     private val walkDirections=if(mode==DetailMode.WALK) IntArray(capacity) else null
+    private val walkDetails=if(mode==DetailMode.WALK) WalkDetails(capacity) else null
     var translated=0
         private set
     var missedTarget=0
@@ -62,6 +63,10 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
     var unique=0
         private set
     var rejected=0
+        private set
+    var replaced=0
+        private set
+    var capacityRejected=0
         private set
     var repeated=0
         private set
@@ -183,6 +188,7 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         views[views.lastIndex]=(refresh ?: previous).copy(rgb=pair)
         if(refresh!=null) {
             keptHashes?.set(views.lastIndex,refresh.pixels.contentHashCode())
+            walkDetails?.invalidate(views.lastIndex)
             partners.fill(false);translated=0
             for(i in views.indices) link(i)
         }
@@ -229,15 +235,24 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         }
         var lowest=nearest*.95f
         var drop=-1
+        val details=checkNotNull(walkDetails)
+        details.begin()
         for(i in 1 until views.size) for(j in 0 until i) {
             val dist=separation(views[i].pose,views[j].pose)
             if(dist>=lowest) continue
             // Do not lose the only translation pair that enables a solve.
-            val pick=if(removable(j)) j else i
-            if(!removable(pick) || isolated(i,j)) continue
+            if((!removable(j) && !removable(i)) || isolated(i,j)) continue
+            // A close camera can have seen a different side of a thin object.
+            // Prefer the old tie-break, then try its neighbour, then other pairs.
+            val pick=when {
+                removable(j) && !details.last(j,views,frame) -> j
+                removable(i) && !details.last(i,views,frame) -> i
+                else -> continue
+            }
             drop=pick;lowest=dist
         }
         if(drop<0) return false
+        details.remove(drop)
         keptHashes?.let { it.copyInto(it,drop,drop+1,views.size) }
         views.removeAt(drop)
         partners.fill(false);translated=0
@@ -261,7 +276,10 @@ internal class DepthBursts @JvmOverloads constructor(initial:List<DepthFrame> = 
         }
         if(item && (center<20 || p.forward.y>-.22f)) { missedTarget++;rejected++;return false }
         if(good<DepthFrame.COUNT/10) { rejected++;return false }
-        if(views.size==capacity && !makeRoom(frame)) { rejected++;return false }
+        if(views.size==capacity) {
+            if(!makeRoom(frame)) { capacityRejected++;rejected++;return false }
+            replaced++
+        }
         keptHashes?.set(views.size,hash)
         views.add(frame);link(views.lastIndex)
         return true

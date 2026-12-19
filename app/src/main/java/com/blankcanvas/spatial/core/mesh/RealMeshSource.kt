@@ -68,6 +68,17 @@ class RealMeshSource(private val refineOnLock:Boolean = false) : SpatialMeshSour
     private val tail = ScanTail<String, MeshAnchor, SpatialMeshChunkData>()
     private val planeTail = linkedMapOf<String, PlaneAnchor>()
     private var observed=TransientExclusion()
+    @Volatile internal var personInScan = false
+        private set
+
+    /** Snapshot on the depth reader. Only real mesh anchors are eligible.
+     * A plane rectangle, a virtual room and a previously saved floor are not
+     * evidence of free space. People are removed upstream, so veto explicitly. */
+    internal fun guidanceRoom(): List<SpatialMeshChunkData>? = sessionGate.read {
+        if (!_isScanning.value || isLocked || !refine || personInScan ||
+            !observed.reliable || observed.count > 0) return@read null
+        tail.preview(android.os.SystemClock.elapsedRealtime())
+    }
     internal var lockedExclusions=TransientExclusion()
         private set
     internal var lockedVeto:List<SpatialMeshChunkData> = emptyList()
@@ -99,6 +110,7 @@ class RealMeshSource(private val refineOnLock:Boolean = false) : SpatialMeshSour
     private fun startScanning(clearExisting: Boolean) {
         stopInternal(clearExisting = clearExisting)
         isLocked = false
+        personInScan = false
         placement.begin(clearExisting)
         preserveExistingChunks = !clearExisting
         val token = sessionGate.begin()
@@ -185,8 +197,10 @@ class RealMeshSource(private val refineOnLock:Boolean = false) : SpatialMeshSour
                 sessionGate.publish(token) {
                     if (refine) {
                         val id="plane_${update.anchor.anchorUUID}"
-                        if(update.event!=AnchorUpdate.Event.REMOVED && update.anchor.semantics==SemanticLabelType.HUMAN)
+                        if (update.event != AnchorUpdate.Event.REMOVED && update.anchor.semantics == SemanticLabelType.HUMAN) {
+                            personInScan = true
                             observed.add(runCatching { personBounds(update.anchor) }.getOrNull())
+                        }
                         if (update.event == AnchorUpdate.Event.REMOVED || update.anchor.semantics==SemanticLabelType.HUMAN)
                             planeTail.remove(id)
                         else planeTail[id]=update.anchor
@@ -335,6 +349,24 @@ class RealMeshSource(private val refineOnLock:Boolean = false) : SpatialMeshSour
         _statusMessage.value = "真实空间已锁定（已白模化 ${trackedMeshIds.size+pins.size} 块环境网格）"
     }
 
+    private fun deferMeshUpdate(id: String, anchor: MeshAnchor, token: Long, waitMs: Long) {
+        sessionGate.publish(token) {
+            val owner = scope ?: return@publish
+            val queue = eventQueue ?: return@publish
+            val ticket = tail.defer(id, anchor) ?: return@publish
+            owner.launch {
+                kotlinx.coroutines.delay(waitMs)
+                // Never convert on the timer. Recheck session and slot on the
+                // original consumer, then reuse its full update path.
+                queue.trySend {
+                    var latest: MeshAnchor? = null
+                    sessionGate.publish(token) { latest = tail.due(id, ticket) }
+                    latest?.let { handleMeshAnchorUpdate(it, AnchorUpdate.Event.UPDATED, token) }
+                }
+            }
+        }
+    }
+
     private fun handleMeshAnchorUpdate(anchor: MeshAnchor, event: AnchorUpdate.Event, token: Long) {
         val chunkId = "real_${anchor.anchorUUID}"
         val shouldConvert = sessionGate.publish(token) {
@@ -357,8 +389,15 @@ class RealMeshSource(private val refineOnLock:Boolean = false) : SpatialMeshSour
             }
             return
         }
-        if (!hasPerson && event == AnchorUpdate.Event.UPDATED &&
-            android.os.SystemClock.elapsedRealtime() - (lastChunkUpdateMs[chunkId] ?: -5000L) < previewInterval) return
+        if (!hasPerson && event == AnchorUpdate.Event.UPDATED) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - (lastChunkUpdateMs[chunkId] ?: -5000L)
+            val waitMs = previewInterval - elapsed
+            if (waitMs > 0L) {
+                if (refine) deferMeshUpdate(chunkId, anchor, token, waitMs)
+                return
+            }
+        }
+        if (hasPerson && refine) sessionGate.publish(token) { personInScan = true }
         val converted = if (event == AnchorUpdate.Event.REMOVED || event == AnchorUpdate.Event.UNKNOWN) null
             else convertAnchorToChunkData(chunkId, anchor, hasPerson)?.let { mesh ->
                 val planes=synchronized(stateLock) { if(preserveExistingChunks) retainedPlanes.values.toList() else emptyList() }
@@ -368,7 +407,7 @@ class RealMeshSource(private val refineOnLock:Boolean = false) : SpatialMeshSour
         sessionGate.publish(token) {
             if (hasPerson && refine) observed.add(exclusion)
             if (refine && event != AnchorUpdate.Event.REMOVED && (converted!=null || hasPerson))
-                tail.complete(chunkId,anchor,converted)
+                tail.complete(chunkId,anchor,converted,android.os.SystemClock.elapsedRealtime())
             if (hasPerson && converted == null) {
                 if (!preserveExistingChunks && synchronized(stateLock) { trackedMeshIds.remove(chunkId) }) {
                     placement.forget(chunkId)

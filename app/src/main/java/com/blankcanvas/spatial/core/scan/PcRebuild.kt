@@ -28,6 +28,22 @@ import kotlin.math.sqrt
  * See scripts/pc_rebuild.py for the other half of the big-endian wire format.
  */
 internal object PcRebuild {
+    // Fixed messages only. Exceptions may otherwise disclose a path or transfer code.
+    internal enum class Issue(val hint: String) {
+        PREPARE("未能导出 · 请让墙角和家具同框"),
+        TRANSFER("电脑回传中断 · 请检查 USB 和编号"),
+        TIMED_OUT("等待电脑超时 · 可提前在电脑选等待一次"),
+        CANCELLED("已选择本机计算"),
+        FILE("回传文件未通过检查 · 请重新接收"),
+        SURFACE("回传面异常 · 已保留本机表面"),
+        EVIDENCE("多角度支持不足 · 换个位置看同一处"),
+        MASKED("遮挡复核后有效面不足 · 请换个角度"),
+        OVERLAP("与房间重合不足 · 请连同墙角一起扫"),
+        OTHER("电脑表面未能合入 · 已保留本机结果"),
+    }
+    internal class Refused(val issue: Issue, val retained: Int = 0, val incoming: Int = 0) :
+        IllegalArgumentException(issue.name)
+
     private const val IN_MAGIC = "BSCAN001"
     private const val OUT_MAGIC = "BMESH001"
     private const val HEADER = 8 + 32 + 3 * 4
@@ -292,7 +308,7 @@ internal object PcRebuild {
             require(reader.readInt() == GRID_MM)
             val n = reader.readInt()
             val count = reader.readInt()
-            require(n in 3..VERTICES && count in 1..budget)
+            if (n !in 3..VERTICES || count !in 1..budget) throw Refused(Issue.FILE)
             return n to count
         }
 
@@ -382,8 +398,8 @@ internal object PcRebuild {
                 val y = point(b)
                 val z = point(c)
                 val longest = maxOf(x.distanceSquaredTo(y), x.distanceSquaredTo(z), y.distanceSquaredTo(z))
-                require(longest <= .09f)
-                require((y - x).cross(z - x).lengthSquared() > 1e-14f)
+                if (longest > .09f || (y - x).cross(z - x).lengthSquared() <= 1e-14f)
+                    throw Refused(Issue.SURFACE)
                 if ((excluded.count > 0 || views.first().blocked != null) &&
                     !supported((x + y + z) * (1f / 3f))) continue
                 sizes[(1000 * sqrt(longest)).roundToInt().coerceIn(GRID_MM, sizes.lastIndex)]++
@@ -391,7 +407,10 @@ internal object PcRebuild {
                 add(b)
                 add(c)
             }
-            require(used >= 3 * 48 && used * 2 >= t.size)
+            if (used < 3 * 48 || used * 2 < t.size) {
+                val masked = excluded.count > 0 || views.any { it.blocked?.any { blocked -> blocked } == true }
+                throw Refused(if (masked) Issue.MASKED else Issue.EVIDENCE, used / 3, t.size / 3)
+            }
             val accepted = PcFragments.Surface(xyz.copyOf(vertices * 3), t.copyOf(used))
             val cleaned = PcFragments.clean(accepted, t.size / 3)
             // After quadric simplification, vertex spacing is often much
@@ -417,7 +436,8 @@ internal object PcRebuild {
                     volume = base.volume.copy(patch = surface, rejected = (t.size - triangles.size) / 3))
             }
             // A lost overlap must never prevent a previously valid import.
-            return requireNotNull(join(cleaned) ?: if (cleaned !== accepted) join(accepted) else null)
+            return join(cleaned) ?: (if (cleaned !== accepted) join(accepted) else null)
+                ?: throw Refused(Issue.OVERLAP, used / 3, t.size / 3)
         }
     }
 }
