@@ -81,8 +81,15 @@ class SurfacePaintBuffer(
     var paintAttributes = 0
     var hasTransparency = false
         private set
-    var capacityBlocked = false
+    // Shared by two nibs. A probe of the current flag alone may report the
+    // previous hand's refusal when the active nib is stationary and skips reserve().
+    internal var capacityRefusals = 0L
         private set
+    var capacityBlocked = false
+        private set(value) {
+            if (value) capacityRefusals++
+            field = value
+        }
 
     /** A stamp must fit in full. A wrapped cursor can only reuse erased slots. */
     internal fun reserve(count: Int): Boolean {

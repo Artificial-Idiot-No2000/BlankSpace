@@ -171,7 +171,8 @@ internal class HandGun {
 internal class BarrelTrigger {
     var down = false
         private set
-    private var inhibited = false
+    var inhibited = false
+        private set
     private var next = 0L
     private var writtenAt = 0L
     private var writtenPoint: Vec3f? = null

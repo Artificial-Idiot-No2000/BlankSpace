@@ -135,6 +135,20 @@ private const val WHEEL = "blankcanvas_wheel"
 private const val ATTACHMENT_RETICLE = "blankcanvas_aim_reticle"
 private const val ATTACHMENT_BATTLE_HUD = "blankcanvas_battle_hud"
 
+// Re-check the live state on click. A button left over from a previous
+// scene must never dismiss a permission window, a result or a lesson.
+private fun canRecallScanningRoom(inStage: Boolean): Boolean {
+    val studio = BlankCanvasCoordinator
+    return !inStage && studio.studioActive && studio.tracksRealRoom &&
+        !studio.isSpaceLocked.value && studio.isScanning.value &&
+        !studio.isToolboxMounted && !studio.isResultMounted && !studio.tour.overlay &&
+        !studio.permissionPanelOpen.value && studio.assembly.value == 0 &&
+        !studio.focus.value.active && !studio.focusing.value && !studio.viewer.open &&
+        !studio.motion.blocked && !studio.motion.selecting.value && !studio.diorama.value &&
+        !studio.console.value && !studio.wheelOpen.value &&
+        studio.appMode.value == AppMode.CREATIVE && studio.battleState.value.phase == BattlePhase.IDLE
+}
+
 private fun ScanMenuRecall.onControllerMenu(inStage: Boolean, recallOnly: Boolean = false) {
     // Read live state on the main thread. The controller listener outlives recompositions.
     val studio = BlankCanvasCoordinator
@@ -324,6 +338,7 @@ fun BlankCanvasStage() {
 
     val buttonScope = androidx.compose.runtime.rememberCoroutineScope()
     val scanMenu = remember { ScanMenuRecall() }
+    val scanWrist = remember { ScanWrist() }
     var mounts by remember { mutableStateOf<ScanPanelMounts?>(null) }
     var rescueTried by remember { mutableStateOf(false) }
     // A separately hosted window still accepts a system pinch without raw hand access.
@@ -423,6 +438,7 @@ fun BlankCanvasStage() {
                 Lifecycle.Event.ON_PAUSE -> {
                     resumed = false
                     scanMenu.reset()
+                    scanWrist.clear()
                     BlankCanvasCoordinator.onStudioActive(false)
                     BlankCanvasCoordinator.checkpoint()
                     fingers.clear()
@@ -702,6 +718,7 @@ fun BlankCanvasStage() {
                 val sample = if (!inStage && BlankCanvasCoordinator.handsAllowed.value && session.ready)
                     handFrames.fresh() else null
                 if (BlankCanvasCoordinator.diorama.value) {
+                    scanWrist.clear()
                     if (wristPoint != null) {
                         wristEntity.get()?.components?.get(TransformComponent::class.java)?.position = Vector3(0f,-100f,0f)
                         BlankCanvasCoordinator.setUiSurfaceHovered(WRIST,false)
@@ -744,12 +761,25 @@ fun BlankCanvasStage() {
                     BlankCanvasCoordinator.appMode.value == AppMode.CREATIVE && !BlankCanvasCoordinator.isPalette3DVisible.value)
 
                 val eyeNow = BlankCanvasCoordinator.latestEyeOrigin
+                // The world-root wrist stays reachable even if the head-locked
+                // controls did not mount. A resting controller cannot move this button.
+                val raised = if (sample != null && prefs.wrist && !hasGun &&
+                    !choosingHandTool && canRecallScanningRoom(inStage)) {
+                    val left = !prefs.left
+                    val pose = if (left) sample.value.left else sample.value.right
+                    scanWrist.update(pose.gunHand(),pose.wristPosition(),left,eyeNow,
+                        sample.time,!BlankCanvasCoordinator.isUiPointerActive())
+                } else {
+                    scanWrist.clear()
+                    null
+                }
                 val showWrist = !hasGun && !BlankCanvasCoordinator.motion.blocked && !BlankCanvasCoordinator.focusing.value && !BlankCanvasCoordinator.viewer.open && prefs.wrist && offhand != null && !grip && !panel &&
                     BlankCanvasCoordinator.isSpaceLocked.value && !BlankCanvasCoordinator.isPalette3DVisible.value &&
                     BlankCanvasCoordinator.appMode.value==AppMode.CREATIVE && offhand.y > eyeNow.y - (if(wristPoint==null) .32f else .39f) &&
                     (offhand-eyeNow).lengthSquared() in .035f..1.6f
-                if (showWrist) {
-                    val target = offhand + Vec3f(0f,.105f,0f)
+                val anchor = raised ?: offhand?.takeIf { showWrist }
+                if (anchor != null) {
+                    val target = anchor + Vec3f(0f,.105f,0f)
                     val prior = wristPoint
                     val next = if (prior == null) target else prior + (target-prior)*.35f
                     if (prior==null || prior.distanceSquaredTo(next)>.000004f) {
@@ -814,6 +844,7 @@ fun BlankCanvasStage() {
                 }
             }.onFailure { error ->
                 fingers.clear()
+                scanWrist.clear()
                 controllerGate.sample(null, null)
                 BlankCanvasCoordinator.cancelShortcutWheel()
                 if (BlankCanvasCoordinator.diorama.value) {
@@ -1145,7 +1176,19 @@ fun BlankCanvasStage() {
         attachments = {
             AttachmentPanel(id=OBJECT_MENU, style=roundedPanel(22)) { ObjectMenu() }
             AttachmentPanel(id = WRIST, style = roundedPanel(30)) {
-                if (controls.wrist && !tour.opening) Column(Modifier.registerSpatialUiSurface(WRIST)
+                if (controls.wrist && !isSpaceLocked && isScanning && !inStage && handsAllowed &&
+                    !openTools && !openResult && !tour.opening && !systemPanel) {
+                    Row(Modifier.registerSpatialUiSurface(WRIST)
+                        .background(StudioGlass, RoundedCornerShape(25.dp)).padding(8.dp)) {
+                        StudioKey("空间菜单", active = true, horizontalPadding = 18.dp) {
+                            if (canRecallScanningRoom(inStage) && BlankCanvasCoordinator.controls.value.wrist &&
+                                BlankCanvasCoordinator.handsAllowed.value && session.ready &&
+                                scanWrist.acceptsTap(android.os.SystemClock.uptimeMillis())) {
+                                scanMenu.onControllerMenu(inStage, recallOnly = true)
+                            }
+                        }
+                    }
+                } else if (isSpaceLocked && controls.wrist && !tour.opening) Column(Modifier.registerSpatialUiSurface(WRIST)
                     .background(StudioGlass, RoundedCornerShape(30.dp)).padding(7.dp),
                     horizontalAlignment=Alignment.CenterHorizontally,
                     verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -1360,7 +1403,14 @@ fun BlankCanvasStage() {
                             scanHistory.totalCommitCount <= 1) StudioKey("海滨画室") {
                             BlankCanvasCoordinator.selectMeshSourceMode(MeshSourceMode.ATELIER)
                         }
-                        StudioKey("菜单") { BlankCanvasCoordinator.openDockMenu(battlePhase) }
+                        if (isScanning && battlePhase == BattlePhase.IDLE) {
+                            StudioKey("空间菜单") {
+                                if (canRecallScanningRoom(inStage))
+                                    scanMenu.onControllerMenu(inStage, recallOnly = true)
+                            }
+                        } else {
+                            StudioKey("菜单") { BlankCanvasCoordinator.openDockMenu(battlePhase) }
+                        }
                     }
                     return@AttachmentPanel
                 }

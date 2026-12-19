@@ -100,8 +100,8 @@ class PaintGunController {
     private var handTool = HandTool.GUN
     private var directFinger = false
     internal val usingSurfaceFinger get() = tracked && directFinger && handTool == HandTool.FINGER
-    internal fun fingerSample(before: Int, after: Int, blocked: Boolean) =
-        penFeedback.fingerSample(before,after,blocked)
+    internal fun inkSample(pose: HandBarrel, before: Int, after: Int, blocked: Boolean) =
+        penFeedback.fingerSample(before,after,blocked,pose)
     internal val usingPen get() = tracked && handTool == HandTool.PEN
     internal val contactReach get() = handTool.reach
     internal val castLimit get() = if (tracked && contactReach > 0f) contactReach + NibContact.LIFT else 12f
@@ -338,6 +338,7 @@ class PaintGunController {
         panelOpen: Boolean = false,
         penSurface: Boolean = false,
         penHeld: Boolean = false,
+        surfacePen: Boolean = false,
     ) {
         if (!initialized) return
         val dt = deltaTimeSec.coerceIn(0.001f, 0.05f)
@@ -372,7 +373,7 @@ class PaintGunController {
 
         val distance = if (hitPoint == null) Float.NaN else sqrt(hitPoint.distanceSquaredTo(muzzleOrigin))
         val cue = penFeedback.update((usingPen || usingSurfaceFinger) && !hideGun && penSurface,
-            penHeld, distance, castLimit, dt, finger = usingSurfaceFinger)
+            penHeld, distance, castLimit, dt, finger = usingSurfaceFinger, surfacePen = surfacePen && usingPen)
         showPenCue(cue)
         val direct = contactReach > 0f
         // Shorten a hand-held model as it approaches a wall. The picking axis stays fixed.
