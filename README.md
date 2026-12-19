@@ -2,7 +2,7 @@
 
 把房间变成可以涂色的立体画布。沿着桌沿画一条会发光的藤蔓，只给椅垫换一种颜色，或在空中画出一条绕过家具的星河。第一次画错了也可以撤销，保存后还能回到作品继续画。
 
-[使用指南](docs/STUDIO_GUIDE_ZH.md) · [电脑重建](scripts/pc_rebuild.md) · [历史问题与回归](docs/QA_ACCEPTANCE_CHECKLIST.md) · [应用源码许可](LICENSE)
+**[快速上手](docs/QUICKSTART_ZH.md)** · [完整使用指南](docs/STUDIO_GUIDE_ZH.md) · [电脑重建](scripts/pc_rebuild.md) · [历史问题与回归](docs/QA_ACCEPTANCE_CHECKLIST.md) · [应用源码许可](LICENSE)
 
 ![海滨画室离线模型预览](docs/atelier.png)
 
