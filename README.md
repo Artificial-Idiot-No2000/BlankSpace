@@ -2,7 +2,7 @@
 
 > 把房间变成可以涂色的立体画布——剥离现实的杂乱色彩，只保留纯白空间与物体轮廓，让每一笔光影与颜料都成为主角。
 
-[快速上手](https://www.google.com/search?q=docs%2FQUICKSTART_ZH.md) · [完整使用指南](https://www.google.com/search?q=docs%2FSTUDIO_GUIDE_ZH.md) · [历史问题与回归](https://www.google.com/search?q=docs%2FQA_ACCEPTANCE_CHECKLIST.md) · [应用源码许可](https://www.google.com/search?q=LICENSE)
+[快速上手](docs/QUICKSTART_ZH.md) · [完整使用指南](docs/STUDIO_GUIDE_ZH.md) · [设计思路](design_philosophy.md) · [历史问题与回归](docs/QA_ACCEPTANCE_CHECKLIST.md) · [应用源码许可](LICENSE)
 
 
 
