@@ -68,7 +68,15 @@ internal class HandGun {
         return null
     }
 
-    fun track(hand: GunHand?, now: Long, pointOnly: Boolean = false, guardRelease: Boolean = false): HandBarrel? {
+    // Surface fingertip only. A partly folded finger may fail the gun's
+    // knuckle-angle test. Require an unmistakably leading index instead:
+    // EVERY other finger must still be bent, short and well behind the pad.
+    private fun withdrawn(d: Digit, index: Digit, forward: Vec3f, width: Float): Boolean =
+        d.straightness() < .80f && d.chord.length() < width * 1.15f &&
+            d.chord.dot(forward) < width * .74f && (index.tip-d.tip).dot(forward) > width * .30f
+
+    fun track(hand: GunHand?, now: Long, pointOnly: Boolean = false, guardRelease: Boolean = false,
+              surfaceFinger: Boolean = false): HandBarrel? {
         if (hand == null) return lost()
         if (now < last || now-last > 105L) clear()
         val widthVector = hand.index.root - hand.little.root
@@ -83,11 +91,15 @@ internal class HandGun {
         if (hand.thumb.distanceSquaredTo(index.tip) < width * width * .15f) return lost()
         val reach = index.chord.length()
         val straight = index.straightness() > (if (held) .50f else .74f)
-        if (!straight || reach < width * .65f || !hand.middle.curled(width) ||
-            !hand.ring.curled(width) || !hand.little.curled(width)) return lost()
+        if (!straight || reach < width * .65f) return lost()
+        val forward = index.chord.normalized()
+        if (!hand.middle.curled(width) || !hand.ring.curled(width) || !hand.little.curled(width)) {
+            if (!pointOnly || !surfaceFinger || reach < width * .90f || index.straightness() < .65f ||
+                !withdrawn(hand.middle,index,forward,width) || !withdrawn(hand.ring,index,forward,width) ||
+                !withdrawn(hand.little,index,forward,width)) return lost()
+        }
 
         // The thumb must not steer the barrel as the trigger closes.
-        val forward = index.chord.normalized()
         val span = widthVector - forward * forward.dot(widthVector)
         if (span.lengthSquared() < .25f * width * width) return lost()
         val up = span.normalized()

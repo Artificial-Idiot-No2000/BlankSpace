@@ -20,7 +20,9 @@ internal class NibContact {
     val touching get() = since >= 0L || down
 
     fun update(gap: Float?, now: Long, pen: Boolean = false, approached: Boolean = false): Boolean {
-        if (pen && approached) armed = true
+        // An approach can carry in only from a validated direct-contact pose.
+        // It transfers clearance, never a touch time, compression or a press.
+        if (approached) armed = true
         // Allow the virtual 10 cm extension to sink a little farther only
         // during a measured stroke. A sudden foreground step still ends it.
         val minGap = if (pen && down) (lastPenGap - .016f).coerceIn(-.050f, MIN_GAP) else MIN_GAP
@@ -111,15 +113,16 @@ internal class HandPainter {
         inAir = airOnly
         hybrid = allowAir
         val direct = tool == HandTool.FINGER || tool == HandTool.PEN
+        val surfaceFinger = tool == HandTool.FINGER && !airOnly && !allowAir
         val pose = gun.track(hand, now, pointOnly = direct && !airOnly && !allowAir,
-            guardRelease = guardRelease && tool == HandTool.GUN)
+            guardRelease = guardRelease && tool == HandTool.GUN, surfaceFinger = surfaceFinger)
         if (pose == null) {
             // The first 75 ms can contain the entire approach. Remember a
             // measured front clearance only, never a press or its dwell time.
             val before = penApproach
             penApproach = null
             compressedHit = null
-            if (tool == HandTool.PEN && !airOnly && gun.preparing) {
+            if (gun.preparing && (surfaceFinger || tool == HandTool.PEN && !airOnly)) {
                 val d = hand.index.chord.normalized()
                 val o = hand.index.tip - d * FINGER_DEPTH
                 val distance = measure(o, d, tool.reach + NibContact.APPROACH)
